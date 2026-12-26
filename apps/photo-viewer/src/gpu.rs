@@ -174,7 +174,7 @@ fn white_level(screen: &[u16; 32]) -> Option<f32> {
             white.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
             white.header.size = size_of_val(&white) as u32;
             (white.header.adapterId, white.header.id) = (p.targetInfo.adapterId, p.targetInfo.id);
-            (DisplayConfigGetDeviceInfo(&mut white.header) == 0).then(|| white.SDRWhiteLevel as f32 / 1000.0 * 80.0)
+            (DisplayConfigGetDeviceInfo(&mut white.header) == 0).then_some(white.SDRWhiteLevel as f32 / 1000.0 * 80.0)
         })
     }
 }
