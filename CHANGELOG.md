@@ -4,6 +4,8 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-27
+
 ### Added
 
 - **Fast File Recovery** is part of Fast Apps. It finds deleted files on a disk, a memory card or a stick, shows pictures and text before you bring them back, and copies them to another disk. It searches the lists of files for names and folders, and every part of the disk for the files themselves. The disk that is searched is never written to. A stopped search can go on later, and a disk that is failing can be copied into a file first. Windows asks for an administrator only once you search a real disk.

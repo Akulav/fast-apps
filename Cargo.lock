@@ -655,7 +655,7 @@ dependencies = [
 
 [[package]]
 name = "fast-apps"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "fast-common",
  "windows",
@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "fast-common"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "windows",
  "windows-core 0.101.0",
@@ -673,7 +673,7 @@ dependencies = [
 
 [[package]]
 name = "fast-disk-space"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "fast-common",
  "rayon",
@@ -683,7 +683,7 @@ dependencies = [
 
 [[package]]
 name = "fast-file-recovery"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "fast-common",
  "fast-recovery",
@@ -694,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "fast-files"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "bzip2",
  "cab",
@@ -716,7 +716,7 @@ dependencies = [
 
 [[package]]
 name = "fast-photo-viewer"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "fast-common",
  "half",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "fast-recovery"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "aho-corasick",
  "blake3",
@@ -754,7 +754,7 @@ dependencies = [
 
 [[package]]
 name = "fast-search"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "fast-common",
  "memchr",
@@ -766,7 +766,7 @@ dependencies = [
 
 [[package]]
 name = "fast-video-viewer"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "fast-common",
  "filmcraft-ac3",

@@ -265,7 +265,7 @@ pub fn tar(r: &mut Reader, start: u64) -> Option<Carved> {
         }
         let size = octal(&h[124..136])?;
         let ty = h[156];
-        let data = if matches!(ty, b'1' | b'2' | b'3' | b'4' | b'5' | b'6') { 0 } else { size };
+        let data = if matches!(ty, b'1'..=b'6') { 0 } else { size };
         pos += 512 + data.div_ceil(512) * 512;
         entries += 1;
     }
