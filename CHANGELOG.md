@@ -4,6 +4,8 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-26
+
 Fast Photo Viewer becomes **Fast Apps**: four apps and a launcher, in one setup.
 
 ### Added
