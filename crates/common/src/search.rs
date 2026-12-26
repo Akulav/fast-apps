@@ -3,6 +3,8 @@
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::sync::Mutex;
+use std::time::Instant;
 
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE};
 use windows::Win32::Storage::FileSystem::*;
@@ -13,9 +15,13 @@ use windows::core::HSTRING;
 
 use crate::text;
 
-pub const PIPE: &str = r"\\.\pipe\Akulav.FastSearch";
-/// Changes when the messages do: the apps then ask for the service to be updated.
-pub const PROTOCOL: u32 = 1;
+/// A copy built with FAST_SEARCH_PIPE set has its own, to try things out next to the installed service.
+pub const PIPE: &str = match option_env!("FAST_SEARCH_PIPE") {
+    Some(name) => name,
+    None => r"\\.\pipe\Akulav.FastSearch",
+};
+/// In place of a percentage nobody knows.
+pub const UNKNOWN: u8 = 255;
 /// No question is longer than this, and no answer than that.
 pub const MAX_REQUEST: usize = 1 << 17;
 const MAX_REPLY: usize = 64 << 20;
@@ -64,20 +70,33 @@ pub struct Status {
     pub reading: Vec<String>,
     /// How long reading them took, in milliseconds.
     pub took: u32,
+    // ---- since 2.1. A service that was not updated yet leaves these out. ----
+    /// How far each drive in `reading` is, in percent, or UNKNOWN.
+    pub progress: Vec<u8>,
+    /// The processor time the service used so far, in milliseconds.
+    pub processor: u64,
+    /// Not sent: the part of the whole processor it uses now, in percent, once it was asked twice.
+    pub load: Option<f32>,
 }
 
 impl Status {
+    /// "281 MB of memory and 0.1 % of the processor"
+    pub fn uses(&self) -> String {
+        let memory = format!("{} of memory", text::size(self.memory));
+        self.load.map_or(memory.clone(), |l| format!("{memory} and {l:.1} % of the processor"))
+    }
+
     pub fn describe(&self) -> String {
         let reading = self.reading.join(", ");
         if self.ready.is_empty() {
             return if reading.is_empty() { "On, but found no drive.".into() } else { format!("Reading {reading}…") };
         }
         let mut words = format!(
-            "On. {} files and {} folders on {}, using {} of memory.",
+            "On. {} files and {} folders on {}, using {}.",
             text::count(self.files),
             text::count(self.folders),
             self.ready.join(", "),
-            text::size(self.memory)
+            self.uses()
         );
         if !reading.is_empty() {
             words += &format!(" Still reading {reading}…");
@@ -243,6 +262,9 @@ impl Reply {
                 [s.files, s.folders, s.memory, s.took as u64].into_iter().for_each(|n| o.number(n));
                 o.many(&s.ready, |o, d| o.text(d));
                 o.many(&s.reading, |o, d| o.text(d));
+                // new things only at the end: apps and service can be of different versions
+                o.many(&s.progress, |o, p| o.byte(*p));
+                o.number(s.processor);
             }
             Reply::Found { total, items } => {
                 o.byte(1);
@@ -279,7 +301,20 @@ impl Reply {
                 let version = i.text()?;
                 let (files, folders, memory, took) = (i.number()?, i.number()?, i.number()?, i.number()? as u32);
                 let (ready, reading) = (i.many(In::text)?, i.many(In::text)?);
-                Reply::Status(Status { version, files, folders, memory, took, ready, reading })
+                let progress = i.many(In::byte).unwrap_or_default();
+                let processor = i.number().unwrap_or(0);
+                Reply::Status(Status {
+                    version,
+                    files,
+                    folders,
+                    memory,
+                    took,
+                    ready,
+                    reading,
+                    progress,
+                    processor,
+                    load: None,
+                })
             }
             1 => Reply::Found {
                 total: i.number()?,
@@ -368,10 +403,23 @@ pub fn ask(request: &Request) -> Result<Reply> {
 }
 
 pub fn status() -> Option<Status> {
-    match ask(&Request::Status) {
-        Ok(Reply::Status(status)) => Some(status),
-        _ => None,
+    static LAST: Mutex<Option<(Instant, u64, Option<f32>)>> = Mutex::new(None);
+    let Ok(Reply::Status(mut status)) = ask(&Request::Status) else { return None };
+    if status.processor > 0 {
+        let mut last = LAST.lock().unwrap();
+        match &*last {
+            // two questions right after each other say nothing
+            Some((at, _, load)) if at.elapsed().as_millis() < 500 => status.load = *load,
+            before => {
+                status.load = before.filter(|b| b.1 <= status.processor).map(|(at, used, _)| {
+                    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
+                    (status.processor - used) as f32 / at.elapsed().as_millis() as f32 / cores * 100.0
+                });
+                *last = Some((Instant::now(), status.processor, status.load));
+            }
+        }
     }
+    Some(status)
 }
 
 #[cfg(test)]
@@ -392,7 +440,7 @@ mod tests {
         let leaf = Node { name: "x".into(), size: 5, files: 1, ..Default::default() };
         let item = Item { path: "C:\\a".into(), size: 1, modified: 2, attributes: 3, folder: true };
         for reply in [
-            Reply::Status(Status { version: "1".into(), ready: vec!["C:".into()], took: 3, ..Default::default() }),
+            Reply::Status(Status { reading: vec!["C:".into()], progress: vec![7, UNKNOWN], ..Default::default() }),
             Reply::Found { total: 5, items: vec![item] },
             Reply::Sizes(vec![("a".into(), 1)]),
             Reply::Tree(Node { children: vec![leaf.clone(), leaf], folder: true, ..Default::default() }),
@@ -400,9 +448,18 @@ mod tests {
         ] {
             let data = reply.encode();
             // cut off anywhere it is refused, not misread
-            assert!((0..data.len()).all(|n| Reply::decode(&data[..n]).is_none()));
+            let old = if matches!(reply, Reply::Status(_)) { data.len() - 14 } else { data.len() };
+            assert!((0..old).all(|n| Reply::decode(&data[..n]).is_none()));
             assert_eq!(Reply::decode(&data), Some(reply));
         }
+    }
+
+    /// An app that was updated must still understand the older service, to offer its update.
+    #[test]
+    fn the_service_of_2_0() {
+        let status = Status { version: "2.0.0".into(), files: 7, ready: vec!["C:".into()], ..Default::default() };
+        let data = Reply::Status(status.clone()).encode();
+        assert_eq!(Reply::decode(&data[..data.len() - 12]), Some(Reply::Status(status)));
     }
 
     #[test]

@@ -190,6 +190,64 @@ pub fn icon_pixels(icon: HICON) -> Option<Pixels> {
     }
 }
 
+/// Where Fast Files puts copies of what is opened inside an archive.
+pub fn copies_folder() -> PathBuf {
+    std::env::temp_dir().join("Fast Files")
+}
+
+fn files_below(folder: &Path, each: &mut dyn FnMut(&Path, &std::fs::Metadata)) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            files_below(&entry.path(), each);
+        }
+        each(&entry.path(), &meta);
+    }
+}
+
+fn protect(file: &Path, meta: &std::fs::Metadata, on: bool) {
+    let mut permissions = meta.permissions();
+    permissions.set_readonly(on);
+    let _ = std::fs::set_permissions(file, permissions);
+}
+
+/// Makes every file in a folder read-only.
+pub fn write_protect(folder: &Path) {
+    files_below(folder, &mut |path, meta| {
+        if meta.is_file() {
+            protect(path, meta, true);
+        }
+    });
+}
+
+/// Deletes the copies made longer than `age` ago. What someone changed or added there stays: it is no longer read-only,
+/// or never was.
+pub fn clean_copies(age: std::time::Duration) {
+    let top = copies_folder();
+    for entry in std::fs::read_dir(&top).into_iter().flatten().flatten() {
+        let old = |m: std::fs::Metadata| m.modified().ok()?.elapsed().ok().filter(|e| *e >= age);
+        if entry.metadata().ok().and_then(old).is_none() {
+            continue;
+        }
+        if entry.file_name().to_string_lossy().starts_with("work-") {
+            let _ = std::fs::remove_dir_all(entry.path()); // left by a program that was ended half-way
+            continue;
+        }
+        files_below(&entry.path(), &mut |path, meta| {
+            if meta.is_dir() {
+                let _ = std::fs::remove_dir(path); // only when it is empty
+            } else if meta.permissions().readonly() {
+                protect(path, meta, false);
+                if std::fs::remove_file(path).is_err() {
+                    protect(path, meta, true); // still open somewhere
+                }
+            }
+        });
+        let _ = std::fs::remove_dir(entry.path());
+    }
+    let _ = std::fs::remove_dir(&top);
+}
+
 /// The room left on the drive a folder is on.
 pub fn free_space(folder: &Path) -> Option<u64> {
     let mut free = 0;

@@ -9,6 +9,8 @@ use fast_common::window::{BUTTONS, TITLE};
 use fast_common::{service, text};
 use windows::core::Result;
 
+use crate::archive::{self, INSIDE};
+use crate::facts::Bit;
 use crate::icons::Key;
 use crate::listing::{Column, HIDDEN};
 use crate::settings;
@@ -22,7 +24,7 @@ const ROW: f32 = 32.0;
 const STATUS: f32 = 30.0;
 /// The preview's width.
 const PREVIEW: f32 = 300.0;
-const CELL: (f32, f32) = (132.0, 146.0);
+const CELL: (f32, f32) = (132.0, 150.0);
 
 /// Where things are, for the mouse and the keyboard.
 #[derive(Clone, Copy, Default)]
@@ -37,6 +39,9 @@ pub struct Layout {
     pub address: Rect,
     pub search: Rect,
     pub rename: Rect,
+    pub password: Rect,
+    /// The name of the only selected item, for renaming it with a click.
+    pub name: Option<(usize, Rect)>,
 }
 
 impl Layout {
@@ -124,10 +129,150 @@ impl Files {
         if self.keys {
             c.list(KEYS, 190.0)?;
         }
+        if self.facts.is_some() || self.ask.is_some() {
+            // the window behind the card waits
+            self.spots.clear();
+            self.drops.areas.lock().unwrap().clear();
+            let all = rect(0.0, 0.0, c.width, c.height);
+            c.fill(all, t.background, 0.6);
+            self.spots.push((all, Hit::CloseCard));
+            if self.ask.is_some() { self.password_card(c)? } else { self.facts_card(c)? }
+        }
         if let Some((text, _)) = &self.notice {
             c.notice(text)?;
         }
+        self.icons.forget_unseen();
         Ok(())
+    }
+
+    /// A card in the middle. Returns the room inside it.
+    fn card_box(&mut self, c: &Canvas, width: f32, height: f32) -> Rect {
+        let d = c.dpi;
+        let (width, height) = ((width * d).min(c.width - 32.0 * d), (height * d).min(c.height - 32.0 * d));
+        let (x, y) = (((c.width - width) / 2.0).round(), ((c.height - height) / 2.0).round());
+        let card = rect(x, y, x + width, y + height);
+        c.round_box(card, 16.0, c.theme.surface, 1.0);
+        c.outline(card, 16.0, c.theme.line);
+        self.spots.push((card, Hit::Card));
+        inset(card, 24.0 * d)
+    }
+
+    /// A button with words, its right edge at `right`. Returns its left edge.
+    fn word_button(&mut self, c: &Canvas, right: f32, top: f32, words: &str, main: bool, hit: Hit) -> Result<f32> {
+        let (d, t) = (c.dpi, c.theme);
+        let width = (c.measure(words, 13.0, true)? + 32.0 * d).round();
+        let area = rect(right - width, top, right, top + 34.0 * d);
+        let hot = self.hot.as_ref() == Some(&hit);
+        let (fill, ink) = if main { (t.accent, t.on_accent) } else { (t.raised, t.text) };
+        c.round_box(area, 9.0, fill, if hot { 0.85 } else { 1.0 });
+        if hot {
+            c.outline(area, 9.0, t.dim);
+        }
+        c.line_in(words, area, 13.0, true, Align::Centre, ink)?;
+        self.spots.push((area, hit));
+        Ok(area.left)
+    }
+
+    fn password_card(&mut self, c: &Canvas) -> Result<()> {
+        let (d, t) = (c.dpi, c.theme);
+        let Some(ask) = &self.ask else { return Ok(()) };
+        let (name, wrong) = (name_of(&ask.archive), ask.wrong);
+        let room = self.card_box(c, 440.0, 206.0);
+        let line = |y: f32, height: f32| rect(room.left, room.top + y * d, room.right, room.top + (y + height) * d);
+        c.line_in("This archive has a password", line(0.0, 24.0), 17.0, true, Align::Left, t.text)?;
+        let (words, ink) = if wrong { ("That one did not fit. Try again.", t.bad) } else { (name.as_str(), t.dim) };
+        c.line_in(words, line(28.0, 20.0), 13.0, false, Align::Left, ink)?;
+        let field = line(60.0, 38.0);
+        c.round_box(field, 9.0, t.background, 1.0);
+        c.outline(field, 9.0, t.accent);
+        self.spots.push((field, Hit::Password));
+        self.layout.password = rect(field.left + 12.0 * d, field.top, field.right - 12.0 * d, field.bottom);
+        if let Editing::Password(text) = &self.editing {
+            text.draw(c, self.layout.password, 14.0, true, "Password")?;
+        }
+        let top = room.bottom - 34.0 * d;
+        let left = self.word_button(c, room.right, top, "Open", true, Hit::Unlock)?;
+        self.word_button(c, left - 8.0 * d, top, "Cancel", false, Hit::CloseCard)?;
+        Ok(())
+    }
+
+    fn facts_card(&mut self, c: &Canvas) -> Result<()> {
+        let (d, t) = (c.dpi, c.theme);
+        let Some(facts) = self.facts.clone() else { return Ok(()) };
+        let Some(first) = facts.items.first() else { return Ok(()) };
+        const LINE: f32 = 28.0;
+        let switches = if facts.switches { 50.0 } else { 0.0 };
+        let height = 48.0 + 52.0 + 18.0 + facts.rows.len() as f32 * LINE + switches + 18.0 + 34.0;
+        let room = self.card_box(c, 480.0, height);
+        let icon = rect(room.left, room.top, room.left + 44.0 * d, room.top + 44.0 * d);
+        let kind = Key::Kind { extension: first.extension(), folder: first.folder, large: true };
+        if let Some(image) = self.icons.get(kind) {
+            c.draw_image(&image, icon, 1.0);
+        }
+        let title = rect(icon.right + 14.0 * d, icon.top, room.right, icon.bottom);
+        c.line_in(&facts.title, title, 17.0, true, Align::Left, t.text)?;
+        let mut y = icon.bottom + 12.0 * d;
+        c.fill(rect(room.left, y, room.right, y + d.round()), t.line, 1.0);
+        y += 12.0 * d;
+        for (name, value) in &facts.rows {
+            let line = rect(room.left, y, room.right, y + LINE * d);
+            c.line_in(name, line, 13.0, false, Align::Left, t.dim)?;
+            let value_area = rect(line.left + 108.0 * d, y, line.right, line.bottom);
+            c.line_in(value, value_area, 13.0, false, Align::Left, t.text)?;
+            y += LINE * d;
+        }
+        if facts.switches {
+            y += 10.0 * d;
+            c.fill(rect(room.left, y, room.right, y + d.round()), t.line, 1.0);
+            y += 10.0 * d;
+            let mut x = room.left;
+            for (name, on, bit) in
+                [("Read-only", facts.read_only, Bit::ReadOnly), ("Hidden", facts.hidden, Bit::Hidden)]
+            {
+                let hit = Hit::Switch(bit);
+                let tick = rect(x, y + 6.0 * d, x + 18.0 * d, y + 24.0 * d);
+                c.round_box(tick, 5.0, if on == Some(false) { t.background } else { t.accent }, 1.0);
+                if on == Some(false) {
+                    c.outline(tick, 5.0, t.dim);
+                }
+                match on {
+                    Some(true) => c.symbol("\u{E73E}", tick, 11.0, t.on_accent)?,
+                    // some of them are, and some are not
+                    None => c.fill(inset(tick, 6.0 * d), t.on_accent, 1.0),
+                    Some(false) => {}
+                }
+                let width = c.measure(name, 13.0, false)?;
+                let area = rect(x, y, x + 28.0 * d + width + 8.0 * d, y + 30.0 * d);
+                if self.hot.as_ref() == Some(&hit) {
+                    c.outline(inset(tick, -2.0 * d), 7.0, t.dim);
+                }
+                c.line_in(name, rect(x + 28.0 * d, y, area.right, area.bottom), 13.0, false, Align::Left, t.text)?;
+                self.spots.push((area, hit));
+                x = area.right + 24.0 * d;
+            }
+        }
+        let top = room.bottom - 34.0 * d;
+        let left = self.word_button(c, room.right, top, "Close", true, Hit::CloseCard)?;
+        if first.attributes & INSIDE == 0 && facts.items.len() == 1 {
+            self.word_button(c, left - 8.0 * d, top, "Windows’ properties", false, Hit::WindowsProperties)?;
+        }
+        Ok(())
+    }
+
+    /// Above the files of an archive: what it is, and taking everything out. Returns where the list starts.
+    fn archive_bar(&mut self, c: &Canvas, area: Rect) -> Result<f32> {
+        let (d, t) = (c.dpi, c.theme);
+        let Some((path, _)) = self.tab().place.folder().and_then(archive::split) else { return Ok(area.top) };
+        let (top, bottom) = (area.top + 8.0 * d, area.top + 42.0 * d);
+        let right = area.right - 14.0 * d;
+        let left = self.word_button(c, right, top, "Extract to…", false, Hit::ExtractAll(true))?;
+        let left = self.word_button(c, left - 8.0 * d, top, "Extract all", true, Hit::ExtractAll(false))?;
+        c.symbol("\u{F012}", rect(area.left + 12.0 * d, top, area.left + 40.0 * d, bottom), 16.0, t.accent)?;
+        let only = if archive::can_change(&path) { "" } else { "  ·  can be opened, not changed" };
+        let words = format!("{}{only}", name_of(&path));
+        let place = rect(area.left + 48.0 * d, top, left - 12.0 * d, bottom);
+        c.line_in(&words, place, 13.0, true, Align::Left, t.text)?;
+        Ok(bottom + 6.0 * d)
     }
 
     /// What is selected: its picture or the beginning of its text, and the facts.
@@ -213,9 +358,10 @@ impl Files {
             let tab = &self.tabs[i];
             let name = if tab.searching() { format!("“{}”", tab.search.text()) } else { tab.place.name() };
             let ink = if open { t.text } else { t.dim };
-            let symbol = match tab.place {
+            let symbol = match &tab.place {
                 _ if tab.searching() => "\u{E721}",
                 Place::Home => "\u{E80F}",
+                Place::Folder(p) if archive::opens(&p.to_string_lossy()) => "\u{F012}",
                 _ => "\u{ED25}",
             };
             c.symbol(symbol, rect(area.left + 6.0 * d, area.top, area.left + 30.0 * d, area.bottom), 12.0, ink)?;
@@ -472,6 +618,8 @@ impl Files {
         let mut top = area.top;
         if self.tab().searching() {
             top = self.scope(c, area)?;
+        } else if self.inside {
+            top = self.archive_bar(c, area)?;
         }
         let large = self.preferences.large && !self.tab().searching();
         let columns = self.columns(area, d);
@@ -514,7 +662,7 @@ impl Files {
             (1, (room, (ROW * d).round()))
         };
         let all = count.div_ceil(across) as f32 * cell.1 + 6.0 * d;
-        self.layout = Layout { list, across, cell, all, ..self.layout };
+        self.layout = Layout { list, across, cell, all, name: None, ..self.layout };
         if let Some(at) = self.reveal.take() {
             let place = self.layout.item(at, 0.0);
             let (above, below) = (place.top - list.top, place.bottom - list.bottom);
@@ -581,7 +729,7 @@ impl Files {
             self.spots.push((chip, hit));
             x += width + 8.0 * d;
         }
-        if !self.tab().instant && !matches!(self.service, service::State::Running(_)) {
+        if !self.inside && !self.tab().instant && !matches!(self.service, service::State::Running(_)) {
             let name = "Turn on instant search";
             let width = c.measure(name, 13.0, true)? + 28.0 * d;
             let link = rect(area.right - width - 14.0 * d, top, area.right - 14.0 * d, bottom);
@@ -603,7 +751,9 @@ impl Files {
             c.round_box(area, 7.0, t.raised, 0.6);
         }
         let item = &tab.items[at];
-        if item.folder {
+        // files can also be dropped on a ZIP archive
+        let zip = || item.attributes & INSIDE == 0 && archive::opens(&item.name) && archive::can_change(&item.path());
+        if item.folder || zip() {
             let path = item.path();
             if self.drops.hot.lock().unwrap().as_ref() == Some(&path) {
                 c.outline(area, 7.0, t.accent);
@@ -662,6 +812,11 @@ impl Files {
                         c.line_in(&item.folder_path.to_string_lossy(), folder, 12.0, false, Align::Left, t.dim)?;
                         name.right = name.left + width + 1.0;
                     }
+                    if self.tab().selected[at] {
+                        let width = c.measure(&item.name, 13.0, false)? + 4.0 * d;
+                        let end = (name.left + width).min(name.right);
+                        self.layout.name = Some((at, rect(name.left - 4.0 * d, name.top, end, name.bottom)));
+                    }
                     let ink = if strength < 1.0 { t.dim } else { t.text };
                     c.line_in(&item.name, name, 13.0, false, Align::Left, ink)?;
                 }
@@ -693,13 +848,19 @@ impl Files {
             let (x, y) = ((middle - w / 2.0).round(), (frame.top + (side - h) / 2.0).round());
             c.draw_image(&image, rect(x, y, x + w, y + h), strength);
         }
-        let name = rect(area.left + 8.0 * d, frame.bottom + 6.0 * d, area.right - 8.0 * d, frame.bottom + 28.0 * d);
+        let name = rect(area.left + 8.0 * d, frame.bottom + d, area.right - 8.0 * d, frame.bottom + 23.0 * d);
         if let Some(field) = self.renaming(at) {
-            c.round_box(name, 5.0, t.background, 1.0);
-            c.outline(name, 5.0, t.accent);
-            field.draw(c, inset(name, 4.0 * d), 13.0, true, "")?;
-            self.layout.rename = inset(name, 4.0 * d);
+            let around = rect(name.left, name.top - d, name.right, name.bottom + 3.0 * d);
+            c.round_box(around, 5.0, t.background, 1.0);
+            c.outline(around, 5.0, t.accent);
+            let text = rect(name.left + 4.0 * d, around.top + d, name.right - 4.0 * d, around.bottom - d);
+            field.draw(c, text, 13.0, true, "")?;
+            self.layout.rename = text;
             return Ok(());
+        }
+        if self.tab().selected[at] {
+            let width = (c.measure(&item.name, 13.0, false)? + 8.0 * d).min(name.right - name.left);
+            self.layout.name = Some((at, rect(middle - width / 2.0, name.top, middle + width / 2.0, name.bottom)));
         }
         let ink = if strength < 1.0 { t.dim } else { t.text };
         c.line_in(&item.name, name, 13.0, false, Align::Centre, ink)?;

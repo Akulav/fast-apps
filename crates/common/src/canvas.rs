@@ -1,7 +1,8 @@
 //! Drawing on the graphics card: Direct2D on a Direct3D 11 swap chain, text by DirectWrite. Used by a window's thread.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -43,18 +44,28 @@ pub fn color(rgb: u32, a: f32) -> D2D1_COLOR_F {
 }
 
 /// The graphics device. The software renderer is for PCs without a usable graphics driver.
-pub fn device() -> Result<ID3D11Device> {
-    let create = |kind| {
+/// `video`: it also decodes films, which happens on other threads.
+pub fn device(video: bool) -> Result<ID3D11Device> {
+    let create = |kind, more| {
         let mut device = None;
         let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
-        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | more;
         let (none, version) = (HMODULE::default(), D3D11_SDK_VERSION);
         unsafe {
             D3D11CreateDevice(None, kind, none, flags, Some(&levels), version, Some(&mut device), None, None)?;
         }
-        Ok(device.unwrap())
+        Ok::<ID3D11Device, windows::core::Error>(device.unwrap())
     };
-    create(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| create(D3D_DRIVER_TYPE_WARP))
+    let none = D3D11_CREATE_DEVICE_FLAG(0);
+    if video && let Ok(device) = create(D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_VIDEO_SUPPORT) {
+        let _ = unsafe { device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true) };
+        return Ok(device);
+    }
+    let device = create(D3D_DRIVER_TYPE_HARDWARE, none).or_else(|_| create(D3D_DRIVER_TYPE_WARP, none))?;
+    if video {
+        let _ = unsafe { device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true) };
+    }
+    Ok(device)
 }
 
 /// How a text is written.
@@ -82,6 +93,22 @@ pub struct Image {
 }
 
 /// The window's drawing surface.
+/// A line of text that is ready to be drawn.
+struct Laid {
+    text: Box<str>,
+    layout: IDWriteTextLayout,
+    metrics: DWRITE_TEXT_METRICS,
+    /// The frame it was last seen in.
+    seen: u32,
+}
+
+/// More lines than on any screen. Beyond that those are dropped that are not on it.
+const LINES: usize = 1500;
+
+/// What a kept line is, where it is not a line with an alignment.
+const MEASURED: u8 = 10;
+const SYMBOL: u8 = 11;
+
 pub struct Canvas {
     pub context: ID2D1DeviceContext,
     pub swapchain: IDXGISwapChain1,
@@ -89,6 +116,9 @@ pub struct Canvas {
     brush: ID2D1SolidColorBrush,
     formats: RefCell<HashMap<Font, IDWriteTextFormat>>,
     dots: RefCell<HashMap<Font, IDWriteInlineObject>>,
+    /// Lines of text drawn lately. Most of them are the same in the next frame, and laying them out takes longest.
+    lines: RefCell<HashMap<u64, Laid>>,
+    frame: Cell<u32>,
     pub width: f32,
     pub height: f32,
     /// 1 at 96 dpi.
@@ -148,6 +178,8 @@ impl Canvas {
                 brush,
                 formats: Default::default(),
                 dots: Default::default(),
+                lines: Default::default(),
+                frame: Default::default(),
                 width: width as f32,
                 height: height as f32,
                 dpi,
@@ -226,6 +258,7 @@ impl Canvas {
     }
 
     pub fn begin(&self, background: u32) {
+        self.frame.set(self.frame.get().wrapping_add(1));
         unsafe {
             self.context.BeginDraw();
             self.context.SetTransform(&Matrix3x2::identity());
@@ -333,35 +366,66 @@ impl Canvas {
         if width < 1.0 || text.is_empty() {
             return Ok(());
         }
-        let layout = self.layout(text, size, bold, width)?;
-        let (font, format) = self.font(size, bold, false)?;
-        unsafe {
-            layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            let trimming = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() };
-            let known = self.dots.borrow().get(&font).cloned();
-            let dots = match known {
-                Some(dots) => dots,
-                None => {
-                    let dots = self.write.CreateEllipsisTrimmingSign(&format)?;
-                    self.dots.borrow_mut().insert(font, dots.clone());
-                    dots
-                }
-            };
-            layout.SetTrimming(&trimming, &dots)?;
-            layout.SetTextAlignment(match align {
-                Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
-                Align::Centre => DWRITE_TEXT_ALIGNMENT_CENTER,
-                Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
-            })?;
-        }
-        let height = metrics(&layout)?.height;
-        self.draw_layout(&layout, r.left.round(), ((r.top + r.bottom - height) / 2.0).round(), rgb);
+        let laid = self.kept(text, size, bold, align as u8, width, || {
+            let layout = self.layout(text, size, bold, width)?;
+            let (font, format) = self.font(size, bold, false)?;
+            unsafe {
+                layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                let trimming =
+                    DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() };
+                let known = self.dots.borrow().get(&font).cloned();
+                let dots = match known {
+                    Some(dots) => dots,
+                    None => {
+                        let dots = self.write.CreateEllipsisTrimmingSign(&format)?;
+                        self.dots.borrow_mut().insert(font, dots.clone());
+                        dots
+                    }
+                };
+                layout.SetTrimming(&trimming, &dots)?;
+                layout.SetTextAlignment(match align {
+                    Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+                    Align::Centre => DWRITE_TEXT_ALIGNMENT_CENTER,
+                    Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+                })?;
+            }
+            Ok(layout)
+        })?;
+        self.draw_layout(&laid.0, r.left.round(), ((r.top + r.bottom - laid.1.height) / 2.0).round(), rgb);
         Ok(())
+    }
+
+    /// A line as it was laid out before, or a new one. `kind` keeps those apart that differ in anything else.
+    fn kept(
+        &self,
+        text: &str,
+        size: f32,
+        bold: bool,
+        kind: u8,
+        width: f32,
+        make: impl FnOnce() -> Result<IDWriteTextLayout>,
+    ) -> Result<(IDWriteTextLayout, DWRITE_TEXT_METRICS)> {
+        let mut key = DefaultHasher::new();
+        (text, size.to_bits(), bold, kind, width.to_bits(), self.dpi.to_bits()).hash(&mut key);
+        let (key, seen) = (key.finish(), self.frame.get());
+        let mut lines = self.lines.borrow_mut();
+        if let Some(line) = lines.get_mut(&key).filter(|l| &*l.text == text) {
+            line.seen = seen;
+            return Ok((line.layout.clone(), line.metrics));
+        }
+        let layout = make()?;
+        let metrics = metrics(&layout)?;
+        lines.insert(key, Laid { text: text.into(), layout: layout.clone(), metrics, seen });
+        if lines.len() > LINES {
+            lines.retain(|_, line| line.seen == seen);
+        }
+        Ok((layout, metrics))
     }
 
     /// How wide a line of text is.
     pub fn measure(&self, text: &str, size: f32, bold: bool) -> Result<f32> {
-        Ok(metrics(&self.layout(text, size, bold, 100_000.0)?)?.widthIncludingTrailingWhitespace.ceil())
+        let laid = self.kept(text, size, bold, MEASURED, 100_000.0, || self.layout(text, size, bold, 100_000.0))?;
+        Ok(laid.1.widthIncludingTrailingWhitespace.ceil())
     }
 
     /// How high a text is, wrapped to a width.
@@ -369,14 +433,25 @@ impl Canvas {
         Ok(metrics(&self.layout(text, size, false, width)?)?.height.ceil())
     }
 
+    /// Width and height of a laid out text.
+    pub fn size_of(&self, layout: &IDWriteTextLayout) -> Result<(f32, f32)> {
+        let m = metrics(layout)?;
+        Ok((m.width.ceil(), m.height.ceil()))
+    }
+
     /// One of Windows' own symbols, in the middle of a box.
     pub fn symbol(&self, symbol: &str, r: Rect, size: f32, rgb: u32) -> Result<()> {
-        let text: Vec<u16> = symbol.encode_utf16().collect();
-        let (_, format) = self.font(size, false, true)?;
-        let layout = unsafe { self.write.CreateTextLayout(&text, &format, r.right - r.left, 1000.0)? };
-        unsafe { layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)? };
-        let height = metrics(&layout)?.height;
-        self.draw_layout(&layout, r.left, ((r.top + r.bottom - height) / 2.0).round(), rgb);
+        let width = r.right - r.left;
+        let laid = self.kept(symbol, size, false, SYMBOL, width, || {
+            let text: Vec<u16> = symbol.encode_utf16().collect();
+            let (_, format) = self.font(size, false, true)?;
+            unsafe {
+                let layout = self.write.CreateTextLayout(&text, &format, width, 1000.0)?;
+                layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                Ok(layout)
+            }
+        })?;
+        self.draw_layout(&laid.0, r.left, ((r.top + r.bottom - laid.1.height) / 2.0).round(), rgb);
         Ok(())
     }
 

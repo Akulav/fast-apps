@@ -5,6 +5,10 @@
 //! after the event.
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -15,12 +19,14 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result};
 
 use crate::canvas::{Canvas, Rect, inside, rect};
-use crate::registry;
+pub use crate::menu::{Item, menu};
 use crate::theme::{self, Theme};
+use crate::{menu, registry};
 
 const WM_WAKE: u32 = WM_APP;
 /// How high the strip with the window's buttons is, at 96 dpi.
@@ -80,6 +86,8 @@ pub enum Event<M> {
     Timer(usize),
     /// The window is in front again, or no longer.
     Active(bool),
+    /// Files were dropped on a window that asked for them with `Cx::accept_files`.
+    Dropped(Vec<PathBuf>),
     Message(M),
 }
 
@@ -96,6 +104,18 @@ pub trait App: 'static {
     fn title_colour(&self, theme: &Theme) -> u32 {
         theme.background
     }
+    /// The window's own buttons, over what the app draws.
+    fn buttons(&self) -> Buttons {
+        Buttons::Solid
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Buttons {
+    Solid,
+    /// With nothing behind them.
+    Clear,
+    Hidden,
 }
 
 /// Sends messages to the app from any thread.
@@ -168,6 +188,22 @@ impl<M: Send + 'static> Cx<M> {
         });
     }
 
+    /// Files can be dropped on the window: `Event::Dropped`.
+    pub fn accept_files(&self) {
+        unsafe { DragAcceptFiles(self.hwnd, true) };
+    }
+
+    /// The whole screen, and back.
+    pub fn full_screen(&self, on: bool) {
+        self.later(move |hwnd| full_screen(hwnd, on));
+    }
+
+    pub fn show_cursor(&self, show: bool) {
+        if NO_CURSOR.replace(!show) == show {
+            unsafe { SetCursor(if show { LoadCursorW(None, IDC_ARROW).ok() } else { None }) };
+        }
+    }
+
     pub fn title(&self, text: &str) {
         let text = HSTRING::from(text);
         self.later(move |hwnd| {
@@ -188,6 +224,8 @@ trait Running {
     fn messages(&mut self) -> Vec<Later>;
     fn draggable(&self, x: f32, y: f32) -> bool;
     fn cx_redraw(&self);
+    /// Asks again for what was missed.
+    fn catch_up(&self);
 }
 
 struct Window<A: App> {
@@ -205,23 +243,52 @@ thread_local! {
     static HELD: Cell<u32> = const { Cell::new(0) };
     static ZOOMED: Cell<bool> = const { Cell::new(false) };
     static KEY: Cell<&'static str> = const { Cell::new("") };
+    /// How the window was before it filled the screen.
+    static BEFORE: Cell<Option<WINDOWPLACEMENT>> = const { Cell::new(None) };
+    /// A message came while the app was busy with another one.
+    static MISSED: Cell<bool> = const { Cell::new(false) };
+    static NO_CURSOR: Cell<bool> = const { Cell::new(false) };
     static SMALLEST: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
 }
 
-/// What gets the messages of a menu that isn't ours, while it is open.
-type MenuHook = Box<dyn Fn(u32, WPARAM, LPARAM) -> Option<LRESULT>>;
-thread_local! { static MENU_HOOK: RefCell<Option<MenuHook>> = const { RefCell::new(None) }; }
-
-/// Explorer's own right-click menu fills its submenus and draws its symbols when the window tells it to.
-pub fn with_menu_hook<R>(hook: MenuHook, show: impl FnOnce() -> R) -> R {
-    MENU_HOOK.set(Some(hook));
-    let result = show();
-    MENU_HOOK.set(None);
-    result
+fn full_screen(hwnd: HWND, on: bool) {
+    let size = size_of::<WINDOWPLACEMENT>() as u32;
+    let mut place = WINDOWPLACEMENT { length: size, ..Default::default() };
+    let normal = (WS_OVERLAPPEDWINDOW.0 | WS_VISIBLE.0) as isize;
+    unsafe {
+        if on && BEFORE.get().is_none() && GetWindowPlacement(hwnd, &mut place).is_ok() {
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+                return;
+            }
+            BEFORE.set(Some(place));
+            SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_POPUP.0 | WS_VISIBLE.0) as isize);
+            let r = info.rcMonitor;
+            let flags = SWP_FRAMECHANGED | SWP_NOOWNERZORDER;
+            let _ = SetWindowPos(hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
+        } else if !on && let Some(place) = BEFORE.take() {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, normal);
+            let _ = SetWindowPlacement(hwnd, &place);
+            let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER;
+            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, flags);
+        }
+    }
 }
 
+/// None while the app is busy: some functions of Windows let messages in before they return.
 fn with<R>(f: impl FnOnce(&mut dyn Running) -> R) -> Option<R> {
-    RUNNING.with(|r| r.try_borrow_mut().ok()?.as_mut().map(|r| f(&mut **r)))
+    RUNNING.with(|r| {
+        let Ok(mut running) = r.try_borrow_mut() else {
+            MISSED.set(true);
+            return None;
+        };
+        let running = running.as_mut()?;
+        let result = f(&mut **running);
+        if MISSED.take() {
+            running.catch_up();
+        }
+        Some(result)
+    })
 }
 
 /// The boxes of the window's own buttons.
@@ -239,9 +306,14 @@ impl<A: App> Window<A> {
         let c = &self.canvas;
         c.begin(c.theme.background);
         self.app.draw(c)?;
-        let t = c.theme;
+        let (t, look) = (c.theme, self.app.buttons());
         for (code, area, symbol) in buttons(c.width, c.dpi) {
-            c.fill(area, self.app.title_colour(&t), 1.0);
+            if look == Buttons::Hidden || BEFORE.get().is_some() {
+                break;
+            }
+            if look == Buttons::Solid {
+                c.fill(area, self.app.title_colour(&t), 1.0);
+            }
             let (hot, held) = (OVER.get() == code, HELD.get() == code);
             let ink = if hot && code == HTCLOSE {
                 c.fill(area, 0xc42b1c, if held { 0.8 } else { 1.0 });
@@ -289,6 +361,7 @@ impl<A: App> Running for Window<A> {
             Event::Wheel { by, ctrl } => Event::Wheel { by, ctrl },
             Event::Timer(id) => Event::Timer(id),
             Event::Active(a) => Event::Active(a),
+            Event::Dropped(files) => Event::Dropped(files),
             Event::Message(()) => return Vec::new(),
         };
         self.app.event(event, &self.cx);
@@ -309,6 +382,11 @@ impl<A: App> Running for Window<A> {
     fn cx_redraw(&self) {
         self.cx.redraw();
     }
+
+    fn catch_up(&self) {
+        self.cx.redraw();
+        let _ = unsafe { PostMessageW(Some(self.cx.hwnd), WM_WAKE, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 fn dispatch(hwnd: HWND, event: Event<()>) {
@@ -328,6 +406,9 @@ fn down(key: VIRTUAL_KEY) -> bool {
 /// Which part of the window a point is in, now that the title bar is ours.
 fn hit_test(hwnd: HWND, x: i32, y: i32) -> u32 {
     let mut at = POINT { x, y };
+    if BEFORE.get().is_some() {
+        return HTCLIENT;
+    }
     unsafe {
         let _ = ScreenToClient(hwnd, &mut at);
         let mut client = RECT::default();
@@ -368,9 +449,7 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         }
         return other();
     }
-    if matches!(message, WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR)
-        && let Some(done) = MENU_HOOK.with_borrow(|h| h.as_ref()?(message, wparam, lparam))
-    {
+    if let Some(done) = menu::message(message, wparam, lparam) {
         return done;
     }
     match message {
@@ -385,7 +464,9 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             let top = area.top;
             other();
             area.top = top;
-            if IsZoomed(hwnd).as_bool() {
+            if BEFORE.get().is_some() {
+                // no borders at all
+            } else if IsZoomed(hwnd).as_bool() {
                 let dpi = GetDpiForWindow(hwnd);
                 area.top +=
                     GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
@@ -517,10 +598,39 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             let event = Event::Wheel { by: high as i16 as f32 / 120.0, ctrl: wparam.0 & 8 != 0 };
             dispatch(hwnd, event);
         }
+        WM_SETCURSOR if NO_CURSOR.get() && lparam.0 as u32 & 0xffff == HTCLIENT => {
+            unsafe { SetCursor(None) };
+            return LRESULT(1);
+        }
+        WM_DROPFILES => {
+            let drop = HDROP(wparam.0 as _);
+            let count = unsafe { DragQueryFileW(drop, u32::MAX, None) };
+            let files = (0..count).map(|i| unsafe {
+                let mut name = vec![0; DragQueryFileW(drop, i, None) as usize + 1];
+                let length = DragQueryFileW(drop, i, Some(&mut name)) as usize;
+                PathBuf::from(OsString::from_wide(&name[..length]))
+            });
+            let files = files.collect();
+            unsafe { DragFinish(drop) };
+            dispatch(hwnd, Event::Dropped(files));
+        }
+        WM_TIMER if wparam.0 == WAIT => {
+            if Busy::nobody() {
+                let _ = unsafe { DestroyWindow(hwnd) };
+            }
+        }
         WM_TIMER => dispatch(hwnd, Event::Timer(wparam.0)),
         WM_CLOSE => {
             save_placement(hwnd, KEY.get());
-            let _ = unsafe { DestroyWindow(hwnd) };
+            if Busy::nobody() {
+                let _ = unsafe { DestroyWindow(hwnd) };
+            } else {
+                // out of the way, but not gone before the work is done
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    SetTimer(Some(hwnd), WAIT, 200, None);
+                }
+            }
         }
         WM_DESTROY => unsafe { PostQuitMessage(0) },
         _ => return other(),
@@ -528,10 +638,42 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
     LRESULT(0)
 }
 
+thread_local!(static LAST: Cell<fn()> = const { Cell::new(|| ()) });
+
+/// Something still to do after the window is gone.
+pub fn at_the_end(what: fn()) {
+    LAST.set(what);
+}
+
+/// The timer of a closed window that waits for its work.
+const WAIT: usize = 0xFA57;
+static WORK: AtomicUsize = AtomicUsize::new(0);
+
+/// Work that must not end half-way, such as copying files. A window that is closed meanwhile only hides until it is done.
+pub struct Busy(());
+
+impl Busy {
+    pub fn start() -> Busy {
+        WORK.fetch_add(1, Relaxed);
+        Busy(())
+    }
+
+    fn nobody() -> bool {
+        WORK.load(Relaxed) == 0
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        WORK.fetch_sub(1, Relaxed);
+    }
+}
+
 pub fn save_placement(hwnd: HWND, key: &str) {
     let size = size_of::<WINDOWPLACEMENT>();
     let mut place = WINDOWPLACEMENT { length: size as u32, ..Default::default() };
     if unsafe { GetWindowPlacement(hwnd, &mut place) }.is_ok() {
+        let place = BEFORE.get().unwrap_or(place); // not the full screen
         let bytes = unsafe { std::slice::from_raw_parts((&raw const place).cast::<u8>(), size) };
         registry::write_bytes(key, "Window", bytes);
     }
@@ -557,12 +699,17 @@ pub struct Options {
     /// Its first and its smallest size, at 96 dpi.
     pub size: (i32, i32),
     pub smallest: (i32, i32),
+    /// It plays films.
+    pub video: bool,
 }
 
 /// Opens the window and runs until it is closed.
 pub fn run<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) -> A) -> ! {
     match open(options, new) {
-        Ok(()) => std::process::exit(0), // no tidying up: Windows does it faster
+        Ok(()) => {
+            LAST.get()();
+            std::process::exit(0) // no tidying up: Windows does it faster
+        }
         Err(e) => {
             fail(&e);
             std::process::exit(1)
@@ -573,7 +720,7 @@ pub fn run<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) 
 fn open<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) -> A) -> Result<()> {
     KEY.set(options.key);
     SMALLEST.set(options.smallest);
-    let graphics = std::thread::spawn(crate::canvas::device);
+    let graphics = std::thread::spawn(move || crate::canvas::device(options.video));
     let theme = Theme::current();
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -634,44 +781,4 @@ fn open<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) -> 
         }
     }
     Ok(())
-}
-
-/// One line of a right-click menu. Without a name it is a separator.
-pub struct Item<T> {
-    pub name: String,
-    pub enabled: bool,
-    pub value: Option<T>,
-}
-
-impl<T> Item<T> {
-    pub fn new(name: impl Into<String>, value: T) -> Self {
-        Item { name: name.into(), enabled: true, value: Some(value) }
-    }
-    pub fn when(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-        self
-    }
-    pub fn line() -> Self {
-        Item { name: String::new(), enabled: false, value: None }
-    }
-}
-
-/// Shows a menu at the mouse and waits for a choice. Only from `Cx::later`.
-pub fn menu<T>(hwnd: HWND, items: Vec<Item<T>>) -> Option<T> {
-    unsafe {
-        let menu = CreatePopupMenu().ok()?;
-        for (i, item) in items.iter().enumerate() {
-            let _ = if item.name.is_empty() {
-                AppendMenuW(menu, MF_SEPARATOR, 0, None)
-            } else {
-                let grey = if item.enabled { MF_ENABLED } else { MF_GRAYED };
-                AppendMenuW(menu, MF_STRING | grey, i + 1, &HSTRING::from(&item.name))
-            };
-        }
-        let mut at = POINT::default();
-        let _ = GetCursorPos(&mut at);
-        let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, None, hwnd, None).0 as usize;
-        let _ = DestroyMenu(menu);
-        items.into_iter().nth(chosen.checked_sub(1)?)?.value
-    }
 }

@@ -16,7 +16,11 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 use windows::core::HSTRING;
 
+use crate::archive::INSIDE;
 use crate::listing::{IN_THE_CLOUD, Item};
+
+/// Only the icon of its kind: Windows can't look into the file, or would have to download it.
+const NOT_HERE: u32 = IN_THE_CLOUD | INSIDE;
 
 /// Preview pictures kept. A screen shows about a hundred.
 const KEEP: usize = 800;
@@ -33,7 +37,7 @@ impl Key {
     pub fn small(item: &Item) -> Key {
         let extension = item.extension();
         let own = matches!(extension.as_str(), "exe" | "lnk" | "ico" | "url" | "scr" | "cur");
-        if own && item.attributes & IN_THE_CLOUD == 0 {
+        if own && item.attributes & NOT_HERE == 0 {
             Key::Own { path: item.path(), modified: item.modified, side: 32 }
         } else {
             Key::Kind { extension, folder: item.folder, large: false }
@@ -41,12 +45,24 @@ impl Key {
     }
 
     pub fn large(item: &Item, side: u32) -> Key {
-        if item.folder || item.attributes & IN_THE_CLOUD != 0 {
-            Key::Kind { extension: item.extension(), folder: item.folder, large: true }
+        let extension = item.extension();
+        if item.folder || item.attributes & NOT_HERE != 0 || plain(&extension) {
+            Key::Kind { extension, folder: item.folder, large: true }
         } else {
             Key::Own { path: item.path(), modified: item.modified, side }
         }
     }
+}
+
+/// Files that all look the same: asking Windows about each of them takes long and gives nothing.
+fn plain(extension: &str) -> bool {
+    const PLAIN: &[&str] = &[
+        "7z", "bak", "bat", "bin", "bz2", "c", "cab", "cat", "cfg", "cmd", "conf", "cpp", "cs", "css", "csv", "dat",
+        "db", "dll", "gz", "h", "hpp", "htm", "html", "inf", "ini", "java", "js", "json", "lib", "log", "map", "md",
+        "mui", "nls", "o", "obj", "pdb", "ps1", "py", "rar", "rs", "sh", "sql", "sys", "tar", "tmp", "toml", "txt",
+        "xml", "xz", "yaml", "yml", "zip", "zst",
+    ];
+    extension.is_empty() || PLAIN.binary_search(&extension).is_ok()
 }
 
 type Queue = Arc<(Mutex<Vec<Key>>, Condvar)>;
@@ -109,6 +125,18 @@ impl Icons {
         }
     }
 
+    /// After drawing: what was scrolled past before its turn came is not needed anymore.
+    pub fn forget_unseen(&self) {
+        let mut ready = self.ready.borrow_mut();
+        self.queue.0.lock().unwrap().retain(|key| {
+            let seen = ready.get(key).is_some_and(|v| v.1 == self.frame);
+            if !seen {
+                ready.remove(key);
+            }
+            seen
+        });
+    }
+
     /// Another folder: what is still waiting is not needed anymore.
     pub fn forget_waiting(&self) {
         let waiting = std::mem::take(&mut *self.queue.0.lock().unwrap());
@@ -151,6 +179,12 @@ fn load(key: &Key) -> Option<Pixels> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_files() {
+        assert!(["", "7z", "dll", "txt", "zst"].iter().all(|e| plain(e)));
+        assert!(["exe", "jpg", "ts", "mp4", "pdf"].iter().all(|e| !plain(e)));
+    }
 
     #[test]
     fn many_at_once() {

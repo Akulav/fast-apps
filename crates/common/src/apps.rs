@@ -21,6 +21,11 @@ pub const FILES: App = App {
     exe: "fast-files.exe",
     what: "A file explorer with tabs, folder sizes and instant search.",
 };
+pub const VIDEOS: App = App {
+    name: "Fast Video Viewer",
+    exe: "fast-video-viewer.exe",
+    what: "Open a video and it plays. MP4, MKV, WebM, AVI and more, on the graphics card.",
+};
 pub const DISK_SPACE: App = App {
     name: "Fast Disk Space",
     exe: "fast-disk-space.exe",

@@ -19,6 +19,16 @@ pub enum State {
     Running(Status),
 }
 
+impl State {
+    /// Milliseconds until it is worth asking again: while drives are read, something changes all the time.
+    pub fn pause(&self) -> u32 {
+        match self {
+            State::Running(status) if !status.reading.is_empty() => 200,
+            _ => 1000,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Job {
     Install,
@@ -75,7 +85,11 @@ pub fn run(job: Job) -> Result<(), String> {
             let program = apps::SEARCH.path().ok_or("fast-search.exe is missing. Install Fast Apps again.")?;
             let word = if job == Job::Install { "install" } else { "remove" };
             match shell::run_elevated(&program, word) {
-                Some(0) if job == Job::Install => wait(|s| matches!(s, State::Running(_))),
+                Some(0) if job == Job::Install => {
+                    let done = wait(|s| matches!(s, State::Running(_)));
+                    apps::LAUNCHER.start(["--tray"]); // the icon next to the clock, if it is wanted
+                    done
+                }
                 Some(0) => Ok(()),
                 Some(_) => Err("That didn’t work. `fast-search status` in a terminal may say why.".into()),
                 None => Err("Windows was not given permission.".into()),

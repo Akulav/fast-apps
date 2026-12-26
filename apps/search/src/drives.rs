@@ -1,6 +1,6 @@
 //! The drives of this PC: each is read on a thread of its own, which then keeps its index up to date.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,9 @@ pub struct Volume {
     pub index: RwLock<Option<Index>>,
     /// Milliseconds.
     pub took: AtomicU32,
+    /// Bytes of its list of files, and how many of them were read. 0 of 0 where nobody knows.
+    size: AtomicU64,
+    done: AtomicU64,
 }
 
 #[derive(Default)]
@@ -31,7 +34,19 @@ pub struct Drives {
 
 impl Volume {
     fn new(name: &str) -> Arc<Self> {
-        Arc::new(Volume { name: name.into(), index: RwLock::new(None), took: AtomicU32::new(0) })
+        Arc::new(Volume {
+            name: name.into(),
+            index: RwLock::new(None),
+            took: AtomicU32::new(0),
+            size: AtomicU64::new(0),
+            done: AtomicU64::new(0),
+        })
+    }
+
+    /// How far the first reading is, in percent.
+    pub fn progress(&self) -> Option<u8> {
+        let (size, done) = (self.size.load(Ordering::Relaxed), self.done.load(Ordering::Relaxed));
+        (size > 0).then(|| (done * 100 / size).min(99) as u8)
     }
 
     fn set(&self, index: Index, since: Instant) {
@@ -45,7 +60,8 @@ impl Volume {
         let since = Instant::now();
         let mut drive = ntfs::Drive::open(&self.name)?;
         let mut index = Index::new(&self.name, ntfs::ROOT);
-        drive.files(|record| index.put(&record))?;
+        self.size.store(drive.size(), Ordering::Relaxed);
+        drive.files(&mut index, &self.done)?;
         index.pack(true);
         self.set(index, since);
         loop {

@@ -1,10 +1,10 @@
 //! All files of one drive in memory, made for looking through every name in a few milliseconds.
 //!
 //! The names are one long text, folded to small letters, and the entries are in the same order: a match's position leads
-//! to its entry. Entries are only ever added at the end; one that changed its name is marked as gone and added again.
+//! to its entry. Which letters were capitals is one bit each. Entries are only ever added at the end; one that changed its name is marked as gone and added again.
 //! When a quarter is gone, everything is packed.
 
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -38,25 +38,104 @@ pub struct Record {
     pub attributes: u32,
 }
 
+/// 32 bytes, two in a line of the processor's cache.
 #[derive(Clone, Copy)]
 struct Entry {
     size: u64,
     /// NONE: gone.
     id: u32,
     parent: u32,
-    /// Where the name starts.
+    /// Where the name starts. It ends at the next zero.
     name: u32,
-    /// The same file's next name.
-    next: u32,
-    attributes: u32,
     /// Seconds since 1970.
     modified: u32,
     /// In units of 512 bytes, as drives count.
     disk: u32,
-    length: u16,
-    folder: bool,
-    /// Not the file's first name: its size counts elsewhere.
-    again: bool,
+    /// The attributes, which need 24 bits, and FOLDER, AGAIN and LINKED.
+    flags: u32,
+}
+
+const FOLDER: u32 = 1 << 24;
+/// Not the file's first name: its size counts elsewhere.
+const AGAIN: u32 = 1 << 25;
+/// The same file has another name after this one, in `Index::next`.
+const LINKED: u32 = 1 << 26;
+
+impl Entry {
+    fn attributes(&self) -> u32 {
+        self.flags & (FOLDER - 1)
+    }
+    fn folder(&self) -> bool {
+        self.flags & FOLDER != 0
+    }
+    fn again(&self) -> bool {
+        self.flags & AGAIN != 0
+    }
+}
+
+/// All names, folded, each with a zero behind it so that nothing is found across two of them.
+#[derive(Default)]
+struct Names {
+    folded: String,
+    /// A bit for each letter that was a capital one.
+    capitals: Vec<u64>,
+    /// Names that this doesn't bring back, like "Ärger", as they are.
+    odd: HashMap<u32, Box<str>>,
+}
+
+impl Names {
+    fn push(&mut self, name: &str) -> u32 {
+        let start = self.folded.len();
+        // a zero ends a name, so it can't be in one
+        let clean = name.contains('\0').then(|| name.replace('\0', "?"));
+        let name = clean.as_deref().unwrap_or(name);
+        fold_into(name, &mut self.folded);
+        self.folded.push('\0');
+        self.capitals.resize(self.folded.len().div_ceil(64), 0);
+        let mut plain = true;
+        for (i, (was, is)) in name.bytes().zip(&self.folded.as_bytes()[start..]).enumerate() {
+            if was != *is {
+                self.capitals[(start + i) / 64] |= 1 << ((start + i) % 64);
+                plain &= was.is_ascii_uppercase();
+            }
+        }
+        if !plain {
+            self.odd.insert(start as u32, name.into());
+        }
+        start as u32
+    }
+
+    fn folded(&self, start: u32) -> &str {
+        let rest = &self.folded.as_bytes()[start as usize..];
+        let end = start as usize + memchr::memchr(0, rest).unwrap_or(rest.len());
+        &self.folded[start as usize..end]
+    }
+
+    /// Adds a name as it was written to a text.
+    fn write(&self, start: u32, out: &mut String) {
+        if !self.odd.is_empty()
+            && let Some(name) = self.odd.get(&start)
+        {
+            return out.push_str(name);
+        }
+        for (i, c) in self.folded(start).char_indices() {
+            let at = start as usize + i;
+            let capital = self.capitals[at / 64] >> (at % 64) & 1 == 1;
+            out.push(if capital { c.to_ascii_uppercase() } else { c });
+        }
+    }
+
+    /// Adds all names of another one, and says by how much they moved.
+    fn append(&mut self, other: Names) -> u32 {
+        while !self.folded.len().is_multiple_of(64) {
+            self.folded.push('\0');
+        }
+        let by = self.folded.len() as u32;
+        self.folded.push_str(&other.folded);
+        self.capitals.extend(other.capitals);
+        self.odd.extend(other.odd.into_iter().map(|(at, name)| (at + by, name)));
+        by
+    }
 }
 
 /// What is in each folder and below it, by the folder's number.
@@ -71,10 +150,11 @@ pub struct Index {
     pub drive: String,
     root: u32,
     entries: Vec<Entry>,
-    names: String,
-    folded: String,
+    names: Names,
     /// The first entry of each number.
     first: Vec<u32>,
+    /// From an entry to the same file's next name. Few files have several.
+    next: HashMap<u32, u32>,
     gone: usize,
     pub files: u64,
     pub folders: u64,
@@ -98,9 +178,9 @@ impl Index {
             drive: drive.into(),
             root,
             entries: Vec::new(),
-            names: String::new(),
-            folded: String::new(),
+            names: Names::default(),
             first: Vec::new(),
+            next: HashMap::new(),
             gone: 0,
             files: 0,
             folders: 0,
@@ -112,20 +192,22 @@ impl Index {
         self.entries.get(*self.first.get(id as usize)? as usize)
     }
 
-    fn name(&self, e: &Entry) -> &str {
-        &self.names[e.name as usize..][..e.length as usize]
+    fn name(&self, e: &Entry) -> String {
+        let mut name = String::new();
+        self.names.write(e.name, &mut name);
+        name
     }
 
     fn folded(&self, e: &Entry) -> &str {
-        &self.folded[e.name as usize..][..e.length as usize]
+        self.names.folded(e.name)
     }
 
     /// The entries of a number, one per name.
     fn links(&self, id: u32) -> impl Iterator<Item = u32> + '_ {
         let first = self.first.get(id as usize).copied().unwrap_or(NONE);
         std::iter::successors((first != NONE).then_some(first), |at| {
-            let next = self.entries[*at as usize].next;
-            (next != NONE).then_some(next)
+            let more = self.entries[*at as usize].flags & LINKED != 0;
+            more.then(|| self.next.get(at).copied()).flatten()
         })
     }
 
@@ -135,14 +217,16 @@ impl Index {
         let same = known.len() == record.names.len()
             && known.iter().zip(&record.names).all(|(at, (parent, name))| {
                 let e = &self.entries[*at as usize];
-                e.parent == *parent && e.folder == record.folder && self.name(e) == name
+                e.parent == *parent && e.folder() == record.folder && self.name(e) == *name
             });
         let modified = (record.modified / TICKS).saturating_sub(EPOCH).min(u32::MAX as u64) as u32;
         let disk = record.disk.div_ceil(512).min(u32::MAX as u64) as u32;
+        let flags = record.attributes & (FOLDER - 1) | if record.folder { FOLDER } else { 0 };
         if same {
             for at in known {
                 let e = &mut self.entries[at as usize];
-                (e.size, e.disk, e.modified, e.attributes) = (record.size, disk, modified, record.attributes);
+                (e.size, e.disk, e.modified) = (record.size, disk, modified);
+                e.flags = flags | e.flags & (AGAIN | LINKED);
             }
             return;
         }
@@ -157,44 +241,66 @@ impl Index {
         }
         let mut before = NONE;
         for (parent, name) in &record.names {
-            let (at, start) = (self.entries.len() as u32, self.names.len());
-            if start + name.len() + 1 > NONE as usize {
+            let at = self.entries.len() as u32;
+            if self.names.folded.len() + name.len() + 1 > NONE as usize {
                 return; // four billion letters: full
             }
-            self.names.push_str(name);
-            fold_into(name, &mut self.folded);
-            // between two names, so that nothing is found across them
-            self.names.push('\0');
-            self.folded.push('\0');
+            let name = self.names.push(name);
+            let again = if before != NONE { AGAIN } else { 0 };
             self.entries.push(Entry {
                 size: record.size,
                 id: record.id,
                 parent: *parent,
-                name: start as u32,
-                next: NONE,
-                attributes: record.attributes,
+                name,
                 modified,
                 disk,
-                length: name.len() as u16,
-                folder: record.folder,
-                again: before != NONE,
+                flags: flags | again,
             });
-            match before {
-                NONE => self.first[id] = at,
-                b => self.entries[b as usize].next = at,
-            }
+            self.link(record.id, before, at);
             before = at;
         }
         *(if record.folder { &mut self.folders } else { &mut self.files }) += 1;
     }
 
+    /// An entry is the first of its number, or the next one after `before`.
+    fn link(&mut self, id: u32, before: u32, at: u32) {
+        if before == NONE {
+            self.first[id as usize] = at;
+        } else {
+            self.entries[before as usize].flags |= LINKED;
+            self.next.insert(before, at);
+        }
+    }
+
+    /// Adds everything in another index of the same drive. No file may be in both.
+    pub fn append(&mut self, other: Index) {
+        if self.names.folded.len() + other.names.folded.len() + 64 > NONE as usize {
+            return;
+        }
+        let (by, at) = (self.names.append(other.names), self.entries.len() as u32);
+        if self.first.len() < other.first.len() {
+            self.first.resize(other.first.len(), NONE);
+        }
+        for (i, e) in other.entries.iter().enumerate().filter(|(_, e)| e.id != NONE) {
+            if !e.again() {
+                self.first[e.id as usize] = at + i as u32;
+            }
+        }
+        self.entries.extend(other.entries.into_iter().map(|e| Entry { name: e.name + by, ..e }));
+        self.next.extend(other.next.into_iter().map(|(a, b)| (a + at, b + at)));
+        self.gone += other.gone;
+        self.files += other.files;
+        self.folders += other.folders;
+    }
+
     pub fn remove(&mut self, id: u32) {
         let known: Vec<u32> = self.links(id).collect();
         let Some(first) = known.first() else { return };
-        let folder = self.entries[*first as usize].folder;
+        let folder = self.entries[*first as usize].folder();
         *(if folder { &mut self.folders } else { &mut self.files }) -= 1;
         for at in &known {
             self.entries[*at as usize].id = NONE;
+            self.next.remove(at);
         }
         self.first[id as usize] = NONE;
         self.gone += known.len();
@@ -213,55 +319,58 @@ impl Index {
                 let mut before = NONE;
                 for at in old.links(id) {
                     let e = old.entries[at as usize];
-                    let (new, start) = (self.entries.len() as u32, self.names.len() as u32);
-                    self.names.push_str(old.name(&e));
-                    self.folded.push_str(old.folded(&e));
-                    self.names.push('\0');
-                    self.folded.push('\0');
-                    self.entries.push(Entry { name: start, next: NONE, ..e });
-                    match before {
-                        NONE => self.first[id as usize] = new,
-                        b => self.entries[b as usize].next = new,
-                    }
+                    let new = self.entries.len() as u32;
+                    let name = self.names.push(&old.name(&e));
+                    self.entries.push(Entry { name, flags: e.flags & !LINKED, ..e });
+                    self.link(id, before, new);
                     before = new;
                 }
             }
             (self.files, self.folders) = (old.files, old.folders);
         }
         self.entries.shrink_to_fit();
-        self.names.shrink_to_fit();
-        self.folded.shrink_to_fit();
+        self.names.folded.shrink_to_fit();
+        self.names.capitals.shrink_to_fit();
+        self.names.odd.shrink_to_fit();
         self.first.shrink_to_fit();
+        self.next.shrink_to_fit();
     }
 
-    /// The whole path. None for what NTFS keeps for itself, outside of any folder.
-    fn path_with<'a>(&'a self, e: &'a Entry, name: impl Fn(&'a Entry) -> &'a str) -> Option<String> {
-        let mut parts = vec![name(e)];
+    /// The whole path, its names written by `name`. None for what NTFS keeps for itself, outside of any folder.
+    fn path_with(&self, e: &Entry, name: impl Fn(&Entry, &mut String)) -> Option<String> {
+        let mut parts = vec![*e];
         let mut parent = e.parent;
         while parent != self.root {
             if parts.len() > DEEPEST {
                 return None;
             }
             let folder = self.entry(parent)?;
-            parts.push(name(folder));
+            parts.push(*folder);
             parent = folder.parent;
         }
-        let mut path = String::with_capacity(4 + parts.iter().map(|p| p.len() + 1).sum::<usize>());
+        let mut path = String::with_capacity(120);
         path.push_str(&self.drive);
         for part in parts.iter().rev() {
             path.push('\\');
-            path.push_str(part);
+            name(part, &mut path);
         }
         Some(path)
     }
 
-    fn path(&self, e: &Entry) -> Option<String> {
-        if e.id == self.root { Some(format!("{}\\", self.drive)) } else { self.path_with(e, |e| self.name(e)) }
+    fn folded_path(&self, e: &Entry) -> Option<String> {
+        self.path_with(e, |e, out| out.push_str(self.folded(e)))
     }
 
-    /// Is it somewhere below this folder?
-    fn below(&self, e: &Entry, folder: u32) -> bool {
-        let mut parent = e.parent;
+    fn path(&self, e: &Entry) -> Option<String> {
+        if e.id == self.root {
+            Some(format!("{}\\", self.drive))
+        } else {
+            self.path_with(e, |e, out| self.names.write(e.name, out))
+        }
+    }
+
+    /// Is something in the folder `parent` somewhere below this folder?
+    fn below(&self, mut parent: u32, folder: u32) -> bool {
         for _ in 0..DEEPEST {
             if parent == folder {
                 return true;
@@ -278,36 +387,81 @@ impl Index {
     pub fn folder(&self, path: &str) -> Option<u32> {
         let path = fold(path);
         let rest = path.strip_prefix(&*fold(&self.drive))?;
-        let mut at = self.root;
-        for part in rest.split('\\').filter(|p| !p.is_empty()) {
-            let is = |e: &&Entry| e.parent == at && e.id != NONE && e.folder && self.folded(e) == part;
-            at = self.entries.par_iter().with_min_len(CHUNK).find_any(is)?.id;
+        let parts: Vec<&str> = rest.split('\\').filter(|p| !p.is_empty()).collect();
+        let Some(last) = parts.last() else { return Some(self.root) };
+        // all folders with its name, and of them the one whose folders fit too
+        let fits = |e: &Entry| {
+            let mut e = e;
+            for (i, part) in parts.iter().enumerate().rev() {
+                if e.id == NONE || !e.folder() || self.folded(e) != *part {
+                    return false;
+                }
+                if i == 0 {
+                    return e.parent == self.root;
+                }
+                match self.entry(e.parent) {
+                    Some(up) => e = up,
+                    None => return false,
+                }
+            }
+            false
+        };
+        let finder = Finder::new(last.as_bytes());
+        self.chunks()
+            .find_map_any(|(from, to)| self.named(&finder, from, to, |at| fits(&self.entries[at]).then_some(at)).pop())
+            .map(|at| self.entries[at].id)
+    }
+
+    /// The entries in parts for the threads: from, to.
+    fn chunks(&self) -> impl ParallelIterator<Item = (usize, usize)> {
+        let count = self.entries.len();
+        (0..count.div_ceil(CHUNK)).into_par_iter().map(move |c| (c * CHUNK, ((c + 1) * CHUNK).min(count)))
+    }
+
+    /// Looks for a text in the names of some entries, and asks `check` about each entry that has it.
+    fn named<T>(&self, finder: &Finder, from: usize, to: usize, mut check: impl FnMut(usize) -> Option<T>) -> Vec<T> {
+        let start = |at: usize| self.entries.get(at).map_or(self.names.folded.len(), |e| e.name as usize);
+        let text = self.names.folded.as_bytes();
+        let (mut position, end, mut at, mut found) = (start(from), start(to), from, Vec::new());
+        while let Some(offset) = finder.find(&text[position..end]) {
+            let place = position + offset;
+            // the entry this position is in
+            at += self.entries[at..to].partition_point(|e| e.name as usize <= place) - 1;
+            found.extend(check(at));
+            at += 1;
+            if at >= to {
+                break;
+            }
+            position = start(at);
         }
-        Some(at)
+        found
     }
 
     /// Finds all matches and keeps the `limit` best.
     pub fn search(&self, query: &Query, folder: Option<u32>, sort: Sort, descending: bool, limit: usize) -> Found {
         let needle = query.needle();
         let finder = needle.as_ref().map(|n| Finder::new(n.as_bytes()));
-        let check = |at: usize| {
+        // `last`: the folder looked at before, and if it counts. Files of one folder mostly stand together.
+        let check = |at: usize, last: &mut (u32, bool)| {
             let e = &self.entries[at];
             if e.id == NONE || e.id == self.root {
                 return None;
             }
             let name = self.folded(e);
             let modified = (e.modified as u64 + EPOCH) * TICKS;
-            let candidate = Candidate { name, folder: e.folder, size: e.size, modified };
-            if !query.matches(&candidate, || self.path_with(e, |e| self.folded(e))) {
+            let candidate = Candidate { name, folder: e.folder(), size: e.size, modified };
+            if !query.matches(&candidate, || self.folded_path(e)) {
                 return None;
             }
-            match folder {
-                Some(f) => self.below(e, f).then_some(())?,
-                None => drop(self.below(e, self.root).then_some(())?),
+            if last.0 != e.parent {
+                *last = (e.parent, self.below(e.parent, folder.unwrap_or(self.root)));
+            }
+            if !last.1 {
+                return None;
             }
             let key = match sort {
                 Sort::Rank => {
-                    let quiet = if e.attributes & HIDDEN_OR_SYSTEM != 0 { 5000 } else { 0 };
+                    let quiet = if e.flags & HIDDEN_OR_SYSTEM != 0 { 5000 } else { 0 };
                     (query.rank(name) + quiet) as u64
                 }
                 Sort::Size => e.size,
@@ -316,38 +470,35 @@ impl Index {
             };
             Some(Hit { entry: at as u32, key })
         };
-        let mut hits: Vec<Hit> = (0..self.entries.len().div_ceil(CHUNK))
-            .into_par_iter()
-            .flat_map_iter(|chunk| {
-                let (from, to) = (chunk * CHUNK, ((chunk + 1) * CHUNK).min(self.entries.len()));
-                let mut found = Vec::new();
-                let Some(finder) = &finder else {
-                    found.extend((from..to).filter_map(check));
-                    return found;
-                };
-                let start = |at: usize| self.entries.get(at).map_or(self.folded.len(), |e| e.name as usize);
-                let text = self.folded.as_bytes();
-                let (mut position, end, mut at) = (start(from), start(to), from);
-                while let Some(offset) = finder.find(&text[position..end]) {
-                    let place = position + offset;
-                    // the entry this position is in
-                    at += self.entries[at..to].partition_point(|e| e.name as usize <= place) - 1;
-                    found.extend(check(at));
-                    at += 1;
-                    if at >= to {
-                        break;
-                    }
-                    position = start(at);
-                }
-                found
-            })
-            .collect();
-        let total = hits.len() as u64;
         let compare = |a: &Hit, b: &Hit| self.compare(a, self, b, sort, descending);
-        if hits.len() > limit {
-            hits.select_nth_unstable_by(limit, compare);
-            hits.truncate(limit);
-        }
+        let best = |hits: &mut Vec<Hit>| {
+            if hits.len() > limit {
+                hits.select_nth_unstable_by(limit, compare);
+                hits.truncate(limit);
+            }
+        };
+        // every thread keeps only its best ones
+        let (total, mut hits) = self
+            .chunks()
+            .map(|(from, to)| {
+                let mut last = (NONE, false);
+                let mut hits: Vec<Hit> = match &finder {
+                    Some(finder) => self.named(finder, from, to, |at| check(at, &mut last)),
+                    None => (from..to).filter_map(|at| check(at, &mut last)).collect(),
+                };
+                let total = hits.len() as u64;
+                best(&mut hits);
+                (total, hits)
+            })
+            .reduce(
+                || (0, Vec::new()),
+                |mut a, mut b| {
+                    a.0 += b.0;
+                    a.1.append(&mut b.1);
+                    best(&mut a.1);
+                    a
+                },
+            );
         hits.par_sort_unstable_by(compare);
         Found { total, hits }
     }
@@ -357,10 +508,7 @@ impl Index {
         let (x, y) = (&self.entries[a.entry as usize], &other.entries[b.entry as usize]);
         let names = || self.folded(x).cmp(other.folded(y));
         let order = match sort {
-            Sort::Path => {
-                let path = |i: &Index, e: &Entry| i.path_with(e, |e| i.folded(e));
-                path(self, x).cmp(&path(other, y))
-            }
+            Sort::Path => self.folded_path(x).cmp(&other.folded_path(y)),
             _ => a.key.cmp(&b.key).then_with(names),
         };
         let order = if descending { order.reverse() } else { order };
@@ -372,10 +520,10 @@ impl Index {
         let e = &self.entries[hit.entry as usize];
         Some(Item {
             path: self.path(e)?,
-            folder: e.folder,
-            size: if e.folder { 0 } else { e.size },
+            folder: e.folder(),
+            size: if e.folder() { 0 } else { e.size },
             modified: (e.modified as u64 + EPOCH) * TICKS,
-            attributes: e.attributes,
+            attributes: e.attributes(),
         })
     }
 
@@ -391,7 +539,7 @@ impl Index {
         }
         let count = self.first.len();
         let mut own = Totals { size: vec![0; count], disk: vec![0; count], files: vec![0; count] };
-        for e in self.entries.iter().filter(|e| e.id != NONE && !e.folder && !e.again) {
+        for e in self.entries.iter().filter(|e| e.id != NONE && !e.folder() && !e.again()) {
             if let Some(size) = own.size.get_mut(e.parent as usize) {
                 *size += e.size;
                 own.disk[e.parent as usize] += e.disk as u64 * 512;
@@ -399,7 +547,7 @@ impl Index {
             }
         }
         let mut all = Totals { size: own.size.clone(), disk: own.disk.clone(), files: own.files.clone() };
-        for e in self.entries.iter().filter(|e| e.id != NONE && e.folder && e.id != self.root) {
+        for e in self.entries.iter().filter(|e| e.id != NONE && e.folder() && e.id != self.root) {
             let id = e.id as usize;
             if own.files[id] == 0 {
                 continue;
@@ -435,8 +583,8 @@ impl Index {
     /// The folders in a folder, and how much is in them.
     pub fn sizes(&self, folder: u32) -> Vec<(String, u64)> {
         let totals = self.totals();
-        let inside = |e: &&Entry| e.id != NONE && e.folder && e.parent == folder && e.id != self.root;
-        let named = |e: &Entry| (self.name(e).to_string(), totals.size[e.id as usize]);
+        let inside = |e: &&Entry| e.id != NONE && e.folder() && e.parent == folder && e.id != self.root;
+        let named = |e: &Entry| (self.name(e), totals.size[e.id as usize]);
         self.entries.par_iter().with_min_len(CHUNK).filter(inside).map(named).collect()
     }
 
@@ -450,11 +598,11 @@ impl Index {
             .par_iter()
             .enumerate()
             .with_min_len(CHUNK)
-            .filter(|(_, e)| e.id != NONE && !e.again && e.id != self.root)
+            .filter(|(_, e)| e.id != NONE && !e.again() && e.id != self.root)
             .map(|(at, e)| (e.parent, at as u32))
             .collect();
         inside.par_sort_unstable();
-        let disk = |e: &Entry| if e.folder { totals.disk[e.id as usize] } else { e.disk as u64 * 512 };
+        let disk = |e: &Entry| if e.folder() { totals.disk[e.id as usize] } else { e.disk as u64 * 512 };
 
         let top = self.entry(folder)?;
         let path = self.path(top)?;
@@ -477,7 +625,7 @@ impl Index {
             children.sort_unstable_by_key(|c| std::cmp::Reverse(disk(c)));
             children.truncate(limit - nodes.len());
             for child in children {
-                if child.folder {
+                if child.folder() {
                     open.push((disk(&child), nodes.len()));
                 }
                 nodes.push((at, depth + 1, child));
@@ -486,10 +634,10 @@ impl Index {
         let mut built: Vec<Node> = nodes
             .iter()
             .map(|(_, _, e)| Node {
-                name: self.name(e).into(),
-                folder: e.folder,
+                name: self.name(e),
+                folder: e.folder(),
                 size: disk(e),
-                files: if e.folder { totals.files[e.id as usize] as u64 } else { 1 },
+                files: if e.folder() { totals.files[e.id as usize] as u64 } else { 1 },
                 children: Vec::new(),
             })
             .collect();
@@ -571,6 +719,41 @@ mod tests {
         assert_eq!((i.files, i.folders), (3, 4));
         i.put(&file(34, 5, "new.txt", 1));
         assert_eq!(paths(&i, "new", None, Sort::Rank, 9), ["C:\\new.txt"]);
+    }
+
+    /// Read in parts, as a whole drive is.
+    #[test]
+    fn in_parts() {
+        let (mut whole, mut parts) = (Index::new("C:", 5), Index::new("C:", 5));
+        let mut records = vec![folder(5, 5, "."), folder(30, 5, "ÄRGER und Straße İ"), folder(31, 30, "DOCS")];
+        records.extend(
+            (0..300).map(|n| file(100 + n, 30 + n % 2, &format!("Bild {n} ÜBER Ab{}", "X".repeat(n as usize % 9)), 5)),
+        );
+        let twins = vec![(30, "Twin A".to_string()), (31, "Twin B".to_string()), (5, "nul\0l".to_string())];
+        records.push(Record { names: twins, ..file(90, 0, "", 7) });
+        records.iter().for_each(|r| whole.put(r));
+        for some in records.chunks(37) {
+            let mut part = Index::new("C:", 5);
+            some.iter().for_each(|r| part.put(r));
+            parts.append(part);
+        }
+        for i in [&mut whole, &mut parts] {
+            i.put(&file(100, 31, "Moved.TXT", 9));
+            i.remove(101);
+        }
+        let all = |i: &Index| paths(i, "size:<99", None, Sort::Path, 999);
+        let expected = all(&whole);
+        assert_eq!(expected.len(), 299 + 3);
+        assert!(expected.contains(&"C:\\ÄRGER und Straße İ\\DOCS\\Moved.TXT".to_string()));
+        assert!(expected.contains(&"C:\\nul?l".to_string()));
+        assert_eq!(all(&parts), expected);
+        parts.pack(true);
+        assert_eq!(all(&parts), expected);
+        assert_eq!((parts.files, parts.folders), (whole.files, whole.folders));
+        assert_eq!(parts.folder("c:\\ärger UND straße İ\\docs"), Some(31));
+        assert!(parts.folder("c:\\docs").is_none() && parts.folder("c:\\moved.txt").is_none());
+        parts.put(&file(90, 5, "Alone", 7));
+        assert_eq!(paths(&parts, "twin", None, Sort::Name, 9).len(), 0);
     }
 
     #[test]

@@ -260,14 +260,13 @@ impl DiskSpace {
         let Some(node) = top.open().and_then(|n| tree::follow(n, &steps)) else { return };
         let full: Vec<String> = top.steps.iter().chain(&steps).cloned().collect();
         let items = vec![
-            Item::new(format!("{}\t{}", node.name.replace('&', "&&"), text::size(node.size)), Command::Enter)
-                .when(false),
+            Item::info(format!("{}\t{}", node.name.replace('&', "&&"), text::size(node.size))),
             Item::line(),
-            Item::new("Open on the map", Command::Enter).when(node.folder),
-            Item::new("Show in its folder", Command::Show),
-            Item::new("Copy path", Command::Copy),
+            Item::new("Open on the map", Command::Enter).symbol("\u{E8E5}").when(node.folder),
+            Item::new("Show in its folder", Command::Show).symbol("\u{E838}"),
+            Item::new("Copy path", Command::Copy).symbol("\u{E71B}"),
             Item::line(),
-            Item::new("Move to the recycle bin", Command::Recycle),
+            Item::new("Move to the recycle bin", Command::Recycle).symbol("\u{E74D}"),
         ];
         let poster = cx.poster.clone();
         cx.later(move |hwnd| {
@@ -423,7 +422,12 @@ impl DiskSpace {
                 }
             }
             Message::Read { .. } => {}
-            Message::Service(state) => self.service = state,
+            Message::Service(state) => {
+                if self.section.is_some() {
+                    cx.timer(SERVICE, state.pause());
+                }
+                self.service = state;
+            }
             Message::ServiceDone(result) => {
                 self.service_busy = false;
                 if let Err(e) = result {
@@ -858,6 +862,6 @@ fn main() {
         let text = if text.ends_with(':') { text + "\\" } else { text };
         std::path::absolute(&text).unwrap_or(text.into())
     });
-    let options = Options { name: "Fast Disk Space", key: KEY, size: (1180, 760), smallest: (760, 480) };
+    let options = Options { name: "Fast Disk Space", key: KEY, size: (1180, 760), smallest: (760, 480), video: false };
     window::run(options, |cx, canvas| DiskSpace::new(cx, canvas, start, report_time))
 }

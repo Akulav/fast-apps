@@ -4,6 +4,32 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-27
+
+### Added
+
+- **Fast Video Viewer.** Plays videos on the graphics card: H.264, HEVC, AV1, WMV, Xvid and more, in MP4, MKV, MOV, AVI, TS, WebM and others. HEVC and Dolby Digital are built in. Subtitles, sound tracks, speed, picture by picture, full screen.
+- **Archives open like folders in Fast Files:** ZIP, 7z, RAR, TAR in all its kinds, GZ, BZ2, XZ, ZST, LZ4, LZMA, CAB, LZH, in parts and with passwords. Look around, search, sort, preview, open and drag files out. Files in a ZIP can be added, renamed and deleted.
+- **Extract**, **Extract here**, **Extract to…** and **Pack as** ZIP, 7z, TAR.GZ, TAR.XZ or TAR.ZST. `Esc` stops it.
+- **Properties in Fast Files** for files, folders, several at once and in archives, with what is inside a folder, and switches for read-only and hidden. Windows' own are one click further.
+- **An icon next to the clock** shows what the search service does, its memory and its processor time, and stops or starts it. It starts with Windows if you like.
+- **How far reading the drives is**, in the apps and at the icon.
+- **Remove** next to every app in the launcher takes it off the PC and leaves nothing behind.
+- **Sort by…** in the right-click menu.
+
+### Changed
+
+- The search index takes less memory and is read faster. Press **Update the service** in the launcher for it.
+- Clicking the name of a selected file renames it, like in Windows.
+- Scrolling in Fast Files takes a quarter to a half of the processor time it did.
+- Right-click menus are drawn in the colours of the app, with symbols.
+- A window closed while files are being copied disappears, and the copying still finishes.
+- Names under pictures in Fast Files no longer touch the edge.
+
+### Fixed
+
+- Closing Fast Files in the middle of copying cut the copying off.
+
 ## [2.0.0] - 2026-12-26
 
 Fast Photo Viewer becomes **Fast Apps**: four apps and a launcher, in one setup.

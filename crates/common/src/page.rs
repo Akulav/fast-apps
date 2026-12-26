@@ -4,6 +4,7 @@
 use windows::core::Result;
 
 use crate::canvas::{Align, Canvas, Image, Rect, inside, rect};
+use crate::search::{Status, UNKNOWN};
 use crate::theme::Choice;
 use crate::{VERSION, service};
 
@@ -199,8 +200,13 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
 
     /// Returns where the next button goes.
     pub fn button(&mut self, text: &str, left: f32, top: f32, accent: bool, action: A) -> Result<f32> {
+        self.button_of(self.button_width(text)?, text, left, top, accent, action)
+    }
+
+    /// A button as wide as others in its column.
+    pub fn button_of(&mut self, width: f32, text: &str, left: f32, top: f32, accent: bool, action: A) -> Result<f32> {
         let (d, t) = (self.d(), self.canvas.theme);
-        let area = rect(left, top, left + self.button_width(text)?, top + 34.0 * d);
+        let area = rect(left, top, left + width, top + 34.0 * d);
         self.ring(area, 10.0, &action);
         self.canvas.round_box(area, 10.0, if accent { t.accent } else { t.raised }, 1.0);
         self.canvas.line_in(text, area, 13.0, true, Align::Centre, if accent { t.on_accent } else { t.text })?;
@@ -257,12 +263,42 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
         };
         self.card_buttons("Instant search", &detail, &buttons)?;
         if let State::Running(status) = state
+            && !status.reading.is_empty()
+            && !busy
+        {
+            self.reading(status)?;
+        }
+        if let State::Running(status) = state
             && status.version != VERSION
             && !busy
         {
             let detail = format!("The service is version {}, the apps are {VERSION}.", status.version);
             self.card_buttons("Update the service", &detail, &[b("Update", true, Job::Install)])?;
         }
+        Ok(())
+    }
+
+    /// A bar for each drive that is still being read.
+    fn reading(&mut self, status: &Status) -> Result<()> {
+        let (d, t, c) = (self.d(), self.canvas.theme, self.canvas);
+        let count = status.reading.len() as f32;
+        let area = rect(self.left, self.y, self.right, self.y + (44.0 + count * 26.0) * d);
+        c.round_box(area, 12.0, t.surface, 1.0);
+        c.text("Reading your drives", area.left + 16.0 * d, area.top + 13.0 * d, area.right, 14.0, true, t.text)?;
+        let mut y = area.top + 36.0 * d;
+        for (i, drive) in status.reading.iter().enumerate() {
+            let line = rect(area.left + 16.0 * d, y, area.right - 16.0 * d, y + 26.0 * d);
+            c.line_in(drive, line, 13.0, false, Align::Left, t.dim)?;
+            let middle = (line.top + line.bottom) / 2.0;
+            let bar = rect(line.left + 36.0 * d, middle - 3.0 * d, line.right - 52.0 * d, middle + 3.0 * d);
+            // a service from before 2.1 doesn't say how far it is
+            let part = status.progress.get(i).filter(|p| **p != UNKNOWN);
+            self.bar(bar, part.map_or(0.0, |p| *p as f32 / 100.0), t.accent);
+            let words = part.map_or("…".into(), |p| format!("{p} %"));
+            c.line_in(&words, line, 13.0, false, Align::Right, t.dim)?;
+            y = line.bottom;
+        }
+        self.y = area.bottom + 8.0 * d;
         Ok(())
     }
 

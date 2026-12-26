@@ -17,7 +17,7 @@ No bloat. No telemetry. No ads. No account.
 ![Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/license-source--available-5c6270?style=flat-square)
 
-[Download](#%EF%B8%8F-download) · [Fast Files](#fast-files) · [Fast Search](#fast-search) · [Fast Disk Space](#fast-disk-space) · [Fast Photo Viewer](#fast-photo-viewer) · [Updates](#-updates-and-privacy) · [Build](#%EF%B8%8F-building-from-source) · [Docs](#-documentation)
+[Download](#%EF%B8%8F-download) · [Fast Files](#fast-files) · [Fast Search](#fast-search) · [Fast Disk Space](#fast-disk-space) · [Fast Photo Viewer](#fast-photo-viewer) · [Fast Video Viewer](#fast-video-viewer) · [Updates](#-updates-and-privacy) · [Build](#%EF%B8%8F-building-from-source) · [Docs](#-documentation)
 
 ### [⬇ Download the latest release](https://github.com/Akulav/fast-apps/releases/latest)
 
@@ -27,11 +27,12 @@ No bloat. No telemetry. No ads. No account.
 
 | | App | |
 | :-: | --- | --- |
-| <img src="assets/icons/fast-files.png" width="40" alt=""> | [**Fast Files**](#fast-files) | A file explorer with tabs, folder sizes and instant search |
+| <img src="assets/icons/fast-files.png" width="40" alt=""> | [**Fast Files**](#fast-files) | A file explorer with tabs, folder sizes, instant search, and archives that open like folders |
 | <img src="assets/icons/fast-search.png" width="40" alt=""> | [**Fast Search**](#fast-search) | Finds any file while you type. A Windows service you can stop and remove with one click |
 | <img src="assets/icons/fast-disk-space.png" width="40" alt=""> | [**Fast Disk Space**](#fast-disk-space) | A map of what fills your disk |
 | <img src="assets/icons/fast-photo-viewer.png" width="40" alt=""> | [**Fast Photo Viewer**](#fast-photo-viewer) | Open a photo and see it. HDR, camera RAW, forty more formats |
-| <img src="assets/icons/fast-apps.png" width="40" alt=""> | **Fast Apps** | The launcher: starts them, updates them together, turns the search on and off |
+| <img src="assets/icons/fast-video-viewer.png" width="40" alt=""> | [**Fast Video Viewer**](#fast-video-viewer) | Plays videos on the graphics card. HEVC and Dolby Digital built in |
+| <img src="assets/icons/fast-apps.png" width="40" alt=""> | **Fast Apps** | The launcher: starts them, updates them together, removes the ones you don't want. With an icon next to the clock |
 
 Every app has a dark and a light theme, follows Windows or your choice, and is drawn by the graphics card.
 
@@ -60,7 +61,22 @@ Every release also has `fast-apps-X.Y.Z-SHA256SUMS.txt`, so you can check your d
 | **Windows' own copying** | Copy, move and delete use Windows' progress window and recycle bin. `Ctrl+Z` takes back moving and renaming. |
 | **Replaces Explorer, if you like** | One switch: `Win+E` and folders opened by other programs open Fast Files. Off again just like that. The desktop and the taskbar stay Windows', and a program that starts Explorer by name still gets Explorer. |
 | **Preview** | Pictures, documents and the beginning of text files, next to the list. |
-| **ZIP** | Pack and unpack from the right-click menu, on all cores. Unpacking always makes a new folder. |
+| **Archives open like folders** | Double-click a ZIP, 7z, RAR or [any other](#archives): look around, search, sort, preview, open, drag files out. Passwords too. |
+| **Properties** | Size with everything inside, dates, what opens it, read-only and hidden. For one file, a folder or many at once, and in archives. |
+| **Rename like in Windows** | `F2`, or click the name of a selected file once more. |
+
+#### Archives
+
+| | Open, search, extract | Make | Change what is inside |
+| --- | :-: | :-: | :-: |
+| ZIP | ✓ | ✓ | ✓ |
+| 7z, TAR.GZ, TAR.XZ, TAR.ZST | ✓ | ✓ | |
+| RAR (old and new, in parts, with password), CAB, LZH, TAR, TAR.BZ2, TAR.LZ4, TAR.LZMA, and single files in GZ, BZ2, XZ, ZST, LZ4, LZMA | ✓ | | |
+
+- **Look inside** in the right-click menu opens what is a ZIP under another name: DOCX, XLSX, JAR, APK, EPUB and so on.
+- **Extract** makes a new folder, unless the archive holds just one thing. Nothing is ever overwritten. `Esc` stops it.
+- 116 MB in 1,376 files and folders take 0.21 to 0.38 s, depending on the format. Windows' own `tar.exe` takes 0.81 to 0.92 s for them on the same PC.
+- RAR can't be made: its makers don't allow that. New archives have no password.
 
 <details>
 <summary><b>Keys</b> (also with <code>F1</code> in the app)</summary>
@@ -189,9 +205,34 @@ Most of a small picture's time is Windows starting the program and the graphics 
 
 Measure yours: `scripts\benchmark.ps1 <folder>`, with `-Compare <other exe>` to set two versions against each other.
 
+## Fast Video Viewer
+
+| | |
+| --- | --- |
+| **There at once** | The first picture is on the screen 0.13 to 0.2 s after a double click. |
+| **Played by the graphics card** | Decoding, scaling and drawing. 4K at 60 pictures per second without leaving one out. |
+| **HEVC and Dolby Digital built in** | Windows sells one as an add-on and newer versions leave out the other. Both are decoded in Rust here. |
+| **Subtitles** | SRT and VTT files with the video's name, next to it. `S` changes them. |
+| **Sound tracks** | `A` goes through them. |
+| **Speed** | From a quarter to three times, `[` and `]`. `,` and `.` go picture by picture. |
+
+| Plays | |
+| --- | --- |
+| **Files** | MP4, M4V, MOV, MKV, WebM, AVI, WMV, ASF, TS, M2TS, MTS, MPG, VOB, 3GP |
+| **Always** | H.264, HEVC (8 and 10 bit), AC-3, E-AC-3 |
+| **With what Windows brings or your graphics card has** | AV1, Xvid and DivX, MJPEG, WMV, AAC, MP3 |
+| **With a free add-on from the Microsoft Store** | VP9 and VP8 (*VP9 Video Extensions*), MPEG-2 (*MPEG-2 Video Extension*), Theora and Vorbis (*Web Media Extensions*). If one is missing, the window says which. |
+| **Not** | ProRes, FLV, DTS sound |
+
+`F1` shows the keys.
+
 ## 🔄 Updates and privacy
 
 Once a day the apps ask GitHub whether there is a newer version; that is their only connection to the internet, and the request carries nothing about you or your files. Turn it off in the launcher under **Updates**. Nothing is downloaded until you press **Update**: then the setup is checked against the release's SHA-256 and all the apps are updated together.
+
+**Only want some of them?** **Remove** next to an app in the launcher deletes it completely: program, shortcut, settings, "open with" entries, for Fast Search the service too. The others stay, updates don't bring it back, and **Get** does.
+
+**Kind to your SSD.** Idle, the apps write nothing. No logs, no caches, no database: the search index lives in memory only.
 
 **Uninstall** in Windows' settings under **Apps → Fast Apps**. It takes the search service with it (Windows asks for permission) and leaves nothing behind.
 
@@ -215,7 +256,7 @@ iscc installer\fast-apps.iss
 
 ## 🙏 Credits
 
-[image](https://github.com/image-rs/image), [zune-jpeg](https://github.com/etemesi254/zune-image), [heifer](https://github.com/HarpeLm/Heifer), [jxl-oxide](https://github.com/tirr-c/jxl-oxide), [resvg](https://github.com/linebender/resvg), [moxcms](https://github.com/awxkee/moxcms), [memchr](https://github.com/BurntSushi/memchr), [rayon](https://github.com/rayon-rs/rayon), [half](https://github.com/VoidStarKat/half-rs) and [windows-rs](https://github.com/microsoft/windows-rs). Third-party components keep their own licenses.
+[image](https://github.com/image-rs/image), [zune-jpeg](https://github.com/etemesi254/zune-image), [heifer](https://github.com/HarpeLm/Heifer), [jxl-oxide](https://github.com/tirr-c/jxl-oxide), [resvg](https://github.com/linebender/resvg), [moxcms](https://github.com/awxkee/moxcms), [rars](https://github.com/bitplane/rars), [sevenz-rust2](https://github.com/hasenbanck/sevenz-rust2), [zip](https://github.com/zip-rs/zip2), [tar](https://github.com/composefs/tar-rs), [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs), [ruzstd](https://github.com/KillingSpark/zstd-rs), [lzma-rust2](https://github.com/hasenbanck/lzma-rust2), [rust_h265](https://github.com/roticv/rust_h265), [memchr](https://github.com/BurntSushi/memchr), [rayon](https://github.com/rayon-rs/rayon), [half](https://github.com/VoidStarKat/half-rs) and [windows-rs](https://github.com/microsoft/windows-rs). Third-party components keep their own licenses.
 
 ---
 

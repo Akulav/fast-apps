@@ -1,7 +1,7 @@
 //! Settings in `HKEY_CURRENT_USER`. Nothing here fails loudly: a setting that can't be read is at its default.
 
 use windows::Win32::System::Registry::*;
-use windows::core::HSTRING;
+use windows::core::{HSTRING, PWSTR};
 
 /// What all apps share: the theme and the updates.
 pub const SUITE: &str = "Software\\Akulav\\Fast Apps";
@@ -65,4 +65,26 @@ fn set(key: &str, name: &str, kind: REG_VALUE_TYPE, data: &[u8]) {
     let (key, name) = (HSTRING::from(key), HSTRING::from(name));
     let size = data.len() as u32;
     let _ = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &key, &name, kind.0, Some(data.as_ptr().cast()), size) };
+}
+
+/// The names of a key's values.
+pub fn names(key: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut open = HKEY::default();
+    unsafe {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(key), None, KEY_READ, &mut open).is_err() {
+            return found;
+        }
+        // the longest name Windows allows, and a zero
+        let mut name = vec![0u16; 16384];
+        for at in 0.. {
+            let (mut length, to) = (name.len() as u32, PWSTR(name.as_mut_ptr()));
+            if RegEnumValueW(open, at, Some(to), &mut length, None, None, None, None).is_err() {
+                break;
+            }
+            found.push(String::from_utf16_lossy(&name[..length as usize]));
+        }
+        let _ = RegCloseKey(open);
+    }
+    found
 }

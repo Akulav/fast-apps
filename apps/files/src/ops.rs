@@ -2,19 +2,24 @@
 //! questions about files with the same name, its permission prompt and the recycle bin work as everywhere else.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 
 use fast_common::shell;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 use windows::Win32::System::Com::*;
-use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+use windows::Win32::System::DataExchange::{GetClipboardSequenceNumber, RegisterClipboardFormatW};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::*;
-use windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS};
+use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{GUID, HSTRING, Interface, PCSTR, PCWSTR, Ref, Result, w};
+use windows::core::{BOOL, GUID, HRESULT, HSTRING, Interface, PCSTR, PCWSTR, Ref, Result, w};
 use windows_core::implement;
+
+use crate::archive;
 
 #[derive(Clone, Debug)]
 pub enum Op {
@@ -51,7 +56,8 @@ pub enum Op {
 }
 
 /// The name of a file when several are renamed.
-fn numbered(file: &Path, stem: &str, number: usize) -> String {
+pub fn numbered(file: &Path, stem: &str, number: usize) -> String {
+    // in an archive nobody can ask: what looks like an extension is one
     let extension = file.extension().filter(|_| !file.is_dir());
     let extension = extension.map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     format!("{stem} ({number}){extension}")
@@ -60,6 +66,23 @@ fn numbered(file: &Path, stem: &str, number: usize) -> String {
 /// How to take an operation back.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Undo(pub Vec<(PathBuf, PathBuf)>);
+
+/// Asks for a folder. None if the user changed their mind.
+pub fn choose_folder(hwnd: HWND, start: &Path) -> Option<PathBuf> {
+    unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+        dialog.SetOptions(dialog.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
+        dialog.SetTitle(w!("Extract to")).ok()?;
+        if let Ok(start) = item(start) {
+            let _ = dialog.SetFolder(&start);
+        }
+        dialog.Show(Some(hwnd)).ok()?;
+        let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let folder = path.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(path.0 as _));
+        folder
+    }
+}
 
 fn item(path: &Path) -> Result<IShellItem> {
     unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) }
@@ -280,8 +303,16 @@ pub fn to_clipboard(hwnd: HWND, files: &[PathBuf], cut: bool) -> Result<()> {
     })
 }
 
+/// Paths in archives, for Fast Files itself: it takes them out right where they should go.
+fn inside_format() -> u32 {
+    unsafe { RegisterClipboardFormatW(w!("Fast Files: in an archive")) }
+}
+
 /// The files on the clipboard, and whether they were cut.
 pub fn from_clipboard() -> Option<(Vec<PathBuf>, bool)> {
+    if let Some(files) = shell::clipboard(inside_format()).map(|d| names(&d)).filter(|f| !f.is_empty()) {
+        return Some((files, false));
+    }
     let files = names(&shell::clipboard(CF_HDROP.0 as u32)?);
     let cut = shell::clipboard(effect_format()).is_some_and(|e| e.first().is_some_and(|b| b & 2 != 0));
     (!files.is_empty()).then_some((files, cut))
@@ -328,6 +359,175 @@ pub fn drag(hwnd: HWND, files: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
+/// Files in an archive on their way to another program. That one gets copies on the disk, made when it asks for them.
+#[implement(IDataObject, Agile = false)]
+struct Borrowed {
+    files: Vec<PathBuf>,
+    /// While they are only held over something, nothing is taken out yet.
+    wanted: Arc<AtomicBool>,
+    copies: Mutex<Option<Vec<PathBuf>>>,
+    tell: Tell,
+}
+
+/// Gets how far taking files out is, in percent.
+pub type Tell = Arc<dyn Fn(u32) + Send + Sync>;
+
+/// Waits for a thread while the window keeps drawing. Esc stops the work.
+fn wait_for<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    use std::os::windows::io::AsRawHandle;
+    let thread = std::thread::spawn(work);
+    let handle = windows::Win32::Foundation::HANDLE(thread.as_raw_handle());
+    unsafe {
+        while MsgWaitForMultipleObjects(Some(&[handle]), false, u32::MAX, QS_ALLINPUT).0 == 1 {
+            let mut message = MSG::default();
+            while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                let keys = (WM_KEYFIRST..=WM_KEYLAST).contains(&message.message);
+                if keys && message.wParam.0 == 0x1b {
+                    archive::stop_all();
+                }
+                // no clicks and no typing in the meantime
+                if !keys && !(WM_MOUSEFIRST..=WM_MOUSELAST).contains(&message.message) {
+                    DispatchMessageW(&message);
+                }
+            }
+        }
+    }
+    thread.join().ok()
+}
+
+impl Borrowed_Impl {
+    fn data(&self, format: u32) -> Result<Vec<u8>> {
+        if format == inside_format() {
+            return Ok(shell::file_list(&self.files));
+        }
+        if format == effect_format() {
+            return Ok(DROPEFFECT_COPY.0.to_le_bytes().to_vec());
+        }
+        if format != CF_HDROP.0 as u32 {
+            return Err(DV_E_FORMATETC.into());
+        }
+        if !self.wanted.load(Relaxed) {
+            // the names are enough to say whether they would be taken
+            let names = self.files.iter().filter_map(|f| f.file_name());
+            return Ok(shell::file_list(&names.map(|n| shell::copies_folder().join(n)).collect::<Vec<_>>()));
+        }
+        let made = self.copies.lock().unwrap().clone();
+        let copies = match made {
+            Some(copies) => copies,
+            None => {
+                let (files, tell) = (self.files.clone(), self.tell.clone());
+                let job = archive::Job::new(move |percent| tell(percent));
+                let copies = wait_for(move || archive::copies(&files, &job).ok()).flatten().ok_or(E_FAIL)?;
+                *self.copies.lock().unwrap() = Some(copies.clone());
+                copies
+            }
+        };
+        Ok(shell::file_list(&copies))
+    }
+}
+
+impl IDataObject_Impl for Borrowed_Impl {
+    fn GetData(&self, format: *const FORMATETC) -> Result<STGMEDIUM> {
+        self.QueryGetData(format).ok()?;
+        let data = self.data(unsafe { (*format).cfFormat } as u32)?;
+        unsafe {
+            let memory = GlobalAlloc(GMEM_MOVEABLE, data.len())?;
+            std::ptr::copy_nonoverlapping(data.as_ptr(), GlobalLock(memory).cast(), data.len());
+            let _ = GlobalUnlock(memory);
+            let mut medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, ..Default::default() };
+            medium.u.hGlobal = memory;
+            Ok(medium)
+        }
+    }
+    fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn QueryGetData(&self, format: *const FORMATETC) -> HRESULT {
+        let known = [CF_HDROP.0 as u32, inside_format(), effect_format()];
+        let ours = |f: &FORMATETC| f.tymed & TYMED_HGLOBAL.0 as u32 != 0 && known.contains(&(f.cfFormat as u32));
+        if unsafe { format.as_ref() }.is_some_and(ours) { S_OK } else { DV_E_FORMATETC }
+    }
+    fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, out: *mut FORMATETC) -> HRESULT {
+        unsafe { (*out).ptd = std::ptr::null_mut() };
+        E_NOTIMPL
+    }
+    fn SetData(&self, _: *const FORMATETC, _: *const STGMEDIUM, _: BOOL) -> Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn EnumFormatEtc(&self, direction: u32) -> Result<IEnumFORMATETC> {
+        if direction != DATADIR_GET.0 as u32 {
+            return Err(E_NOTIMPL.into());
+        }
+        let format = |id: u32| FORMATETC {
+            cfFormat: id as u16,
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+            ..Default::default()
+        };
+        unsafe { SHCreateStdEnumFmtEtc(&[inside_format(), CF_HDROP.0 as u32, effect_format()].map(format)) }
+    }
+    fn DAdvise(&self, _: *const FORMATETC, _: u32, _: Ref<IAdviseSink>) -> Result<u32> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+    fn DUnadvise(&self, _: u32) -> Result<()> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+    fn EnumDAdvise(&self) -> Result<IEnumSTATDATA> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+}
+
+/// Copies files in an archive to the clipboard.
+pub fn lend_to_clipboard(files: &[PathBuf], tell: Tell) -> Result<()> {
+    let wanted = Arc::new(AtomicBool::new(true));
+    let data: IDataObject = Borrowed { files: files.to_vec(), wanted, copies: Default::default(), tell }.into();
+    unsafe {
+        OleSetClipboard(&data)?;
+        LENT.set((GetClipboardSequenceNumber(), files.to_vec()));
+    }
+    Ok(())
+}
+
+// what was lent last, and the number the clipboard had then
+thread_local!(static LENT: std::cell::Cell<(u32, Vec<PathBuf>)> = const { std::cell::Cell::new((0, Vec::new())) });
+
+/// When this window goes, nobody is there to take files out of an archive. Other windows of Fast Files still can.
+pub fn leave_on_clipboard() {
+    let (number, files) = LENT.take();
+    if !files.is_empty() && unsafe { GetClipboardSequenceNumber() } == number {
+        let _ = shell::set_clipboard(None, || shell::put(inside_format(), &shell::file_list(&files)));
+    }
+}
+
+#[implement(IDropSource, Agile = false)]
+struct Dragging(Arc<AtomicBool>);
+
+impl IDropSource_Impl for Dragging_Impl {
+    fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
+        if escape.as_bool() {
+            return DRAGDROP_S_CANCEL;
+        }
+        if keys.contains(MK_LBUTTON) {
+            return S_OK;
+        }
+        self.0.store(true, Relaxed); // let go: now they are needed
+        DRAGDROP_S_DROP
+    }
+    fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
+        DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
+/// Drags files out of an archive.
+pub fn drag_lent(files: &[PathBuf], tell: Tell) {
+    let wanted = Arc::new(AtomicBool::new(false));
+    let source: IDropSource = Dragging(wanted.clone()).into();
+    let data: IDataObject = Borrowed { files: files.to_vec(), wanted, copies: Default::default(), tell }.into();
+    let mut effect = DROPEFFECT_NONE;
+    let _ = unsafe { DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect) };
+}
+
 /// Files dragged over the window. `over` says into which folder they would go at a point of the screen; `dropped` gets
 /// the files, the folder, and whether to copy.
 #[implement(IDropTarget, Agile = false)]
@@ -349,15 +549,21 @@ pub fn accept_drops(
 }
 
 fn dragged(data: Ref<IDataObject>) -> Vec<PathBuf> {
+    let Some(data) = data.as_ref() else { return Vec::new() };
+    let inside = dragged_as(data, inside_format() as u16);
+    if inside.is_empty() { dragged_as(data, CF_HDROP.0) } else { inside }
+}
+
+fn dragged_as(data: &IDataObject, format: u16) -> Vec<PathBuf> {
     let format = FORMATETC {
-        cfFormat: CF_HDROP.0,
+        cfFormat: format,
         dwAspect: DVASPECT_CONTENT.0,
         lindex: -1,
         tymed: TYMED_HGLOBAL.0 as u32,
         ..Default::default()
     };
     unsafe {
-        let Some(Ok(mut medium)) = data.as_ref().map(|d| d.GetData(&format)) else { return Vec::new() };
+        let Ok(mut medium) = data.GetData(&format) else { return Vec::new() };
         let drop = HDROP(medium.u.hGlobal.0);
         let count = DragQueryFileW(drop, u32::MAX, None);
         let name = |i| {
@@ -373,6 +579,10 @@ fn dragged(data: Ref<IDataObject>) -> Vec<PathBuf> {
 
 /// As in Explorer: on the same drive files are moved, to another one copied; Ctrl copies, Shift moves.
 fn copies(files: &[PathBuf], to: &Path, keys: MODIFIERKEYS_FLAGS) -> bool {
+    // nothing leaves an archive, or the disk for an archive, by being dragged
+    if archive::is_inside(to) || files.first().is_some_and(|f| archive::is_inside(f)) {
+        return true;
+    }
     if keys.contains(MK_CONTROL) || keys.contains(MK_SHIFT) {
         return keys.contains(MK_CONTROL);
     }
@@ -466,7 +676,7 @@ pub fn full_menu(hwnd: HWND, files: &[PathBuf]) -> Result<()> {
         };
         let flags = TPM_RETURNCMD | TPM_RIGHTBUTTON;
         let show = || TrackPopupMenu(menu, flags, at.x, at.y, None, hwnd, None).0;
-        let chosen = fast_common::window::with_menu_hook(Box::new(hook), show);
+        let chosen = fast_common::menu::with_hook(Box::new(hook), show);
         if chosen > 0 {
             let command = CMINVOKECOMMANDINFO {
                 cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32,
@@ -484,6 +694,42 @@ pub fn full_menu(hwnd: HWND, files: &[PathBuf]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lending_from_an_archive() {
+        let top = std::env::temp_dir().join(format!("fast-files-lend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top); // of a run that was cut off
+        std::fs::create_dir_all(top.join("a")).unwrap();
+        std::fs::write(top.join("a/x.txt"), "hello").unwrap();
+        let job = archive::Job::new(|_| ());
+        let name = crate::pack::pack(&[top.join("a")], &top, crate::pack::Format::TarGz, &job).unwrap();
+        let file = top.join(name).join("a").join("x.txt");
+        let wanted = Arc::new(AtomicBool::new(false));
+        let lent = Borrowed {
+            files: vec![file.clone()],
+            wanted: wanted.clone(),
+            copies: Default::default(),
+            tell: Arc::new(|_| ()),
+        };
+        let data: IDataObject = lent.into();
+        // Fast Files itself gets the place in the archive
+        assert_eq!(dragged_as(&data, inside_format() as u16), std::slice::from_ref(&file));
+        // others get a copy, and only once it was let go
+        assert!(!dragged_as(&data, CF_HDROP.0)[0].exists());
+        wanted.store(true, Relaxed);
+        let copy = dragged_as(&data, CF_HDROP.0).remove(0);
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "hello");
+        assert_eq!((copy.file_name(), dragged_as(&data, CF_HDROP.0).remove(0)), (file.file_name(), copy.clone()));
+        #[allow(clippy::permissions_set_readonly_false)] // Windows knows no other way
+        let unlock = |file: &Path| {
+            let mut allowed = std::fs::metadata(file).unwrap().permissions();
+            allowed.set_readonly(false);
+            std::fs::set_permissions(file, allowed).unwrap();
+        };
+        unlock(&copy);
+        std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::remove_dir_all(&top).unwrap();
+    }
 
     #[test]
     fn dropped_names() {
@@ -512,6 +758,7 @@ mod tests {
     #[test]
     fn working_with_files() {
         let top = std::env::temp_dir().join(format!("fast-files-ops-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top); // of a run that was cut off
         std::fs::create_dir_all(&top).unwrap();
         std::fs::write(top.join("a.txt"), "hello").unwrap();
         let go = |op| run(HWND::default(), &op).unwrap();

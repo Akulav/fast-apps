@@ -4,17 +4,20 @@ Notes for AI coding assistants working on Fast Apps (made by Akulav).
 
 ## What this is
 
-Small, fast apps for Windows x64: Rust, Win32, Direct3D 11 / Direct2D, no UI framework. A workspace with one shared library (`crates/common`) and five programs (`apps/`): the launcher, Fast Photo Viewer, Fast Files, Fast Disk Space and Fast Search (index, Windows service, command line). See `docs/ARCHITECTURE.md` and `docs/SEARCH.md`.
+Small, fast apps for Windows x64: Rust, Win32, Direct3D 11 / Direct2D, no UI framework. A workspace with one shared library (`crates/common`) and six programs (`apps/`): the launcher (with the tray icon), Fast Photo Viewer, Fast Video Viewer, Fast Files, Fast Disk Space and Fast Search (index, Windows service, command line). See `docs/ARCHITECTURE.md` and `docs/SEARCH.md`.
 
 ## Rules
 
 - **Fast and small first.** Measure before and after a change to start-up, decoding, listing, searching or drawing: `scripts\benchmark.ps1 <folder> -Compare <old exe>` for photos, `--time <folder>` for Fast Files and Fast Disk Space, `fast-search bench <words>`. Nothing slow on a window's thread: use `cx.poster.run`.
 - **Basic features only.** No library, tags, accounts or telemetry. The only network access is the update check in `crates/common/src/update.rs`.
 - **Never lose a file.** Photos: turning and cropping are the only edits, always saved as a new file (`edit.rs`). Files: everything goes through Windows' `IFileOperation`; deleting means the recycle bin unless the user holds `Shift`; undo never overwrites.
-- **The search service** opens no files, writes nothing to the disk, has no network code, and shows users only what they may list themselves (`server.rs`). It must stay easy to stop and to remove. Its program runs from `Program Files`, never from a folder users can write to. A changed message means a new `PROTOCOL`.
+- **The search service** opens no files, writes nothing to the disk, has no network code, and shows users only what they may list themselves (`server.rs`). It must stay easy to stop and to remove. Its program runs from `Program Files`, never from a folder users can write to. The installed service can be older than the apps: new fields go at the end of a message and may be missing.
+- **Easy on the disk.** Nothing is written while an app is idle. Files in an archive become copies on the disk only when a program needs one (`archive::copies`), and those are cleaned up.
+- **Archives:** only ZIP can be changed. A changed one is written as a new file first, which then takes the old one's place (`pack.rs`). Names in an archive are never trusted (`archive::clean`).
 - **Decoders are Rust**, with a licence that fits (MIT, Apache, BSD, Zlib; not GPL or AGPL). C code only as what Windows already ships.
 - Anything that shows another window, a menu or a dialog, or resizes this one, runs through `cx.later` (in the photo viewer's `main.rs`: outside `with(...)`): Windows calls back into the window procedure.
 - Colours come from the theme, and everything is checked in dark and in light.
+- Removing an app (`apps/launcher/src/remove.rs`) leaves nothing of it: what a new feature writes down must be deleted there and in the uninstaller.
 - A new photo extension goes into `EXTENSIONS` in `apps/photo-viewer/src/decode.rs` **and** `installer/fast-apps.iss` (a test compares them).
 - Plain language in the UI and docs. Never change the setup's AppId or the names of the release files.
 - Don't write or forge `UserChoice` to become the default app: Windows protects it, and security software flags it.

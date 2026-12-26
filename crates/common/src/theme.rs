@@ -115,7 +115,7 @@ impl Theme {
 
     /// Windows draws right-click menus dark only for apps that ask through uxtheme's unnamed functions 135
     /// (SetPreferredAppMode) and 136 (FlushMenuThemes), there since Windows 10 1903. Explorer does the same.
-    fn apply_to_menus(&self) {
+    pub fn apply_to_menus(&self) {
         unsafe {
             let Ok(uxtheme) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else { return };
             let find = |number: usize| GetProcAddress(uxtheme, PCSTR(number as *const u8));

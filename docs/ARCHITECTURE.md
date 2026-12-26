@@ -1,12 +1,13 @@
 # How it works
 
-One Rust workspace: a shared library and five programs. No UI framework, no web view, no runtime to install.
+One Rust workspace: a shared library and six programs. No UI framework, no web view, no runtime to install.
 
 | Folder | Program | What it is |
 | --- | --- | --- |
 | [`crates/common`](../crates/common/src) | | Window, drawing, settings pages, themes, updates, the search service's messages |
 | [`apps/launcher`](../apps/launcher/src) | `fast-apps.exe` | Starts, updates and sets up the others |
 | [`apps/photo-viewer`](../apps/photo-viewer/src) | `fast-photo-viewer.exe` | Fast Photo Viewer |
+| [`apps/video-viewer`](../apps/video-viewer/src) | `fast-video-viewer.exe` | Fast Video Viewer |
 | [`apps/files`](../apps/files/src) | `fast-files.exe` | Fast Files |
 | [`apps/disk-space`](../apps/disk-space/src) | `fast-disk-space.exe` | Fast Disk Space |
 | [`apps/search`](../apps/search/src) | `fast-search.exe` | The index, its service and a command line: [SEARCH.md](SEARCH.md) |
@@ -20,6 +21,7 @@ The programs sit next to each other in one folder and find each other there. Eac
 | `window.rs` | A window with its own title bar, events, and messages from other threads |
 | `canvas.rs` | Boxes, text, symbols and pictures on Direct3D 11 / Direct2D |
 | `page.rs` | Settings pages: cards, switches, choices, buttons, About |
+| `menu.rs` | Right-click menus in the colours of the theme |
 | `theme.rs` | The colours of the dark and the light theme |
 | `text.rs` | A text field; sizes, numbers and dates as text |
 | `search.rs`, `query.rs` | Asking the search service; what can be typed |
@@ -33,13 +35,19 @@ An app implements `window::App`: `draw` puts everything on the canvas, `event` c
 
 **One more keeps it working:** menus, dialogs and dragging run a message loop of their own and call back into the window, so they go through `cx.later(…)`, which runs them after the event. (The photo viewer has its own window code: there it is "outside `with(…)`".)
 
+**Closing doesn't cut anything off.** Work that must not end half-way holds a `window::Busy`. A window that is closed meanwhile disappears, and the program ends when the work is done.
+
+### Writing to the disk
+
+Idle, no app writes anything. Settings are a few values in the registry, written when one is changed or a window is closed. There are no logs, no caches and no databases: thumbnails come from Windows' own, the index lives in memory only. What is written is what you asked for: a copied file, an archive, a saved picture. The one exception are files opened from inside an archive: a program can only open what is on the disk, so they are taken out to `%TEMP%\Fast Files`, only the ones you open, and deleted a day later.
+
 ### Themes
 
 System, Light or Dark, one choice for all apps (`Theme` in the registry). A change is announced to all open windows, which redraw at once. In the photo viewer it is for the settings; behind photos it can stay black.
 
 ### Settings
 
-In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Files`, `Fast Disk Space`. The uninstaller removes them.
+In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Video Viewer`, `Fast Files`, `Fast Disk Space`. The uninstaller removes them.
 
 ### Updates
 
@@ -49,6 +57,17 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 - A copy without the setup's uninstaller next to it (built from source) opens the release page instead.
 - The service's program is a copy, so it stays at its version until **Update** is pressed in the settings: that needs an administrator.
 - The file names are part of this: installed copies look for them.
+
+## The launcher
+
+| File | What it does |
+| --- | --- |
+| `main.rs` | The apps, updates, the search service, themes |
+| `tray.rs` | The icon next to the clock |
+| `remove.rs` | Taking one app off the PC |
+
+- **The tray icon** is `fast-apps.exe --tray`, started with Windows if you like. It opens no graphics device, asks the service how it is only every few seconds, and takes 2 to 3 MB.
+- **Remove** closes the app, deletes its program, its shortcut, its settings and what it told Windows about itself, and notes in the setup's own list that it is not wanted, so that an update doesn't bring it back. Fast Files gives Explorer its place back first; Fast Search takes the service along. **Get** brings an app back.
 
 ## Fast Files
 
@@ -60,12 +79,20 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 | `listing.rs` | Reading a folder, sorting, noticing changes |
 | `find.rs` | Searching: with the service, or folder by folder |
 | `icons.rs` | Icons and thumbnails, loaded by three threads |
+| `archive.rs` | Looking into archives and taking files out |
+| `pack.rs` | Making archives, changing ZIP archives |
+| `work.rs` | Work with archives on a thread of its own |
+| `facts.rs` | Properties |
 | `ops.rs` | Copy, move, delete, rename, drag and drop, Explorer's menu |
 | `settings.rs` | The settings page |
 
 - A folder is read with one call per few hundred files, which brings names, sizes and dates together: no file is opened. That is most of the difference to Explorer, which also asks every program that added itself to it.
 - Icons are asked for by file type, once each. Only programs, shortcuts and thumbnails need the file itself, and those come later without holding anything up.
 - Copying, moving and deleting are Windows' own (`IFileOperation`): its progress window, its questions, its recycle bin. Undo moves things back and never over another file.
+- **Archives are places like folders:** `C:\photos.zip\summer` is a path like any other. The list of files is read once and kept; the files themselves are read when they are taken out. ZIP is unpacked on all cores, other formats have to be read from front to back, with their small files written by eight threads.
+- Files are taken out under the names Windows allows and never over another file or outside the folder. A file from the internet stays marked as one. If it is stopped or fails, what was already taken out is deleted again.
+- Dragging or copying out of an archive hands over the files only once the other program asks for them. Fast Files itself gets the place in the archive, and takes them out right where they should go.
+- A ZIP is changed by writing a new one, in which everything else is copied without unpacking it, and putting that in the old one's place.
 - The right-click menu is the app's own and opens at once. **More from other programs…** (or `Shift`) builds Explorer's, with everything others added to it.
 - **Replace Explorer** (`crates/common/src/explorer.rs`) adds a verb for folders and drives and a command for `Win+E` under `HKEY_CURRENT_USER\Software\Classes`. What was set before is remembered and put back when it is turned off or the app is uninstalled. Programs that start `explorer.exe` themselves, and dialogs, stay Windows'.
 
@@ -80,6 +107,19 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 - With the service the 20 000 largest files and folders arrive at once; going into a folder asks again for its details.
 - Without it, small files on a whole drive are counted but not kept, so that a drive with millions of files stays light.
 - Four colours only: any two boxes can touch, and these can be told apart by colour-blind people too. The names in the boxes and the list say the same without colour.
+
+## Fast Video Viewer
+
+| File | What it does |
+| --- | --- |
+| `main.rs` | The window, the controls, keys |
+| `player.rs` | Windows' media engine, drawing into our window |
+| `decoders.rs` | HEVC pictures and AC-3 sound, decoded in Rust |
+| `subtitles.rs` | SRT and VTT files next to the video |
+
+- Windows' media engine reads the file, decodes on the graphics card and keeps sound and picture together. Each picture goes straight to the window's texture, never through main memory.
+- Windows sells its HEVC decoder and newer versions leave out Dolby Digital. Two decoders in Rust take their place, inside this program only: nothing is registered in Windows.
+- Whatever else Windows has a decoder for plays too, those from the Microsoft Store included. If one is missing, the window says which.
 
 ## Fast Photo Viewer
 

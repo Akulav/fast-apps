@@ -1,11 +1,11 @@
 # Fast Apps: small, fast programs for Windows that share one look, one setup and one version.
 [workspace]
 resolver = "3"
-members = ["crates/common", "apps/photo-viewer", "apps/files", "apps/search", "apps/disk-space", "apps/launcher"]
+members = ["crates/common", "apps/photo-viewer", "apps/files", "apps/search", "apps/disk-space", "apps/video-viewer", "apps/launcher"]
 
 [workspace.package]
 # The version of every app. scripts/bump-version.ps1 keeps Cargo.lock, the setup script and CHANGELOG.md in sync.
-version = "2.0.0"
+version = "2.1.0"
 authors = ["Akulav"]
 edition = "2024"
 license-file = "LICENSE"
@@ -20,7 +20,19 @@ windows = "0.101"
 windows-core = "0.101"
 windows-numerics = "0.101"
 winresource = "0.1"
-zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+# archives, all in Rust: Windows' own code for them is slow and knows only a part
+bzip2 = "0.6.1"
+cab = "0.6"
+delharc = "0.8"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame"] }
+lzma-rust2 = "0.27"
+rars = { version = "0.13.6", default-features = false, features = ["encryption", "parallel", "cjk-names"] }
+ruzstd = "0.9.1"
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["aes256", "bzip2", "compress", "deflate", "lz4", "ppmd"] }
+tar = { version = "0.4.47", default-features = false }
+zip = { version = "9.10.1", default-features = false, features = ["aes-crypto", "bzip2", "deflate", "deflate64", "legacy-zip", "lzma", "ppmd", "xz"] }
 
 [profile.release]
 opt-level = 3

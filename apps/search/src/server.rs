@@ -18,7 +18,7 @@ use windows::Win32::Security::{PSECURITY_DESCRIPTOR, RevertToSelf, SECURITY_ATTR
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Pipes::*;
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::core::{HSTRING, w};
 
 use crate::drives::{Drives, Volume};
@@ -186,7 +186,7 @@ fn answer(request: Request, drives: &Drives, seen: &mut Seen) -> Reply {
 }
 
 fn status(volumes: &[Arc<Volume>]) -> Status {
-    let mut s = Status { version: VERSION.into(), memory: memory(), ..Default::default() };
+    let mut s = Status { version: VERSION.into(), memory: memory(), processor: processor(), ..Default::default() };
     for volume in volumes {
         match &*volume.index.read().unwrap() {
             Some(index) => {
@@ -195,7 +195,10 @@ fn status(volumes: &[Arc<Volume>]) -> Status {
                 s.took = s.took.max(volume.took.load(Ordering::Relaxed));
                 s.ready.push(volume.name.clone());
             }
-            None => s.reading.push(volume.name.clone()),
+            None => {
+                s.reading.push(volume.name.clone());
+                s.progress.push(volume.progress().unwrap_or(search::UNKNOWN));
+            }
         }
     }
     s
@@ -206,6 +209,14 @@ fn memory() -> u64 {
     let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
     let read = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) };
     if read.is_ok() { counters.WorkingSetSize as u64 } else { 0 }
+}
+
+/// The processor time used so far, in milliseconds.
+fn processor() -> u64 {
+    let [mut made, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
+    let read = unsafe { GetProcessTimes(GetCurrentProcess(), &mut made, &mut ended, &mut kernel, &mut user) };
+    let ticks = |t: FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
+    if read.is_ok() { (ticks(kernel) + ticks(user)) / 10_000 } else { 0 }
 }
 
 /// For the command line.

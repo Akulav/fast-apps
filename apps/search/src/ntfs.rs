@@ -6,6 +6,7 @@ use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::sync_channel;
 
 use rayon::prelude::*;
@@ -14,7 +15,7 @@ use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_NO
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::*;
 
-use crate::index::Record;
+use crate::index::{Index, Record};
 
 /// The number of a drive's top folder in its MFT. The first 24 are NTFS' own.
 pub const ROOT: u32 = 5;
@@ -222,6 +223,8 @@ impl Drop for Aligned {
 
 /// An NTFS drive, opened as a whole.
 pub struct Drive {
+    /// "C:"
+    name: String,
     file: File,
     cluster: u64,
     record: usize,
@@ -250,19 +253,33 @@ fn from_bytes<T: Default>(data: &[u8]) -> T {
     unsafe { data.as_ptr().cast::<T>().read_unaligned() }
 }
 
+fn open(name: &str) -> Res<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).custom_flags(FILE_FLAG_NO_BUFFERING.0);
+    options.open(format!(r"\\.\{name}")).map_err(|e| format!("{name} can’t be read as a whole: {e}"))
+}
+
+fn read_at(file: &File, at: u64, into: &mut [u8]) -> Res<()> {
+    let mut done = 0;
+    while done < into.len() {
+        let read = file.seek_read(&mut into[done..], at + done as u64).map_err(|e| e.to_string())?;
+        if read == 0 {
+            return Err("The drive ends too early.".into());
+        }
+        done += read;
+    }
+    Ok(())
+}
+
 impl Drive {
     /// `name` as in "C:".
     pub fn open(name: &str) -> Res<Self> {
-        let path = format!(r"\\.\{name}");
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_NO_BUFFERING.0)
-            .open(&path)
-            .map_err(|e| format!("{name} can’t be read as a whole: {e}"))?;
+        let file = open(name)?;
         let mut data = [0; 256];
         control(&file, FSCTL_GET_NTFS_VOLUME_DATA, &[], &mut data).map_err(|e| e.message())?;
         let volume: NTFS_VOLUME_DATA_BUFFER = from_bytes(&data);
         let mut drive = Drive {
+            name: name.into(),
             file,
             cluster: volume.BytesPerCluster as u64,
             record: volume.BytesPerFileRecordSegment as usize,
@@ -321,18 +338,6 @@ impl Drive {
         Some(found.record)
     }
 
-    fn read(&self, at: u64, into: &mut [u8]) -> Res<()> {
-        let mut done = 0;
-        while done < into.len() {
-            let read = self.file.seek_read(&mut into[done..], at + done as u64).map_err(|e| e.to_string())?;
-            if read == 0 {
-                return Err("The drive ends too early.".into());
-            }
-            done += read;
-        }
-        Ok(())
-    }
-
     /// Where the MFT itself is. Its own first record says so, and on a much used drive some more of them.
     fn mft(&self) -> Res<Vec<(u64, u64)>> {
         let unclear = || "The drive’s list of files can’t be found.".to_string();
@@ -345,7 +350,7 @@ impl Drive {
                     let mut list = Vec::new();
                     for (cluster, count) in runs(a.data).ok_or_else(unclear)? {
                         let mut buffer = Aligned::new((count * self.cluster) as usize);
-                        self.read(cluster.ok_or_else(unclear)? * self.cluster, buffer.bytes())?;
+                        read_at(&self.file, cluster.ok_or_else(unclear)? * self.cluster, buffer.bytes())?;
                         list.extend_from_slice(buffer.bytes());
                     }
                     list.truncate(u64_at(a.data, 48).ok_or_else(unclear)? as usize);
@@ -370,63 +375,107 @@ impl Drive {
         Ok(all)
     }
 
-    /// Reads all files. The disk is read on one thread while the others take the records apart.
-    pub fn files(&self, mut found: impl FnMut(Record)) -> Res<()> {
+    /// Several readers only help where no arm has to move over a disk.
+    fn readers(&self) -> usize {
+        let question = STORAGE_PROPERTY_QUERY {
+            PropertyId: StorageDeviceSeekPenaltyProperty,
+            QueryType: PropertyStandardQuery,
+            ..Default::default()
+        };
+        let mut out = [0; 12]; // version, size, and if it has one
+        match control(&self.file, IOCTL_STORAGE_QUERY_PROPERTY, bytes_of(&question), &mut out) {
+            Ok(size) if size >= 9 && out[8] == 0 => 4,
+            _ => 1,
+        }
+    }
+
+    /// Reads all files into an index. `done` counts up to `self.size()`.
+    ///
+    /// A few threads read pieces of the disk, each through a handle of its own, as Windows lets one handle do only one
+    /// thing at a time. All cores take the pieces apart into small indexes, which are put together here.
+    pub fn files(&self, index: &mut Index, done: &AtomicU64) -> Res<()> {
         const PIECE: u64 = 4 << 20;
-        let runs = self.mft()?;
-        let size = self.record;
+        // where on the disk, how long, and the number of the first record
+        let mut pieces = Vec::new();
+        let mut before = 0; // bytes of the MFT
+        for (cluster, count) in self.mft()? {
+            let (start, length) = (cluster * self.cluster, count * self.cluster);
+            let mut at = 0;
+            while at < length && before < self.mft_bytes {
+                let take = PIECE.min(length - at);
+                pieces.push((start + at, take, before));
+                (at, before) = (at + take, before + take);
+            }
+        }
+        let readers = self.readers().min(pieces.len());
+        let files: Vec<File> = (0..readers).map(|_| open(&self.name)).collect::<Res<_>>()?;
+        let (size, next, pieces) = (self.record, AtomicUsize::new(0), &pieces);
         std::thread::scope(|scope| {
-            let (send, pieces) = sync_channel::<Res<(u32, Aligned, usize)>>(4);
-            scope.spawn(move || {
-                let mut done = 0; // bytes of the MFT
-                for (cluster, count) in runs {
-                    let (start, length) = (cluster * self.cluster, count * self.cluster);
-                    let mut at = 0;
-                    while at < length && done < self.mft_bytes {
-                        let take = PIECE.min(length - at);
-                        let mut buffer = Aligned::new(take as usize);
-                        let read = self.read(start + at, buffer.bytes());
-                        let used = take.min(self.mft_bytes - done) as usize;
-                        let id = (done / size as u64) as u32;
-                        let failed = read.is_err();
-                        if send.send(read.map(|_| (id, buffer, used))).is_err() || failed {
+            let (send, read) = sync_channel::<Res<(u64, Aligned)>>(readers + 2);
+            for file in files {
+                let (send, next) = (send.clone(), &next);
+                scope.spawn(move || {
+                    while let Some((start, take, before)) = pieces.get(next.fetch_add(1, Relaxed)) {
+                        let mut buffer = Aligned::new(*take as usize);
+                        let result = read_at(&file, *start, buffer.bytes());
+                        let failed = result.is_err();
+                        if send.send(result.map(|_| (*before, buffer))).is_err() || failed {
                             return;
                         }
-                        (at, done) = (at + take, done + take);
                     }
-                }
-            });
+                });
+            }
+            drop(send);
             // files that have several records, until all of them were seen
             let mut parts: HashMap<u32, Record> = HashMap::new();
             let mut extra: Vec<Record> = Vec::new();
-            for piece in pieces {
-                let (first, mut buffer, used) = piece?;
-                let parsed: Vec<Parsed> = buffer.bytes()[..used]
-                    .par_chunks_exact_mut(size)
+            for piece in read {
+                let (before, mut buffer) = piece?;
+                let used = (buffer.size as u64).min(self.mft_bytes - before) as usize;
+                let first = (before / size as u64) as u32;
+                let made: Vec<_> = buffer.bytes()[..used / size * size]
+                    .par_chunks_mut(size * 256)
                     .enumerate()
-                    .filter_map(|(i, record)| {
-                        repair(record)?;
-                        parse(first + i as u32, record)
+                    .map(|(chunk, records)| {
+                        let mut part = Index::new("", ROOT);
+                        let (mut parts, mut extra) = (Vec::new(), Vec::new());
+                        for (i, record) in records.chunks_exact_mut(size).enumerate() {
+                            let id = first + (chunk * 256 + i) as u32;
+                            let Some(p) = repair(record).and_then(|_| parse(id, record)) else { continue };
+                            if p.record.id < OWN && p.record.id != ROOT {
+                                continue;
+                            }
+                            if p.base.is_some() {
+                                extra.push(p.record);
+                            } else if p.listed {
+                                parts.push(p.record);
+                            } else {
+                                part.put(&p.record);
+                            }
+                        }
+                        (part, parts, extra)
                     })
                     .collect();
-                for p in parsed.into_iter().filter(|p| p.record.id >= OWN || p.record.id == ROOT) {
-                    if p.base.is_some() {
-                        extra.push(p.record);
-                    } else if p.listed {
-                        parts.insert(p.record.id, p.record);
-                    } else {
-                        found(p.record);
-                    }
+                for (part, listed, more) in made {
+                    index.append(part);
+                    parts.extend(listed.into_iter().map(|r| (r.id, r)));
+                    extra.extend(more);
                 }
+                done.fetch_add(buffer.size as u64, Relaxed);
             }
             for e in extra {
                 if let Some(record) = parts.get_mut(&e.id) {
                     merge(record, e);
                 }
             }
-            parts.into_values().for_each(&mut found);
+            parts.values().for_each(|r| index.put(r));
             Ok(())
         })
+    }
+
+    /// The bytes `files` reads.
+    pub fn size(&self) -> u64 {
+        self.mft_bytes
     }
 
     /// Waits for changes and says which files they were about.

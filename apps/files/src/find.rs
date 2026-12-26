@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use fast_common::query::{Candidate, Query, fold};
 use fast_common::search::{self, Client, Reply, Request, Sort};
 
+use crate::archive;
 use crate::listing::{Column, HIDDEN, Item};
 
 /// More than anyone scrolls through.
@@ -47,6 +48,10 @@ impl Finder {
             let mut waiting: Option<Question> = None;
             while let Some(question) = waiting.take().or_else(|| questions.recv().ok()) {
                 let question = questions.try_iter().last().unwrap_or(question);
+                if let Some(found) = in_archive(&question) {
+                    answer(found);
+                    continue;
+                }
                 match by_service(&mut client, &question) {
                     Some(found) => answer(found),
                     None => waiting = by_hand(&question, &questions, &answer),
@@ -59,6 +64,30 @@ impl Finder {
     pub fn ask(&self, question: Question) {
         let _ = self.ask.send(question);
     }
+}
+
+/// What an archive has of it, if the folder is in one. Everything is in memory: no slower than the service.
+fn in_archive(q: &Question) -> Option<Answer> {
+    let (path, inside) = archive::split(q.folder.as_deref()?)?;
+    let query = Query::parse(&q.query);
+    let items = archive::open(&path).map(|a| a.below(&inside)).unwrap_or_default();
+    let mut found: Vec<(u32, Item)> = Vec::new();
+    for item in items.into_iter().filter(|i| q.hidden || i.attributes & HIDDEN == 0) {
+        let name = fold(&item.name);
+        let candidate =
+            Candidate { name: &name, folder: item.folder, size: item.size.unwrap_or(0), modified: item.modified };
+        if query.matches(&candidate, || Some(fold(&item.path().to_string_lossy()))) {
+            found.push((query.rank(&name), item));
+        }
+    }
+    found.sort_by_key(|f| f.0);
+    let total = found.len() as u64;
+    let mut items: Vec<Item> = found.into_iter().map(|f| f.1).collect();
+    if let Some((by, descending)) = q.sort {
+        crate::listing::sort(&mut items, by, descending);
+    }
+    items.truncate(MOST);
+    Some(Answer { number: q.number, items, total, more: false, instant: true })
 }
 
 fn split(path: &str) -> (PathBuf, String) {

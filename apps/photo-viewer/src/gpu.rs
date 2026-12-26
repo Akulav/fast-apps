@@ -66,7 +66,7 @@ impl Texture {
 impl Device {
     pub fn new() -> Result<Self> {
         Ok(Device {
-            d3d: canvas::device()?,
+            d3d: canvas::device(false)?,
             window: AtomicIsize::new(0),
             screen: Mutex::new(None),
             hdr: AtomicBool::new(true),

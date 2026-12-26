@@ -11,7 +11,7 @@
 
 #ifndef AppVersion
   ; scripts\bump-version.ps1 keeps this in sync with Cargo.toml
-  #define AppVersion "2.0.0"
+  #define AppVersion "2.1.0"
 #endif
 #ifndef Built
   ; where cargo put the programs
@@ -22,8 +22,13 @@
 #define Photo "Fast Photo Viewer"
 #define PhotoKey "Software\Akulav\Fast Photo Viewer"
 #define ProgId "Akulav.FastPhotoViewer"
+#define Video "Fast Video Viewer"
+#define VideoKey "Software\Akulav\Fast Video Viewer"
+#define VideoProgId "Akulav.FastVideoViewer"
 ; the list in apps\photo-viewer\src\decode.rs (a test compares them)
 #define Extensions "jpg,jpeg,jpe,jfif,png,apng,webp,gif,bmp,dib,avif,heic,heif,hif,jxl,tif,tiff,svg,svgz,ico,tga,dds,psd,qoi,hdr,exr,pbm,pgm,ppm,pnm,pam,ff,jxr,wdp,dng,cr2,cr3,nef,arw,orf,rw2,raf,pef,srw"
+; the list in apps\video-viewer\src\main.rs
+#define VideoExtensions "mp4,m4v,mov,mkv,webm,avi,wmv,asf,mpg,mpeg,ts,m2ts,mts,vob,3gp,3g2"
 
 [Setup]
 ; never change the AppId: it is how an update or the uninstaller finds this install
@@ -74,6 +79,7 @@ Name: "custom"; Description: "Choose"; Flags: iscustom
 [Components]
 Name: "launcher"; Description: "Fast Apps: starts and updates the others"; Types: all custom; Flags: fixed
 Name: "photos"; Description: "Fast Photo Viewer"; Types: all
+Name: "videos"; Description: "Fast Video Viewer"; Types: all
 Name: "files"; Description: "Fast Files: a file explorer"; Types: all
 Name: "diskspace"; Description: "Fast Disk Space: what fills a disk"; Types: all
 Name: "search"; Description: "Fast Search: instant search (you turn it on later)"; Types: all
@@ -85,6 +91,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [InstallDelete]
 Type: files; Name: "{app}\fast-photo-viewer.exe"; Components: not photos
 Type: files; Name: "{autoprograms}\{#Photo}.lnk"; Components: not photos
+Type: files; Name: "{app}\fast-video-viewer.exe"; Components: not videos
+Type: files; Name: "{autoprograms}\{#Video}.lnk"; Components: not videos
 Type: files; Name: "{app}\fast-files.exe"; Components: not files
 Type: files; Name: "{autoprograms}\Fast Files.lnk"; Components: not files
 Type: files; Name: "{app}\fast-disk-space.exe"; Components: not diskspace
@@ -95,6 +103,7 @@ Type: files; Name: "{autoprograms}\Fast Search.lnk"; Components: not (files and 
 [Files]
 Source: "{#Built}\fast-apps.exe"; DestDir: "{app}"; Components: launcher; Flags: ignoreversion
 Source: "{#Built}\fast-photo-viewer.exe"; DestDir: "{app}"; Components: photos; Flags: ignoreversion
+Source: "{#Built}\fast-video-viewer.exe"; DestDir: "{app}"; Components: videos; Flags: ignoreversion
 Source: "{#Built}\fast-files.exe"; DestDir: "{app}"; Components: files; Flags: ignoreversion
 Source: "{#Built}\fast-disk-space.exe"; DestDir: "{app}"; Components: diskspace; Flags: ignoreversion
 Source: "{#Built}\fast-search.exe"; DestDir: "{app}"; Components: search; Flags: ignoreversion
@@ -103,6 +112,7 @@ Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreve
 [Icons]
 Name: "{autoprograms}\{#Name}"; Filename: "{app}\fast-apps.exe"
 Name: "{autoprograms}\{#Photo}"; Filename: "{app}\fast-photo-viewer.exe"; Components: photos
+Name: "{autoprograms}\{#Video}"; Filename: "{app}\fast-video-viewer.exe"; Components: videos
 Name: "{autoprograms}\Fast Files"; Filename: "{app}\fast-files.exe"; Components: files
 Name: "{autoprograms}\Fast Search"; Filename: "{app}\fast-files.exe"; Parameters: "--search"; IconFilename: "{app}\fast-search.exe"; Components: files and search
 Name: "{autoprograms}\Fast Disk Space"; Filename: "{app}\fast-disk-space.exe"; Components: diskspace
@@ -130,10 +140,27 @@ Root: HKCU; Subkey: "{#PhotoKey}\Capabilities\FileAssociations"; ValueType: stri
 Root: HKCU; Subkey: "Software\Classes\.{#Ext}\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue; Components: photos
 #endsub
 #for {0; Len(Rest) > 0; 0} Associate
+Root: HKCU; Subkey: "{#VideoKey}"; Flags: uninsdeletekey; Components: videos
+Root: HKCU; Subkey: "{#VideoKey}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#Video}"; Components: videos
+Root: HKCU; Subkey: "{#VideoKey}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "A fast video viewer, made by Akulav"; Components: videos
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#Video}"; ValueData: "{#VideoKey}\Capabilities"; Flags: uninsdeletevalue; Components: videos
+Root: HKCU; Subkey: "Software\Classes\{#VideoProgId}"; ValueType: string; ValueData: "Video"; Flags: uninsdeletekey; Components: videos
+Root: HKCU; Subkey: "Software\Classes\{#VideoProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\fast-video-viewer.exe,0"; Components: videos
+Root: HKCU; Subkey: "Software\Classes\{#VideoProgId}\shell\open\command"; ValueType: string; ValueData: """{app}\fast-video-viewer.exe"" ""%1"""; Components: videos
+#expr Rest = VideoExtensions + ","
+#sub AssociateVideo
+  #expr Ext = Copy(Rest, 1, Pos(",", Rest) - 1)
+  #expr Rest = Copy(Rest, Pos(",", Rest) + 1)
+Root: HKCU; Subkey: "{#VideoKey}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".{#Ext}"; ValueData: "{#VideoProgId}"; Components: videos
+Root: HKCU; Subkey: "Software\Classes\.{#Ext}\OpenWithProgids"; ValueType: string; ValueName: "{#VideoProgId}"; ValueData: ""; Flags: uninsdeletevalue; Components: videos
+#endsub
+#for {0; Len(Rest) > 0; 0} AssociateVideo
 
 [Run]
 Filename: "{app}\fast-apps.exe"; Description: "{cm:LaunchProgram,{#Name}}"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\fast-photo-viewer.exe"; Parameters: "--settings"; Description: "Make {#Photo} the default for photos"; Components: photos; Flags: nowait postinstall skipifsilent unchecked
+; the icon next to the clock: ends at once unless there is a search service and the user wants it
+Filename: "{app}\fast-apps.exe"; Parameters: "--tray"; Flags: nowait
 ; an update started by the launcher: open it again
 Filename: "{app}\fast-apps.exe"; Flags: nowait; Check: LaunchAfterUpdate
 
@@ -180,10 +207,19 @@ begin
   Exec(ExpandConstant('{app}\fast-files.exe'), '--give-back', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+// The icon next to the clock, and that it starts with Windows.
+procedure QuitTray();
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{app}\fast-apps.exe'), '--quit-tray', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
   if Step = usUninstall then
   begin
+    QuitTray();
     RemoveService();
     GiveBackExplorer();
   end;

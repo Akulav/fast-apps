@@ -3,6 +3,7 @@
 pub mod apps;
 pub mod canvas;
 pub mod explorer;
+pub mod menu;
 pub mod page;
 pub mod query;
 pub mod registry;

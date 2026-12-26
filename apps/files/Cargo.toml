@@ -10,8 +10,18 @@ publish.workspace = true
 build = "../../assets/build.rs"
 
 [dependencies]
+bzip2.workspace = true
+cab.workspace = true
+delharc.workspace = true
 fast-common.workspace = true
+flate2.workspace = true
+lz4_flex.workspace = true
+lzma-rust2.workspace = true
+rars.workspace = true
 rayon.workspace = true
+ruzstd.workspace = true
+sevenz-rust2.workspace = true
+tar.workspace = true
 windows-core.workspace = true
 zip.workspace = true
 

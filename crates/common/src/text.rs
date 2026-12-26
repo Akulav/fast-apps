@@ -21,6 +21,8 @@ pub struct Field {
     caret: usize,
     /// The selection's other end.
     anchor: usize,
+    /// A password: only dots are shown.
+    pub secret: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -35,7 +37,7 @@ impl Field {
     /// A field with everything selected.
     pub fn new(text: &str) -> Self {
         let text: Vec<char> = text.chars().collect();
-        Field { caret: text.len(), anchor: 0, text }
+        Field { caret: text.len(), anchor: 0, text, secret: false }
     }
 
     pub fn text(&self) -> String {
@@ -58,7 +60,15 @@ impl Field {
         (self.caret.min(self.anchor), self.caret.max(self.anchor))
     }
 
+    /// The first letters, as they are shown.
+    fn shown(&self, to: usize) -> String {
+        if self.secret { "•".repeat(to) } else { self.text[..to].iter().collect() }
+    }
+
     fn selected(&self) -> String {
+        if self.secret {
+            return String::new();
+        }
         let (from, to) = self.selection();
         self.text[from..to].iter().collect()
     }
@@ -153,8 +163,7 @@ impl Field {
 
     /// How far the text is moved left so that the caret can be seen.
     fn shift(&self, c: &Canvas, size: f32, width: f32) -> Result<f32> {
-        let before: String = self.text[..self.caret].iter().collect();
-        Ok((c.measure(&before, size, false)? - width + 2.0 * c.dpi).max(0.0))
+        Ok((c.measure(&self.shown(self.caret), size, false)? - width + 2.0 * c.dpi).max(0.0))
     }
 
     pub fn draw(&self, c: &Canvas, area: Rect, size: f32, focused: bool, hint: &str) -> Result<()> {
@@ -167,12 +176,12 @@ impl Field {
             if self.text.is_empty() {
                 c.text(hint, x, y, 10_000.0, size, false, t.dim)?;
             }
-            let width = |to: usize| c.measure(&self.text[..to].iter().collect::<String>(), size, false);
+            let width = |to: usize| c.measure(&self.shown(to), size, false);
             let (from, to) = self.selection();
             if focused && from != to {
                 c.fill(rect(x + width(from)?, y, x + width(to)?, y + height), t.accent, 0.4);
             }
-            c.text(&self.text(), x, y, 100_000.0, size, false, t.text)?;
+            c.text(&self.shown(self.text.len()), x, y, 100_000.0, size, false, t.text)?;
             if focused {
                 let at = (x + width(self.caret)?).round();
                 c.fill(rect(at, y, at + c.dpi.round().max(1.0), y + height), t.text, 1.0);
@@ -186,7 +195,7 @@ impl Field {
         let x = x - area.left + self.shift(c, size, area.right - area.left)?;
         let (mut at, mut left) = (0, 0.0);
         while at < self.text.len() {
-            let right = c.measure(&self.text[..=at].iter().collect::<String>(), size, false)?;
+            let right = c.measure(&self.shown(at + 1), size, false)?;
             if x < (left + right) / 2.0 {
                 break;
             }

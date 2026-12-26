@@ -12,6 +12,8 @@ use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
 use windows::core::HSTRING;
 
+use crate::archive::{self, Fail};
+
 pub const HIDDEN: u32 = 2;
 /// Asking for the content would download it.
 pub const IN_THE_CLOUD: u32 = 0x1000 | 0x40000 | 0x400000;
@@ -46,6 +48,10 @@ impl Item {
         match self.extension() {
             _ if self.folder => "Folder".into(),
             e if e.is_empty() || e.len() > 12 => "File".into(),
+            e if archive::opens(&self.name) => {
+                let tar = self.name.to_lowercase().ends_with(&format!(".tar.{e}"));
+                format!("{}{} archive", if tar { "TAR." } else { "" }, e.to_uppercase())
+            }
             e => format!("{} file", e.to_uppercase()),
         }
     }
@@ -66,7 +72,10 @@ impl Column {
     }
 }
 
-pub fn list(folder: &Path, hidden: bool) -> Result<Vec<Item>, String> {
+pub fn list(folder: &Path, hidden: bool) -> Result<Vec<Item>, Fail> {
+    if let Some((archive, inside)) = archive::split(folder) {
+        return archive::open(&archive)?.list(&inside, hidden);
+    }
     let entries = std::fs::read_dir(folder).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => "This folder does not exist, or its drive is not there.".to_string(),
         std::io::ErrorKind::PermissionDenied => "You may not look into this folder.".into(),
@@ -201,7 +210,10 @@ pub fn is_text(item: &Item) -> bool {
 pub fn beginning(path: &Path) -> Option<String> {
     use std::io::Read;
     let mut data = Vec::new();
-    std::fs::File::open(path).ok()?.take(16 << 10).read_to_end(&mut data).ok()?;
+    match std::fs::File::open(path) {
+        Ok(file) => drop(file.take(16 << 10).read_to_end(&mut data).ok()?),
+        Err(_) => data = archive::beginning(path, 16 << 10)?,
+    }
     let text = match data.as_slice() {
         [0xff, 0xfe, rest @ ..] => {
             let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();

@@ -12,6 +12,8 @@ In the settings of any of the apps, or in the launcher, under **Instant search**
 | **Stop** | The service ends and its memory is free. It starts again with Windows, or with **Start**. | no |
 | **Remove** | Stops it, deletes the service and its program. Nothing of it stays. | yes |
 
+**Closing an app changes nothing:** the service goes on by itself, so the next search is instant again. The icon next to the clock shows it: how far reading the drives is, how many files it knows, the memory and processor time it takes. **Start with Windows** for that icon is in the launcher; the service doesn't need it.
+
 Uninstalling Fast Apps removes the service too. The same from a terminal (in the folder of Fast Apps):
 
 ```powershell
@@ -63,6 +65,7 @@ Code: `ntfs.rs` (reading the drive), `index.rs` (the names, searching, adding up
 
 - **Only names, sizes, dates and attributes, only in memory.** Files are never opened. Nothing is written to the disk and there is no network code in it.
 - **One thing it changes on a drive:** where NTFS' journal is off, it is turned on, with 32 MB. It is on by default for the drive Windows is on. Remove leaves it on, as other programs may use it by then; `fsutil usn deletejournal /d D:` turns it off.
+- **Why the index isn't kept on the disk.** Reading the drives again takes a few seconds after Windows starts. A copy on the disk would have to be written again and again as files change, which wears an SSD for no gain while the PC runs. So the service writes nothing at all.
 - **You find what you may see.** The service can read everything, you can't. Before a name goes out, the service opens the folder it is in *as the user who asks*, and leaves out what that user could not list. Only programs on this PC can ask, not others in the network.
 - **It runs as the system** with nearly all of its rights taken away, because Windows lets nobody else read the file table. That is why its program is copied to `C:\Program Files`: a service that starts from a folder you can write to could be swapped by any program you run.
 - **Anyone signed in at this PC can stop and start it.** Installing, changing and removing it needs an administrator.

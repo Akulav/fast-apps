@@ -1,6 +1,9 @@
 //! Fast Apps: starts the other apps, updates them all together and looks after the search service.
 #![windows_subsystem = "windows"]
 
+mod remove;
+mod tray;
+
 use std::path::PathBuf;
 
 use fast_common::canvas::{Align, Canvas, Image, rect};
@@ -17,11 +20,15 @@ const SERVICE: usize = 1;
 const NOTICE: usize = 2;
 
 /// The apps with a window, and their component's name in the setup.
-const APPS: [(apps::App, &str, &[u8]); 3] = [
+const APPS: [(apps::App, &str, &[u8]); 4] = [
     (apps::PHOTOS, "photos", include_bytes!("../../../assets/icons/fast-photo-viewer.ico")),
+    (apps::VIDEOS, "videos", include_bytes!("../../../assets/icons/fast-video-viewer.ico")),
     (apps::FILES, "files", include_bytes!("../../../assets/icons/fast-files.ico")),
     (apps::DISK_SPACE, "diskspace", include_bytes!("../../../assets/icons/fast-disk-space.ico")),
 ];
+/// Where Fast Photo Viewer and Fast Files stand in that list.
+const PHOTOS: usize = 0;
+const FILES: usize = 2;
 const SEARCH_COMPONENT: &str = "search";
 const SEARCH_ICON: &[u8] = include_bytes!("../../../assets/icons/fast-search.ico");
 
@@ -48,6 +55,10 @@ enum Action {
     Start(usize),
     /// Install a part that is missing.
     Get(&'static str),
+    /// Asks before `Remove`.
+    AskRemove(&'static str),
+    Remove(&'static str),
+    Keep,
     Check,
     Update,
     WhatsNew,
@@ -55,6 +66,7 @@ enum Action {
     PhotoSettings,
     ReplaceExplorer,
     FindFiles,
+    TrayIcon,
     Theme(Choice),
     Service(service::Job),
     Author,
@@ -64,6 +76,7 @@ enum Action {
 
 enum Message {
     Service(service::State),
+    Removed(&'static str, std::result::Result<(), String>),
     ServiceDone(std::result::Result<(), String>),
     Update(State),
     Downloaded(std::result::Result<PathBuf, String>),
@@ -76,12 +89,18 @@ struct Launcher {
     icon: Option<Image>,
     icons: Vec<Option<Image>>,
     search_icon: Option<Image>,
-    installed: [bool; 3],
+    installed: [bool; APPS.len()],
     has_search: bool,
+    /// Only what the setup installed can be removed.
+    removable: bool,
+    /// The app the user is asked about, and if it is going already.
+    removing: Option<(&'static str, bool)>,
     /// Fast Files is in Explorer's place.
     replaced: bool,
     service: service::State,
     service_busy: bool,
+    /// The icon next to the clock is wanted.
+    tray: bool,
     update: State,
     /// The part to install with the download that is running.
     adding: Option<&'static str>,
@@ -91,21 +110,29 @@ struct Launcher {
 type Context<'a> = &'a Cx<Message>;
 
 impl Launcher {
-    fn new(cx: Context, canvas: &Canvas, updates: bool) -> Self {
-        cx.poster.run(|| Message::Service(service::state()));
+    fn new(cx: Context, canvas: &Canvas, tab: Tab) -> Self {
+        let updates = tab == Tab::Updates;
+        cx.poster.run(|| {
+            let state = service::state();
+            tray::look_after(&state);
+            Message::Service(state)
+        });
         cx.timer(SERVICE, 1000);
         let mut app = Launcher {
-            tab: if updates { Tab::Updates } else { Tab::Apps },
+            tab,
             spots: Vec::new(),
             hot: None,
             icon: canvas.icon(include_bytes!("../../../assets/icons/fast-apps.ico")),
             icons: APPS.iter().map(|a| canvas.icon(a.2)).collect(),
             search_icon: canvas.icon(SEARCH_ICON),
-            installed: [false; 3],
+            installed: [false; APPS.len()],
             has_search: false,
+            removable: update::installed_in().is_some(),
+            removing: None,
             replaced: false,
             service: service::State::Working,
             service_busy: false,
+            tray: tray::wanted(),
             update: State::Checking,
             adding: None,
             notice: None,
@@ -124,6 +151,7 @@ impl Launcher {
 
     fn look(&mut self) {
         self.installed = std::array::from_fn(|i| APPS[i].0.path().is_some());
+        self.tray = tray::wanted();
         self.has_search = apps::SEARCH.path().is_some();
         self.replaced = explorer::replaced();
     }
@@ -165,6 +193,15 @@ impl Launcher {
                 };
                 self.download(cx, version, Some(component));
             }
+            Action::AskRemove(component) if self.removing.is_none_or(|r| !r.1) => {
+                self.removing = Some((component, false));
+            }
+            Action::Remove(component) if self.removing == Some((component, false)) => {
+                self.removing = Some((component, true));
+                cx.poster.run(move || Message::Removed(component, remove::remove(component)));
+            }
+            Action::Keep if self.removing.is_some_and(|r| !r.1) => self.removing = None,
+            Action::AskRemove(_) | Action::Remove(_) | Action::Keep => {}
             Action::Check => {
                 self.update = State::Checking;
                 cx.poster.run(|| Message::Update(update::check()));
@@ -188,6 +225,11 @@ impl Launcher {
                 Some(program) => explorer::replace(&program),
                 None => {}
             },
+            Action::TrayIcon => {
+                self.tray = !self.tray;
+                let on = self.tray;
+                std::thread::spawn(move || tray::set_wanted(on));
+            }
             Action::FindFiles => drop(apps::FILES.start(["--search"])),
             Action::Theme(choice) => cx.later(move |_| choice.save()),
             Action::Service(job) => {
@@ -220,6 +262,7 @@ impl Launcher {
             VK_DOWN => self.press(cx, Action::Tab(TABS[(at + 1) % TABS.len()].0)),
             VK_UP => self.press(cx, Action::Tab(TABS[(at + TABS.len() - 1) % TABS.len()].0)),
             VK_F5 => self.press(cx, Action::Check),
+            VK_ESCAPE if self.removing.is_some() => self.press(cx, Action::Keep),
             VK_ESCAPE => cx.close(),
             _ => return,
         }
@@ -232,7 +275,18 @@ impl Launcher {
                 if self.service == state {
                     return;
                 }
+                cx.timer(SERVICE, state.pause());
                 self.service = state;
+            }
+            Message::Removed(component, result) => {
+                self.removing = None;
+                self.look();
+                let app = APPS.iter().find(|a| a.1 == component).map_or(&apps::SEARCH, |a| &a.0);
+                self.notify(
+                    cx,
+                    result.map_or_else(|e| e, |_| format!("{} is gone, with everything it set up.", app.name)),
+                );
+                cx.poster.run(|| Message::Service(service::state()));
             }
             Message::ServiceDone(result) => {
                 self.service_busy = false;
@@ -261,12 +315,12 @@ impl Launcher {
 
     // ---- drawing ----
 
-    /// An app: its icon, what it does, and a button.
+    /// An app: its icon, what it does, a button, and one to take it off this PC.
     fn app_card(
         &self,
         p: &mut Page<Action>,
         icon: Option<&Image>,
-        app: &apps::App,
+        (app, component, here): (&apps::App, &'static str, bool),
         button: (&str, bool, Action),
     ) -> Result<()> {
         let (c, t) = (p.canvas, p.canvas.theme);
@@ -277,12 +331,30 @@ impl Launcher {
             let top = area.top + 16.0 * d;
             c.draw_image(icon, rect(area.left + 16.0 * d, top, area.left + 72.0 * d, top + 56.0 * d), 1.0);
         }
-        let (name, accent, action) = button;
-        let start = area.right - 16.0 * d - p.button_width(name)?;
+        let (mut buttons, mut what) = (vec![button], app.what);
+        match self.removing {
+            Some((asked, going)) if asked == component => {
+                buttons = vec![("Remove", true, Action::Remove(component)), ("Keep", false, Action::Keep)];
+                what = "Take it off this PC, with its settings and shortcuts? Your own files stay.";
+                if going {
+                    (buttons, what) = (Vec::new(), "Removing…");
+                }
+            }
+            _ if here && self.removable => buttons.insert(0, ("Remove", false, Action::AskRemove(component))),
+            _ => {}
+        }
+        // all as wide as the widest, so that they stand in columns
+        let mut width = 0.0f32;
+        for name in ["Remove", "Open", "Search", "Set up", "Keep", "Get"] {
+            width = width.max(p.button_width(name)?).round();
+        }
+        let mut start = (area.right - 6.0 * d).round() - buttons.len() as f32 * (width + 10.0 * d);
         let line = rect(area.left + 88.0 * d, area.top + 18.0 * d, start - 12.0 * d, area.top + 40.0 * d);
         c.line_in(app.name, line, 16.0, true, Align::Left, t.text)?;
-        c.text(app.what, line.left, line.bottom + 2.0 * d, line.right - line.left, 13.0, false, t.dim)?;
-        p.button(name, start, area.top + 28.0 * d, accent, action)?;
+        c.text(what, line.left, line.bottom + 2.0 * d, line.right - line.left, 13.0, false, t.dim)?;
+        for (name, accent, action) in buttons {
+            start = p.button_of(width, name, start, area.top + 28.0 * d, accent, action)?;
+        }
         p.y = area.bottom + 8.0 * d;
         Ok(())
     }
@@ -334,11 +406,11 @@ impl Launcher {
                     } else {
                         ("Get", false, Action::Get(component))
                     };
-                    self.app_card(&mut p, self.icons[i].as_ref(), app, button)?;
+                    self.app_card(&mut p, self.icons[i].as_ref(), (app, component, self.installed[i]), button)?;
                 }
                 let button = if self.has_search {
                     let on = matches!(self.service, service::State::Running(_));
-                    if on && self.installed[1] {
+                    if on && self.installed[FILES] {
                         ("Search", true, Action::FindFiles)
                     } else {
                         (if on { "On" } else { "Set up" }, !on, Action::Tab(Tab::Search))
@@ -346,7 +418,8 @@ impl Launcher {
                 } else {
                     ("Get", false, Action::Get(SEARCH_COMPONENT))
                 };
-                self.app_card(&mut p, self.search_icon.as_ref(), &apps::SEARCH, button)?;
+                let search = (&apps::SEARCH, SEARCH_COMPONENT, self.has_search);
+                self.app_card(&mut p, self.search_icon.as_ref(), search, button)?;
             }
             Tab::Search => {
                 p.title("Instant search")?;
@@ -359,6 +432,12 @@ impl Launcher {
                         &[("Get", true, Action::Get(SEARCH_COMPONENT))],
                     )?;
                 }
+                p.switch(
+                    "Icon next to the clock",
+                    "Shows what the service does and how much memory and processor it uses, and stops it. Starts with Windows.",
+                    self.tray,
+                    Action::TrayIcon,
+                )?;
                 p.card(
                     "What it is",
                     "A Windows service that keeps the names, sizes and dates of all files in memory and hears about every \
@@ -396,7 +475,7 @@ impl Launcher {
             Tab::Settings => {
                 p.title("Settings")?;
                 p.theme(Action::Theme)?;
-                if self.installed[1] {
+                if self.installed[FILES] {
                     p.switch(
                         "Replace Explorer",
                         "Win+E and folders opened by other programs open Fast Files. Only for you, and off again just like that.",
@@ -404,7 +483,7 @@ impl Launcher {
                         Action::ReplaceExplorer,
                     )?;
                 }
-                if self.installed[0] {
+                if self.installed[PHOTOS] {
                     p.card_buttons(
                         "Photos",
                         "Make Fast Photo Viewer the app that opens your pictures.",
@@ -413,7 +492,7 @@ impl Launcher {
                 }
                 p.card(
                     "Each app has its own settings",
-                    "Press the gear in its window, or Ctrl and the comma. Uninstall everything, the service too, in Windows’ settings under Apps.",
+                    "Press the gear in its window, or Ctrl and the comma. Remove one app on the page Apps, and all of them, the service too, in Windows’ settings under Apps.",
                     0.0,
                 )?;
             }
@@ -484,7 +563,14 @@ impl App for Launcher {
 }
 
 fn main() {
-    let updates = std::env::args().any(|a| a == "--updates");
-    let options = Options { name: "Fast Apps", key: KEY, size: (900, 620), smallest: (760, 560) };
-    window::run(options, |cx, canvas| Launcher::new(cx, canvas, updates))
+    let tab = match std::env::args().nth(1).as_deref() {
+        Some("--tray") => return drop(tray::run()),
+        Some("--quit-tray") => return tray::quit(),
+        Some("--remove") => return remove::from_command_line(&std::env::args().nth(2).unwrap_or_default()),
+        Some("--updates") => Tab::Updates,
+        Some("--search") => Tab::Search,
+        _ => Tab::Apps,
+    };
+    let options = Options { name: "Fast Apps", key: KEY, size: (900, 700), smallest: (760, 560), video: false };
+    window::run(options, |cx, canvas| Launcher::new(cx, canvas, tab))
 }
