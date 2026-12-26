@@ -20,11 +20,12 @@ const SERVICE: usize = 1;
 const NOTICE: usize = 2;
 
 /// The apps with a window, and their component's name in the setup.
-const APPS: [(apps::App, &str, &[u8]); 4] = [
+const APPS: [(apps::App, &str, &[u8]); 5] = [
     (apps::PHOTOS, "photos", include_bytes!("../../../assets/icons/fast-photo-viewer.ico")),
     (apps::VIDEOS, "videos", include_bytes!("../../../assets/icons/fast-video-viewer.ico")),
     (apps::FILES, "files", include_bytes!("../../../assets/icons/fast-files.ico")),
     (apps::DISK_SPACE, "diskspace", include_bytes!("../../../assets/icons/fast-disk-space.ico")),
+    (apps::RECOVERY, "recovery", include_bytes!("../../../assets/icons/fast-file-recovery.ico")),
 ];
 /// Where Fast Photo Viewer and Fast Files stand in that list.
 const PHOTOS: usize = 0;
@@ -321,15 +322,19 @@ impl Launcher {
         p: &mut Page<Action>,
         icon: Option<&Image>,
         (app, component, here): (&apps::App, &'static str, bool),
+        height: f32,
         button: (&str, bool, Action),
     ) -> Result<()> {
         let (c, t) = (p.canvas, p.canvas.theme);
         let d = c.dpi;
-        let area = rect(p.left, p.y, p.right, p.y + 88.0 * d);
+        let area = rect(p.left, p.y, p.right, p.y + height);
+        let middle = (area.top + area.bottom) / 2.0;
         c.round_box(area, 14.0, t.surface, 1.0);
         if let Some(icon) = icon {
-            let top = area.top + 16.0 * d;
-            c.draw_image(icon, rect(area.left + 16.0 * d, top, area.left + 72.0 * d, top + 56.0 * d), 1.0);
+            // smaller where the cards are low
+            let half = (height / 2.0 - 8.0 * d).min(28.0 * d).round();
+            let x = area.left + 44.0 * d;
+            c.draw_image(icon, rect(x - half, middle - half, x + half, middle + half), 1.0);
         }
         let (mut buttons, mut what) = (vec![button], app.what);
         match self.removing {
@@ -349,11 +354,11 @@ impl Launcher {
             width = width.max(p.button_width(name)?).round();
         }
         let mut start = (area.right - 6.0 * d).round() - buttons.len() as f32 * (width + 10.0 * d);
-        let line = rect(area.left + 88.0 * d, area.top + 18.0 * d, start - 12.0 * d, area.top + 40.0 * d);
+        let line = rect(area.left + 88.0 * d, middle - 26.0 * d, start - 12.0 * d, middle - 4.0 * d);
         c.line_in(app.name, line, 16.0, true, Align::Left, t.text)?;
         c.text(what, line.left, line.bottom + 2.0 * d, line.right - line.left, 13.0, false, t.dim)?;
         for (name, accent, action) in buttons {
-            start = p.button_of(width, name, start, area.top + 28.0 * d, accent, action)?;
+            start = p.button_of(width, name, start, middle - 17.0 * d, accent, action)?;
         }
         p.y = area.bottom + 8.0 * d;
         Ok(())
@@ -400,13 +405,16 @@ impl Launcher {
                 ) {
                     self.update_card(&mut p)?;
                 }
+                // all of them fit into the window
+                let room = (c.height - p.y - 12.0 * c.dpi) / (APPS.len() + 1) as f32 - 8.0 * c.dpi;
+                let height = room.clamp(54.0 * c.dpi, 88.0 * c.dpi).round();
                 for (i, (app, component, _)) in APPS.iter().enumerate() {
                     let button = if self.installed[i] {
                         ("Open", true, Action::Start(i))
                     } else {
                         ("Get", false, Action::Get(component))
                     };
-                    self.app_card(&mut p, self.icons[i].as_ref(), (app, component, self.installed[i]), button)?;
+                    self.app_card(&mut p, self.icons[i].as_ref(), (app, component, self.installed[i]), height, button)?;
                 }
                 let button = if self.has_search {
                     let on = matches!(self.service, service::State::Running(_));
@@ -419,7 +427,7 @@ impl Launcher {
                     ("Get", false, Action::Get(SEARCH_COMPONENT))
                 };
                 let search = (&apps::SEARCH, SEARCH_COMPONENT, self.has_search);
-                self.app_card(&mut p, self.search_icon.as_ref(), search, button)?;
+                self.app_card(&mut p, self.search_icon.as_ref(), search, height, button)?;
             }
             Tab::Search => {
                 p.title("Instant search")?;
@@ -478,7 +486,7 @@ impl Launcher {
                 if self.installed[FILES] {
                     p.switch(
                         "Replace Explorer",
-                        "Win+E and folders opened by other programs open Fast Files. Only for you, and off again just like that.",
+                        "Win+E, the recycle bin and folders opened by other programs open Fast Files. Only for you, and off again just like that.",
                         self.replaced,
                         Action::ReplaceExplorer,
                     )?;

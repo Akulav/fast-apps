@@ -2,12 +2,14 @@
 #![windows_subsystem = "windows"]
 
 mod archive;
+mod bin;
 mod facts;
 mod find;
 mod icons;
 mod listing;
 mod ops;
 mod pack;
+mod progress;
 mod settings;
 mod tab;
 mod view;
@@ -23,7 +25,7 @@ use fast_common::page::{self, Spot};
 use fast_common::shell::{self, Drive, Pixels};
 use fast_common::text::{Edited, Field};
 use fast_common::window::{self, App, Button, Cx, Event, Item as MenuItem, Key, Options, TITLE};
-use fast_common::{apps, explorer, service, update};
+use fast_common::{apps, dialog, explorer, service, update};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ScreenToClient};
 use windows::Win32::System::Ole::OleInitialize;
@@ -35,9 +37,10 @@ use archive::{Fail, Job};
 use facts::{Bit, Facts};
 use find::{Answer, Finder, Question};
 use icons::Icons;
-use listing::{Column, Item, Watch, list};
+use listing::{Column, Item, Watch, look};
 use ops::{Op, Undo};
 use pack::Format;
+use progress::Transfer;
 use settings::{Action, Preferences};
 use tab::{Place, Tab};
 use view::Layout;
@@ -46,6 +49,7 @@ use work::{Outcome, Task, Then, To};
 const TIMER_NOTICE: usize = 1;
 const TIMER_SERVICE: usize = 2;
 const TIMER_RENAME: usize = 3;
+const TIMER_LOOK: usize = 4;
 
 const UNPIN: &str = "\u{E77A}";
 
@@ -75,6 +79,8 @@ fn symbol(command: Command) -> &'static str {
         Command::Rename => "\u{E8AC}",
         Command::Delete => "\u{E74D}",
         Command::NewFolder => "\u{E8F4}",
+        Command::Restore => "\u{E845}",
+        Command::EmptyBin => "\u{E74D}",
         Command::NewFile => "\u{E8A5}",
         Command::SelectAll => "\u{E8B3}",
         Command::Properties => "\u{E946}",
@@ -124,7 +130,9 @@ pub enum Hit {
     Scope(bool),
     InstantSearch,
     Go(Place),
-    RecycleBin,
+    /// Of the recycle bin.
+    Restore,
+    EmptyBin,
     Preview,
     Column(Column),
     Scroll,
@@ -138,6 +146,9 @@ pub enum Hit {
     Password,
     Switch(Bit),
     WindowsProperties,
+    /// Copying and the like: pause it or go on, and stop it.
+    Pause(usize),
+    Stop(usize),
 }
 
 /// What the keyboard writes into.
@@ -187,6 +198,9 @@ enum Command {
     Rename,
     Delete,
     DeleteForever,
+    /// Out of the recycle bin, to where it was.
+    Restore,
+    EmptyBin,
     NewFolder,
     NewFile,
     Pack,
@@ -215,9 +229,12 @@ enum Message {
     Listed {
         tab: u64,
         number: u64,
-        result: Result<Vec<Item>, Fail>,
+        /// With whether a file is still being written.
+        result: Result<(Vec<Item>, bool), Fail>,
     },
-    Changed(PathBuf),
+    /// Copying and the like got further.
+    Further,
+    Changed(Place),
     Sizes(PathBuf, Vec<(String, u64)>),
     Found(Answer),
     Icon(icons::Key, Option<Pixels>),
@@ -241,7 +258,9 @@ enum Message {
     Chose(Command),
     Follow(PathBuf),
     /// Chosen in the menu of a place on the left.
-    ChoseFor(Command, PathBuf),
+    ChoseFor(Command, Place),
+    /// That menu is gone.
+    MenuClosed,
     /// The beginning of a text file, for the preview.
     Text(PathBuf, Option<String>),
     /// Something that takes a while says how far it is.
@@ -276,6 +295,10 @@ struct Files {
     inside: bool,
     /// Work with archives going on.
     working: usize,
+    /// What the cards in the corner show.
+    transfers: Vec<Arc<Transfer>>,
+    /// How often the folder was looked at again because of a file being written.
+    looks: u32,
     icons: Icons,
     finder: Finder,
     tabs: Vec<Tab>,
@@ -289,6 +312,8 @@ struct Files {
     spots: Vec<Spot<Hit>>,
     hot: Option<Hit>,
     hot_item: Option<usize>,
+    /// The place whose menu is open: it looks selected until then.
+    marked: Option<Place>,
     /// An item to scroll to with the next drawing.
     reveal: Option<usize>,
     editing: Editing,
@@ -359,6 +384,8 @@ impl Files {
             facts: None,
             inside: false,
             working: 0,
+            transfers: Vec::new(),
+            looks: 0,
             icons,
             finder,
             tabs: Vec::new(),
@@ -371,6 +398,7 @@ impl Files {
             spots: Vec::new(),
             hot: None,
             hot_item: None,
+            marked: None,
             reveal: None,
             editing: Editing::None,
             drag: Drag::None,
@@ -398,6 +426,7 @@ impl Files {
         };
         // a file: its folder, with the file selected
         let (place, wanted) = match start {
+            Some(p) if bin::is_meant(&p.to_string_lossy()) => (Some(Place::Bin), None),
             Some(p) if p.is_file() && !archive::opens(&p.to_string_lossy()) => {
                 (p.parent().map(|f| Place::Folder(f.into())), p.file_name().map(|n| n.to_owned()))
             }
@@ -411,6 +440,7 @@ impl Files {
             cx.poster.run(|| {
                 std::thread::sleep(Duration::from_millis(1500));
                 shell::clean_copies(Duration::from_secs(24 * 3600));
+                explorer::catch_up();
                 Message::Update(update::daily())
             });
         }
@@ -501,6 +531,9 @@ impl Files {
     }
 
     fn go_up(&mut self, cx: Context) {
+        if self.tab().place == Place::Bin {
+            return self.go(cx, Place::Home);
+        }
         let Some(folder) = self.tab().place.folder() else { return };
         if archive::is_copy(folder) && archive::split(folder).is_some_and(|s| s.1.is_empty()) {
             return self.go_back(cx, false); // to the archive it is in
@@ -518,7 +551,7 @@ impl Files {
         let tab = self.tab_mut();
         tab.set(Vec::new());
         (tab.wanted, tab.focus, tab.scroll, tab.target) = (hidden, None, 0.0, 0.0);
-        (tab.error, tab.watch) = (None, None);
+        (tab.error, tab.watch) = (None, Vec::new());
         if let Some(folder) = tab.place.folder().map(Path::to_path_buf) {
             let (poster, path) = (cx.poster.clone(), folder.clone());
             // an archive is searched by itself, and watched from the folder it is in
@@ -527,7 +560,13 @@ impl Files {
                 tab.everywhere = archive.is_none();
             }
             let watched = archive.as_deref().and_then(Path::parent).unwrap_or(&folder);
-            tab.watch = Watch::new(watched, move || poster.post(Message::Changed(path.clone())));
+            let place = Place::Folder(path);
+            tab.watch.extend(Watch::new(watched, move || poster.post(Message::Changed(place.clone()))));
+        } else if tab.place == Place::Bin {
+            for folder in bin::folders() {
+                let poster = cx.poster.clone();
+                tab.watch.extend(Watch::new(&folder, move || poster.post(Message::Changed(Place::Bin))));
+            }
         }
         self.switched(cx);
         self.refresh(cx);
@@ -541,12 +580,14 @@ impl Files {
         let (number, hidden) = (self.count(), self.preferences.hidden);
         let tab = self.tab_mut();
         (tab.number, tab.loading) = (number, tab.place != Place::Home);
-        if let Some(folder) = tab.place.folder().map(Path::to_path_buf) {
+        if tab.place != Place::Home {
+            let folder = tab.place.folder().map(Path::to_path_buf);
             let (id, sort) = (tab.id, (self.preferences.sort, self.preferences.descending));
             cx.poster.run(move || {
-                let result = list(&folder, hidden).map(|mut items| {
+                let listed = folder.map_or_else(|| Ok((bin::list(), false)), |f| look(&f, hidden));
+                let result = listed.map(|(mut items, growing)| {
                     listing::sort(&mut items, sort.0, sort.1);
-                    items
+                    (items, growing)
                 });
                 Message::Listed { tab: id, number, result }
             });
@@ -556,6 +597,9 @@ impl Files {
 
     /// Opens the selected items, or one.
     fn open(&mut self, cx: Context, item: &Item, new_tab: bool) {
+        if item.deleted.is_some() {
+            return self.show_facts(cx, vec![item.clone()]); // as in Explorer: it has to be restored first
+        }
         let path = item.path();
         let inside = item.attributes & archive::INSIDE != 0;
         let looks_inside = !item.folder && archive::opens(&item.name);
@@ -594,6 +638,9 @@ impl Files {
         if text.is_empty() || text.eq_ignore_ascii_case("home") {
             return self.go(cx, Place::Home);
         }
+        if bin::is_meant(&text) {
+            return self.go(cx, Place::Bin);
+        }
         if text.ends_with(':') {
             text.push('\\');
         }
@@ -619,7 +666,7 @@ impl Files {
         // without the service there is no everywhere: the user's own folder then
         let running = matches!(self.service, service::State::Running(_));
         let tab = self.tab_mut();
-        let everywhere = tab.everywhere || tab.place == Place::Home;
+        let everywhere = tab.everywhere || tab.place.folder().is_none();
         let folder = if everywhere && running {
             None
         } else if everywhere {
@@ -653,17 +700,17 @@ impl Files {
             return self.refresh(cx);
         }
         self.working += 1;
-        let (poster, doing) = (cx.poster.clone(), task.doing());
-        // short work says nothing
-        let began = Instant::now();
-        let job = Job::new(move |percent| {
-            if began.elapsed() > Duration::from_millis(300) {
-                poster.post(Message::Working(format!("{doing}… {percent}%  ·  Esc stops it")));
-            }
+        let poster = cx.poster.clone();
+        let shown = Transfer::archive(task.doing(), task.archive().as_deref(), move || {
+            poster.post(Message::Further);
         });
+        self.transfers.push(shown.clone());
+        let told = shown.clone();
+        let job = Job::new(move |percent| told.percent(percent));
         let busy = window::Busy::start();
         cx.poster.run(move || {
             let result = task.run(&job);
+            shown.finish();
             drop(busy);
             Message::Over(task, result)
         });
@@ -671,6 +718,7 @@ impl Files {
 
     fn over(&mut self, cx: Context, task: Task, result: archive::Res<Outcome>) {
         self.working = self.working.saturating_sub(1);
+        self.show_transfers(cx);
         let outcome = match result {
             Ok(outcome) => outcome,
             Err(Fail::Password(wrong)) if task.archive().is_some() => {
@@ -779,15 +827,70 @@ impl Files {
             Op::NewFolder { name, .. } | Op::NewFile { name, .. } => (vec![name.clone()], true),
             Op::Delete { .. } => (Vec::new(), false),
         };
+        let poster = cx.poster.clone();
+        let shown = Transfer::of(&op, move || drop_bool(poster.post(Message::Further)));
+        self.transfers.extend(shown.clone());
         let busy = window::Busy::start();
         cx.poster.run(move || {
-            let result = ops::run(HWND(hwnd as _), &op);
+            let result = ops::run(HWND(hwnd as _), &op, shown.as_ref());
+            shown.iter().for_each(|s| s.finish());
             drop(busy);
             Message::Done { result, select, rename, words: None }
         });
     }
 
+    /// The cards of what is over go, and the taskbar shows how far the rest is.
+    fn show_transfers(&mut self, cx: Context) {
+        self.transfers.retain(|t| !t.is_over());
+        window::Busy::show(self.transfers.iter().any(|t| t.shows()));
+        let transfers = self.transfers.clone();
+        cx.later(move |hwnd| progress::on_taskbar(hwnd, &transfers));
+    }
+
+    /// Something for the recycle bin to do, on another thread.
+    fn run_bin(&self, cx: Context, work: impl FnOnce(HWND) -> Result<(), String> + Send + 'static) {
+        let (hwnd, busy) = (cx.hwnd.0 as isize, window::Busy::start());
+        cx.poster.run(move || {
+            let result = work(HWND(hwnd as _)).map(|_| None);
+            drop(busy);
+            Message::Done { result, select: Vec::new(), rename: false, words: None }
+        });
+    }
+
+    /// What can be done with deleted files. Everything else has to wait until they are restored.
+    fn command_in_bin(&mut self, cx: Context, command: Command) {
+        let files = self.tab().paths();
+        match command {
+            Command::Restore if !files.is_empty() => {
+                self.run_bin(cx, move |hwnd| bin::run(hwnd, &files, bin::Verb::Restore));
+            }
+            Command::Delete | Command::DeleteForever if !files.is_empty() => {
+                self.run_bin(cx, move |hwnd| bin::run(hwnd, &files, bin::Verb::Delete));
+            }
+            Command::CopyPath => {
+                let was = |i: &Item| i.folder_path.join(&i.name).to_string_lossy().into_owned();
+                let lines: Vec<String> = self.tab().chosen().map(was).collect();
+                if !lines.is_empty() {
+                    shell::copy_text(&lines.join("\r\n"));
+                }
+            }
+            Command::Open | Command::Properties => {
+                let chosen: Vec<Item> = self.tab().chosen().cloned().collect();
+                self.show_facts(cx, chosen);
+            }
+            _ => {}
+        }
+        cx.redraw();
+    }
+
     fn command(&mut self, cx: Context, command: Command) {
+        let anywhere = matches!(
+            command,
+            Command::EmptyBin | Command::SelectAll | Command::SortMenu | Command::Sort(_) | Command::Descending(_)
+        );
+        if self.tab().in_bin() && !anywhere {
+            return self.command_in_bin(cx, command);
+        }
         let (files, folder) = (self.tab().paths(), self.tab().place.folder().map(Path::to_path_buf));
         let first = self.tab().chosen().next().cloned();
         match command {
@@ -891,7 +994,7 @@ impl Files {
                 }
                 let poster = cx.poster.clone();
                 cx.later(move |hwnd| {
-                    if let Some(folder) = ops::choose_folder(hwnd, &start) {
+                    if let Some(folder) = dialog::folder(hwnd, "Extract to", Some(&start)) {
                         for archive in archives {
                             poster.post(Message::Begin(Task::Extract(archive, To::New(folder.clone()))));
                         }
@@ -910,8 +1013,9 @@ impl Files {
                 let (sort, descending) = (self.preferences.sort, self.preferences.descending);
                 let item =
                     |name: &str, command, on| MenuItem::new(name, command).symbol(if on { "\u{E73E}" } else { "" });
+                let title = if self.tab().in_bin() { Column::title_in_bin } else { Column::title };
                 let mut items: Vec<_> =
-                    Column::ALL.iter().map(|c| item(c.title(), Command::Sort(*c), *c == sort)).collect();
+                    Column::ALL.iter().map(|c| item(title(*c), Command::Sort(*c), *c == sort)).collect();
                 items.push(MenuItem::line());
                 items.push(item("Smallest, oldest, A first", Command::Descending(false), !descending));
                 items.push(item("Largest, newest, Z first", Command::Descending(true), descending));
@@ -958,14 +1062,23 @@ impl Files {
                 let files = if files.is_empty() { folder.into_iter().collect() } else { files };
                 cx.later(move |hwnd| drop(ops::full_menu(hwnd, &files)));
             }
+            Command::EmptyBin => self.run_bin(cx, |hwnd| {
+                bin::empty(hwnd);
+                Ok(())
+            }),
             Command::SelectAll => self.tab_mut().selected.fill(true),
             Command::Undo => {
                 if let Some(undo) = self.undo.pop() {
                     let name = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     let select = undo.0.iter().map(|u| name(&u.0)).collect();
+                    let files: Vec<PathBuf> = undo.0.iter().map(|u| u.0.clone()).collect();
+                    let poster = cx.poster.clone();
+                    let shown = Transfer::back(&files, move || drop_bool(poster.post(Message::Further)));
+                    self.transfers.push(shown.clone());
                     let busy = window::Busy::start();
                     cx.poster.run(move || {
-                        let result = ops::undo(&undo).map(|_| None);
+                        let result = ops::undo(&undo, &shown).map(|_| None);
+                        shown.finish();
                         drop(busy);
                         Message::Done { result, select, rename: false, words: None }
                     });
@@ -1020,7 +1133,25 @@ impl Files {
         let here = tab.place.folder().and_then(archive::split).map(|s| s.0);
         let inside = here.is_some() || chosen.first().is_some_and(|f| f.attributes & archive::INSIDE != 0);
         let changes = here.as_ref().is_none_or(|a| archive::can_change(a));
-        let items = if let Some(first) = chosen.first() {
+        let items = if tab.in_bin() {
+            if chosen.is_empty() {
+                vec![
+                    i("Empty the recycle bin…", Command::EmptyBin).when(!tab.items.is_empty()),
+                    line(),
+                    i("Sort by…", Command::SortMenu),
+                    i("Select all\tCtrl+A", Command::SelectAll),
+                ]
+            } else {
+                vec![
+                    i("Restore", Command::Restore),
+                    i("Copy the path it had\tCtrl+Shift+C", Command::CopyPath),
+                    line(),
+                    i("Delete for ever…\tDel", Command::Delete),
+                    line(),
+                    i("Properties\tAlt+Enter", Command::Properties),
+                ]
+            }
+        } else if let Some(first) = chosen.first() {
             let archives = chosen.iter().all(|c| !c.folder && archive::opens(&c.name));
             let documents = one && !archives && !first.folder && archive::kind(&first.name).is_some();
             let mut items = vec![i("Open\tEnter", Command::Open)];
@@ -1110,9 +1241,15 @@ impl Files {
     }
 
     /// The menu of a place on the left.
-    fn place_menu(&self, cx: Context, place: PathBuf) {
-        let pinned = self.preferences.pinned.iter().any(|p| Path::new(p) == place);
-        let items = vec![
+    fn place_menu(&mut self, cx: Context, place: Place) {
+        let path = place.folder().map(Path::to_path_buf).unwrap_or_default();
+        let pinned = self.preferences.pinned.iter().any(|p| Path::new(p) == path);
+        let bin = [
+            MenuItem::new("Open in a new tab", Command::OpenTab).symbol(symbol(Command::OpenTab)),
+            MenuItem::line(),
+            MenuItem::new("Empty the recycle bin…", Command::EmptyBin).symbol(symbol(Command::EmptyBin)),
+        ];
+        let folder = vec![
             MenuItem::new("Open in a new tab", Command::OpenTab).symbol(symbol(Command::OpenTab)),
             MenuItem::new("Open terminal here", Command::Terminal).symbol(symbol(Command::Terminal)),
             MenuItem::new("What fills it?", Command::DiskSpace)
@@ -1121,22 +1258,32 @@ impl Files {
             MenuItem::new("Copy path", Command::CopyPath).symbol(symbol(Command::CopyPath)),
             MenuItem::new(if pinned { "Unpin" } else { "Pin to the side" }, Command::Pin)
                 .symbol(if pinned { UNPIN } else { symbol(Command::Pin) })
-                .when(pinned || !self.known.iter().any(|k| k.2 == place)),
+                .when(pinned || !self.known.iter().any(|k| k.2 == path)),
             MenuItem::line(),
             MenuItem::new("Properties", Command::Properties).symbol(symbol(Command::Properties)),
             MenuItem::new("More from other programs…", Command::FullMenu).symbol(symbol(Command::FullMenu)),
         ];
+        let items = if place == Place::Bin { bin.into() } else { folder };
+        self.marked = Some(place.clone());
         let poster = cx.poster.clone();
         cx.later(move |hwnd| {
-            if let Some(command) = window::menu(hwnd, items) {
+            let chosen = window::menu(hwnd, items);
+            poster.post(Message::MenuClosed);
+            if let Some(command) = chosen {
                 poster.post(Message::ChoseFor(command, place));
             }
         });
+        cx.redraw();
     }
 
-    fn chose_for(&mut self, cx: Context, command: Command, place: PathBuf) {
+    fn chose_for(&mut self, cx: Context, command: Command, place: Place) {
         match command {
-            Command::OpenTab => self.new_tab(cx, Place::Folder(place)),
+            Command::OpenTab => return self.new_tab(cx, place),
+            Command::EmptyBin => return self.command(cx, command),
+            _ => {}
+        }
+        let Place::Folder(place) = place else { return };
+        match command {
             Command::Terminal => ops::terminal(&place),
             Command::DiskSpace => drop_bool(apps::DISK_SPACE.start([place])),
             Command::CopyPath => shell::copy_text(&place.to_string_lossy()),
@@ -1462,7 +1609,13 @@ impl Files {
                 self.editing = Editing::None;
                 self.go(cx, place);
             }
-            Hit::RecycleBin => shell::open("shell:RecycleBinFolder"),
+            Hit::Pause(at) => {
+                self.transfers.get(at).iter().for_each(|t| t.pause());
+                self.show_transfers(cx);
+            }
+            Hit::Stop(at) => self.transfers.get(at).iter().for_each(|t| t.stop()),
+            Hit::Restore => self.command(cx, Command::Restore),
+            Hit::EmptyBin => self.command(cx, Command::EmptyBin),
             Hit::Column(column) => self.sort_by(cx, column),
             Hit::Setting(action) => self.set(cx, action),
             Hit::Scroll | Hit::Card | Hit::Password => {}
@@ -1594,7 +1747,7 @@ impl Files {
                 self.drag = Drag::Press { x, y, item: at, only: was && !ctrl && !shift };
                 let on_name = self.layout.name.is_some_and(|(i, area)| i == at && inside(&area, x, y));
                 let alone = was && !ctrl && !shift && button == Button::Left && self.tab().chosen().count() == 1;
-                if alone && on_name && self.in_front.elapsed().as_millis() > 300 {
+                if alone && on_name && !self.tab().in_bin() && self.in_front.elapsed().as_millis() > 300 {
                     self.name_clicked = Some(self.tab().items[at].path());
                 }
                 cx.capture();
@@ -1669,6 +1822,9 @@ impl Files {
                 if (x - from_x).hypot(y - from_y) > 6.0 * self.dpi {
                     self.drag = Drag::None;
                     self.name_clicked = None;
+                    if self.tab().in_bin() {
+                        return cx.release();
+                    }
                     let files = self.tab().paths();
                     if files.first().is_some_and(|f| archive::is_inside(f)) {
                         let tell = self.teller(cx);
@@ -1763,12 +1919,12 @@ impl Files {
         }
         if button == Button::Right && self.settings.is_none() && self.facts.is_none() && self.ask.is_none() {
             let (x, y) = self.mouse;
-            if let Some(Hit::Go(Place::Folder(place))) = page::hit(&self.spots, x, y) {
+            if let Some(Hit::Go(place)) = page::hit(&self.spots, x, y).filter(|h| *h != Hit::Go(Place::Home)) {
                 return self.place_menu(cx, place);
             }
             if inside(&self.layout.list, x, y) && page::hit(&self.spots, x, y).is_none() {
                 let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-                if shift { self.command(cx, Command::FullMenu) } else { self.menu(cx) }
+                if shift && !self.tab().in_bin() { self.command(cx, Command::FullMenu) } else { self.menu(cx) }
             }
         }
         cx.redraw();
@@ -1863,7 +2019,14 @@ impl Files {
                 let tab = &mut self.tabs[at];
                 tab.loading = false;
                 match result {
-                    Ok(mut items) => {
+                    Ok((mut items, growing)) => {
+                        // its size changes without Windows telling: look again soon, then less and less often
+                        if at == self.at {
+                            self.looks = if growing { self.looks + 1 } else { 0 };
+                            if growing && self.looks < 8 {
+                                cx.timer(TIMER_LOOK, 500 << self.looks);
+                            }
+                        }
                         // folders keep the sizes they had until the new ones are here
                         let old: std::collections::HashMap<_, _> =
                             tab.items.iter().filter(|i| i.folder).map(|i| (i.name.as_str(), i.size)).collect();
@@ -1900,10 +2063,10 @@ impl Files {
                     self.listed = true;
                 }
             }
-            Message::Changed(folder) => {
+            Message::Changed(place) => {
                 for at in 0..self.tabs.len() {
                     let tab = &self.tabs[at];
-                    if tab.place.folder() == Some(&folder) && !tab.searching() {
+                    if tab.place == place && !tab.searching() {
                         let before = std::mem::replace(&mut self.at, at);
                         self.refresh(cx);
                         self.at = before;
@@ -1966,6 +2129,7 @@ impl Files {
                 self.run(cx, if copy { Op::Copy { files, to } } else { Op::Move { files, to } })
             }
             Message::Done { result, select, rename, words } => {
+                self.show_transfers(cx);
                 words.into_iter().for_each(|w| self.notify(cx, w));
                 match result {
                     Ok(undo) => {
@@ -1982,12 +2146,14 @@ impl Files {
             }
             Message::Chose(command) => self.command(cx, command),
             Message::ChoseFor(command, place) => self.chose_for(cx, command, place),
+            Message::MenuClosed => self.marked = None,
             Message::Text(path, text) => {
                 if let Some(shown) = self.text.as_mut().filter(|t| t.0 == path) {
                     shown.2 = Some(text.unwrap_or_default());
                 }
             }
             Message::Working(words) => self.notify(cx, words),
+            Message::Further => self.show_transfers(cx),
             Message::Over(task, result) => self.over(cx, task, result),
             Message::Begin(task) => self.start(cx, task),
             Message::Facts(facts) => {
@@ -2035,7 +2201,7 @@ impl App for Files {
         if self.listed {
             let count = self.tab().items.len();
             let _ = writeln!(std::io::stdout(), "{count} items on screen {:.0} ms after launch", shell::since_launch());
-            std::process::exit(0);
+            fast_common::window::leave();
         }
         Ok(())
     }
@@ -2080,6 +2246,12 @@ impl App for Files {
             Event::Timer(TIMER_SERVICE) => {
                 if !self.service_busy {
                     cx.poster.run(|| Message::Service(service::state()));
+                }
+            }
+            Event::Timer(TIMER_LOOK) => {
+                cx.stop_timer(TIMER_LOOK);
+                if !self.tab().searching() && self.tab().place.folder().is_some() {
+                    self.refresh(cx);
                 }
             }
             Event::Timer(TIMER_RENAME) => {
@@ -2127,7 +2299,7 @@ fn main() {
         // "C:\" arrives as C:" because \" means a quotation mark
         let text = a.to_string_lossy().trim_end_matches('"').to_string();
         let text = if text.ends_with(':') { text + "\\" } else { text };
-        std::path::absolute(&text).unwrap_or(text.into())
+        if bin::is_meant(&text) { text.into() } else { std::path::absolute(&text).unwrap_or(text.into()) }
     });
     let options =
         Options { name: "Fast Files", key: settings::KEY, size: (1180, 760), smallest: (640, 640), video: false };

@@ -4,6 +4,26 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+### Added
+
+- **Fast File Recovery** is part of Fast Apps. It finds deleted files on a disk, a memory card or a stick, shows pictures and text before you bring them back, and copies them to another disk. It searches the lists of files for names and folders, and every part of the disk for the files themselves. The disk that is searched is never written to. A stopped search can go on later, and a disk that is failing can be copied into a file first. Windows asks for an administrator only once you search a real disk.
+- **Copying, moving and deleting in Fast Files show a card in the corner** with how far it is, how fast and how long it takes, and buttons to pause and to stop. The button in the taskbar shows it too. Several at once have a card each, and so do extracting and packing.
+- **The recycle bin opens in Fast Files**: see what is in it, put things back, delete them for good or empty it. With **Replace Explorer** on, the one on the desktop opens there too.
+
+### Changed
+
+- **Properties of a folder or a drive** count at once with instant search on, instead of going through every folder. Press **Update the service** in the launcher for it.
+- A drive shows how full it is in its properties.
+- Right-click menus have round corners and the colours of Windows' own.
+- A window that is closed while files are being copied goes to the taskbar until it is done.
+
+### Fixed
+
+- A file that was still being written stayed at 0 B in the list until it was read again.
+- A place on the left that is right-clicked is highlighted while its menu is open.
+- Every app crashed unseen while its window closed, on some graphics drivers. Nothing was lost, but Windows wrote a crash report of some megabytes each time.
+- The search service could read a drive again and again after it was done, about every ten seconds, and leave its files out of the results in between. It asked Windows for the changes from a place that is not allowed. If following a drive ever fails now, its files stay searchable, and it is read again after a wait that grows up to an hour.
+
 ## [2.1.0] - 2026-12-27
 
 ### Added

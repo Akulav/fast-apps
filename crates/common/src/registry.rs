@@ -49,6 +49,13 @@ pub fn delete_key(key: &str) {
     let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(key)) };
 }
 
+/// Deletes a key that has nothing in it any more.
+pub fn delete_if_empty(key: &str) {
+    if names(key).is_empty() {
+        let _ = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(key)) }; // refuses if there are keys in it
+    }
+}
+
 fn read(key: &str, name: &str, kind: REG_ROUTINE_FLAGS) -> Option<Vec<u8>> {
     let (key, name, mut size) = (HSTRING::from(key), HSTRING::from(name), 0u32);
     unsafe {

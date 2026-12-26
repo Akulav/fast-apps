@@ -418,7 +418,7 @@ impl DiskSpace {
                     let (files, size) = (text::count(node.files), text::size(node.size));
                     let took = shell::since_launch();
                     let _ = writeln!(std::io::stdout(), "{files} files, {size}, {took:.0} ms after launch");
-                    std::process::exit(0);
+                    fast_common::window::leave();
                 }
             }
             Message::Read { .. } => {}

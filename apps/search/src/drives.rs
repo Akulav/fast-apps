@@ -15,6 +15,9 @@ use crate::{ntfs, walk};
 /// Fixed drives only.
 const FIXED: u32 = 3;
 
+const SOON: Duration = Duration::from_secs(5);
+const LATE: Duration = Duration::from_secs(3600);
+
 pub struct Volume {
     /// "C:"
     pub name: String,
@@ -61,6 +64,7 @@ impl Volume {
         let mut drive = ntfs::Drive::open(&self.name)?;
         let mut index = Index::new(&self.name, ntfs::ROOT);
         self.size.store(drive.size(), Ordering::Relaxed);
+        self.done.store(0, Ordering::Relaxed);
         drive.files(&mut index, &self.done)?;
         index.pack(true);
         self.set(index, since);
@@ -119,6 +123,12 @@ fn is_ntfs(name: &str) -> bool {
     known.is_ok() && String::from_utf16_lossy(&system).trim_end_matches('\0') == "NTFS"
 }
 
+/// How long to wait before a drive whose changes can't be followed any more is read again. What is known of it stays
+/// until then. If it keeps failing the wait grows, so that no drive is ever read over and over.
+fn next_wait(last: Duration, worked_for: Duration, was_read: bool) -> Duration {
+    if was_read && worked_for < LATE { (last * 4).min(LATE) } else { SOON }
+}
+
 /// One folder instead of the drives, for trying things out without being the system.
 pub fn only(folder: &str) -> Arc<Drives> {
     let drives = Arc::new(Drives::default());
@@ -148,19 +158,24 @@ pub fn follow() -> Arc<Drives> {
             all.push(volume.clone());
             let shared = shared.clone();
             std::thread::spawn(move || {
-                if is_ntfs(&volume.name) {
-                    let why = volume.follow_ntfs().unwrap_err();
-                    println!("{}: {why}", volume.name);
-                    // it worked before: read it again. Otherwise folder by folder.
+                let mut wait = SOON;
+                loop {
+                    let since = Instant::now();
+                    if is_ntfs(&volume.name) {
+                        let why = volume.follow_ntfs().unwrap_err();
+                        println!("{}: {why}", volume.name);
+                    }
+                    // not NTFS, or it can't be read as a whole: folder by folder
                     if volume.index.read().unwrap().is_none() {
                         volume.follow_other();
                     }
-                } else {
-                    volume.follow_other();
+                    wait = next_wait(wait, since.elapsed(), volume.index.read().unwrap().is_some());
+                    std::thread::sleep(wait);
+                    // unplugged: a look took it off the list
+                    if !shared.all.read().unwrap().iter().any(|v| Arc::ptr_eq(v, &volume)) {
+                        return;
+                    }
                 }
-                std::thread::sleep(Duration::from_secs(5));
-                // the next look finds the drive again, if it is still there
-                shared.all.write().unwrap().retain(|v| !Arc::ptr_eq(v, &volume));
             });
         }
         all.sort_by(|a, b| a.name.cmp(&b.name));
@@ -173,4 +188,22 @@ pub fn follow() -> Arc<Drives> {
         }
     });
     drives
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn never_over_and_over() {
+        let (mut wait, mut readings, mut time) = (SOON, 0, Duration::ZERO);
+        while time < Duration::from_secs(24 * 3600) {
+            wait = next_wait(wait, Duration::from_secs(5), true);
+            time += wait;
+            readings += 1;
+        }
+        assert!(readings < 30, "{readings} readings in a day");
+        // it worked for a long time, or was never read, like a locked drive: soon again
+        assert_eq!((next_wait(LATE, LATE, true), next_wait(LATE, SOON, false)), (SOON, SOON));
+    }
 }

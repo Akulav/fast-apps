@@ -167,6 +167,20 @@ fn answer(request: Request, drives: &Drives, seen: &mut Seen) -> Reply {
             }
             Reply::Failed("This folder is not on a drive the service reads.".into())
         }
+        Request::Count { folder } => {
+            if !seen.may_list(folder.trim_end_matches('\\')) {
+                return Reply::Failed("You may not look into this folder.".into());
+            }
+            for volume in &volumes {
+                if let Some(index) = &*volume.index.read().unwrap()
+                    && let Some(id) = index.folder(&folder)
+                {
+                    let (files, folders, size) = index.count(id);
+                    return Reply::Count { files, folders, size };
+                }
+            }
+            Reply::Failed("This folder is not on a drive the service reads.".into())
+        }
         Request::Tree { folder, limit } => {
             for volume in &volumes {
                 if let Some(index) = &*volume.index.read().unwrap()

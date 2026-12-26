@@ -2,6 +2,7 @@
 
 pub mod apps;
 pub mod canvas;
+pub mod dialog;
 pub mod explorer;
 pub mod menu;
 pub mod page;

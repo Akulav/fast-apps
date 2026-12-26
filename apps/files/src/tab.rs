@@ -13,6 +13,8 @@ pub enum Place {
     /// Drives and the user's folders.
     Home,
     Folder(PathBuf),
+    /// The recycle bin.
+    Bin,
 }
 
 impl Place {
@@ -20,12 +22,13 @@ impl Place {
         match self {
             Place::Home => "Home".into(),
             Place::Folder(p) => name_of(p),
+            Place::Bin => crate::bin::NAME.into(),
         }
     }
 
     pub fn folder(&self) -> Option<&Path> {
         match self {
-            Place::Home => None,
+            Place::Home | Place::Bin => None,
             Place::Folder(p) => Some(p),
         }
     }
@@ -63,7 +66,8 @@ pub struct Tab {
     pub total: u64,
     /// Answered by the service rather than by looking through the folder.
     pub instant: bool,
-    pub watch: Option<Watch>,
+    /// The recycle bin has a folder on each drive.
+    pub watch: Vec<Watch>,
 }
 
 impl Tab {
@@ -88,12 +92,17 @@ impl Tab {
             number: 0,
             total: 0,
             instant: true,
-            watch: None,
+            watch: Vec::new(),
         }
     }
 
     pub fn searching(&self) -> bool {
         !self.search.is_empty()
+    }
+
+    /// The files shown are deleted ones.
+    pub fn in_bin(&self) -> bool {
+        self.place == Place::Bin && !self.searching()
     }
 
     pub fn chosen(&self) -> impl Iterator<Item = &Item> {

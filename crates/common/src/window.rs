@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -617,6 +618,9 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         WM_TIMER if wparam.0 == WAIT => {
             if Busy::nobody() {
                 let _ = unsafe { DestroyWindow(hwnd) };
+            } else if unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() } {
+                // opened again from the taskbar: it stays
+                let _ = unsafe { KillTimer(Some(hwnd), WAIT) };
             }
         }
         WM_TIMER => dispatch(hwnd, Event::Timer(wparam.0)),
@@ -625,9 +629,9 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             if Busy::nobody() {
                 let _ = unsafe { DestroyWindow(hwnd) };
             } else {
-                // out of the way, but not gone before the work is done
+                // out of the way, but not gone before the work is done; in the taskbar if there it shows how far it is
                 unsafe {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    let _ = ShowWindow(hwnd, if Busy::shows() { SW_MINIMIZE } else { SW_HIDE });
                     SetTimer(Some(hwnd), WAIT, 200, None);
                 }
             }
@@ -648,6 +652,7 @@ pub fn at_the_end(what: fn()) {
 /// The timer of a closed window that waits for its work.
 const WAIT: usize = 0xFA57;
 static WORK: AtomicUsize = AtomicUsize::new(0);
+static SHOWS: AtomicBool = AtomicBool::new(false);
 
 /// Work that must not end half-way, such as copying files. A window that is closed meanwhile only hides until it is done.
 pub struct Busy(());
@@ -656,6 +661,15 @@ impl Busy {
     pub fn start() -> Busy {
         WORK.fetch_add(1, Relaxed);
         Busy(())
+    }
+
+    /// Does the taskbar show how far the work is?
+    pub fn show(on: bool) {
+        SHOWS.store(on, Relaxed);
+    }
+
+    fn shows() -> bool {
+        SHOWS.load(Relaxed)
     }
 
     fn nobody() -> bool {
@@ -703,12 +717,21 @@ pub struct Options {
     pub video: bool,
 }
 
+/// Ends the program at once: Windows tidies up faster than we do.
+/// `std::process::exit` isn't that. It has every DLL say goodbye first, and DirectX, asked to give its surfaces back
+/// that late, crashes: nobody sees it, but Windows writes a report of some megabytes each time a window is closed.
+/// Everything worth keeping must be written by now.
+pub fn leave() -> ! {
+    let _ = unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+    std::process::exit(0)
+}
+
 /// Opens the window and runs until it is closed.
 pub fn run<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) -> A) -> ! {
     match open(options, new) {
         Ok(()) => {
             LAST.get()();
-            std::process::exit(0) // no tidying up: Windows does it faster
+            leave()
         }
         Err(e) => {
             fail(&e);

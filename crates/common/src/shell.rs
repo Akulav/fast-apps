@@ -268,23 +268,63 @@ pub struct Drive {
 
 /// The drives there are now. Asking a sleeping network drive can take seconds: not for a window's thread.
 pub fn drives() -> Vec<Drive> {
-    const REMOVABLE: u32 = 2;
     let mask = unsafe { GetLogicalDrives() };
     let letters = (0..26u8).filter(|i| mask >> i & 1 == 1).map(|i| format!("{}:\\", (b'A' + i) as char));
-    let drive = |path: String| {
-        let (name, mut label) = (HSTRING::from(&path), [0u16; 64]);
-        let (mut total, mut free) = (0, 0);
+    letters.filter_map(|l| drive(Path::new(&l))).collect()
+}
+
+/// One drive, as in "C:\\".
+pub fn drive(path: &Path) -> Option<Drive> {
+    const REMOVABLE: u32 = 2;
+    let (name, mut label) = (HSTRING::from(path), [0u16; 64]);
+    let (mut total, mut free) = (0, 0);
+    unsafe {
+        // an empty card reader has no size
+        GetDiskFreeSpaceExW(&name, Some(&mut free), Some(&mut total), None).ok()?;
+        let _ = GetVolumeInformationW(&name, Some(&mut label), None, None, None, None);
+        let label = String::from_utf16_lossy(&label).trim_end_matches('\0').to_string();
+        let removable = GetDriveTypeW(&name) == REMOVABLE;
+        let label = if label.is_empty() { "Drive".into() } else { label };
+        Some(Drive { path: path.into(), label, total, free, removable })
+    }
+}
+
+/// The bar on a window's button in the taskbar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Taskbar {
+    Nothing,
+    /// Something is going on, but nobody knows how long.
+    Busy,
+    /// A part between 0 and 1.
+    Part(f32),
+    Paused(f32),
+}
+
+/// Shows how far something is on the window's button in the taskbar. For the window's own thread.
+pub fn on_taskbar(hwnd: HWND, bar: Taskbar) {
+    thread_local!(static LIST: Option<ITaskbarList3> = unsafe { CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).ok() });
+    LIST.with(|list| {
+        let Some(list) = list else { return };
+        let (state, part) = match bar {
+            Taskbar::Nothing => (TBPF_NOPROGRESS, None),
+            Taskbar::Busy => (TBPF_INDETERMINATE, None),
+            Taskbar::Part(part) => (TBPF_NORMAL, Some(part)),
+            Taskbar::Paused(part) => (TBPF_PAUSED, Some(part)),
+        };
         unsafe {
-            // an empty card reader has no size
-            GetDiskFreeSpaceExW(&name, Some(&mut free), Some(&mut total), None).ok()?;
-            let _ = GetVolumeInformationW(&name, Some(&mut label), None, None, None, None);
-            let label = String::from_utf16_lossy(&label).trim_end_matches('\0').to_string();
-            let removable = GetDriveTypeW(&name) == REMOVABLE;
-            let label = if label.is_empty() { "Drive".into() } else { label };
-            Some(Drive { path: path.into(), label, total, free, removable })
+            let _ = list.SetProgressState(hwnd, state);
+            if let Some(part) = part {
+                let _ = list.SetProgressValue(hwnd, (part * 1000.0) as u64, 1000);
+            }
         }
-    };
-    letters.filter_map(drive).collect()
+    });
+}
+
+/// Now, in 100 ns since 1601, like the times of files.
+pub fn now() -> u64 {
+    const FROM_1601: u64 = 11_644_473_600;
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    FROM_1601 * 10_000_000 + since.as_nanos() as u64 / 100
 }
 
 /// Milliseconds since Windows started this program, for measuring.

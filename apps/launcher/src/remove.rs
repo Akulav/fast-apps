@@ -52,9 +52,26 @@ pub fn remove(component: &str) -> Result<(), String> {
             let _ = std::fs::remove_file(menu.join(name).with_extension("lnk"));
         }
     }
+    if app.exe == apps::RECOVERY.exe {
+        delete_searches();
+    }
     forget(app, &program);
     remember_choice(component);
     Ok(())
+}
+
+/// The searches Fast File Recovery kept (`work::notes` there). Anything else someone put into the folder stays.
+fn delete_searches() {
+    let Some(ours) = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Akulav")) else { return };
+    let folder = ours.join("Fast File Recovery");
+    for file in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+        if file.path().extension().is_some_and(|e| e == "ffrscan" || e == "tmp") {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+    for folder in [folder, ours] {
+        let _ = std::fs::remove_dir(folder); // only when it is empty
+    }
 }
 
 /// What the app and Windows wrote down about it.

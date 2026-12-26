@@ -576,7 +576,7 @@ impl App {
         }
         if self.report_time && self.shown.is_some() {
             self.print_time();
-            std::process::exit(0);
+            fast_common::window::leave();
         }
         if self.browse.is_some() && self.shown.as_ref().map(|s| s.path.as_path()) == self.current() {
             self.browse_on();
@@ -654,7 +654,7 @@ impl App {
                 std::io::stdout(),
                 "{count} pictures, {speed:.0} per second, each on screen after {middle:.0} ms (middle), {worst:.0} ms (worst)"
             );
-            std::process::exit(0);
+            fast_common::window::leave();
         }
         browse.asked = Instant::now();
         self.step(1);
@@ -1457,7 +1457,7 @@ fn start() -> windows::core::Result<()> {
         }
     }
     // no tidying up: Windows does it faster
-    std::process::exit(0);
+    fast_common::window::leave();
 }
 
 fn main() {

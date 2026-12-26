@@ -129,6 +129,7 @@ impl Files {
         if self.keys {
             c.list(KEYS, 190.0)?;
         }
+        self.transfers(c, content)?;
         if self.facts.is_some() || self.ask.is_some() {
             // the window behind the card waits
             self.spots.clear();
@@ -142,6 +143,67 @@ impl Files {
             c.notice(text)?;
         }
         self.icons.forget_unseen();
+        Ok(())
+    }
+
+    /// What is being copied, moved or deleted: a card for each in the corner, the newest at the bottom.
+    fn transfers(&mut self, c: &Canvas, content: Rect) -> Result<()> {
+        const MOST: usize = 3;
+        const HEIGHT: f32 = 104.0;
+        let (d, t) = (c.dpi, c.theme);
+        let shown: Vec<_> = self.transfers.iter().cloned().enumerate().filter(|(_, t)| t.shows()).collect();
+        let right = content.right - 14.0 * d;
+        let left = right - 372.0 * d;
+        // above the line at the bottom that says something for a moment
+        let mut bottom = content.bottom - (STATUS + 10.0) * d;
+        if self.notice.is_some() {
+            bottom = bottom.min(c.notice_box().top - 10.0 * d);
+        }
+        for (at, transfer) in shown.iter().rev().take(MOST) {
+            let card = rect(left, bottom - HEIGHT * d, right, bottom);
+            c.round_box(card, 14.0, t.raised, 1.0);
+            c.outline(card, 14.0, t.line);
+            self.spots.push((card, Hit::Card));
+            let room = inset(card, 16.0 * d);
+            let words = transfer.words();
+            // the buttons
+            let mut edge = room.right + 4.0 * d;
+            let paused = transfer.paused();
+            let pause = (if paused { "\u{E768}" } else { "\u{E769}" }, Hit::Pause(*at));
+            for (symbol, hit) in
+                [Some(("\u{E711}", Hit::Stop(*at))), transfer.can_pause.then_some(pause)].into_iter().flatten()
+            {
+                let button = rect(edge - 28.0 * d, card.top + 10.0 * d, edge, card.top + 38.0 * d);
+                let hot = self.hot.as_ref() == Some(&hit);
+                if hot {
+                    c.round_box(button, 7.0, t.surface, 1.0);
+                }
+                c.symbol(symbol, button, 11.0, if hot { t.text } else { t.dim })?;
+                self.spots.push((button, hit));
+                edge = button.left - 2.0 * d;
+            }
+            let line =
+                |y: f32, height: f32, right: f32| rect(room.left, room.top + y * d, right, room.top + (y + height) * d);
+            c.line_in(&transfer.title, line(-2.0, 20.0, edge - 6.0 * d), 13.0, true, Align::Left, t.text)?;
+            c.line_in(&words.where_to, line(20.0, 18.0, room.right), 12.0, false, Align::Left, t.dim)?;
+            let bar = line(45.0, 6.0, room.right);
+            c.round_box(bar, 3.0, t.background, 1.0);
+            if let Some(share) = words.share.filter(|s| *s > 0.0) {
+                let end = bar.left + ((bar.right - bar.left) * share).max(6.0 * d);
+                c.round_box(rect(bar.left, bar.top, end, bar.bottom), 3.0, if paused { t.dim } else { t.accent }, 1.0);
+            }
+            let foot = line(57.0, 18.0, room.right);
+            let width = c.measure(&words.left, 12.0, false)?;
+            c.line_in(&words.left, foot, 12.0, false, Align::Right, t.dim)?;
+            let done = rect(foot.left, foot.top, foot.right - width - 8.0 * d, foot.bottom);
+            c.line_in(&words.done, done, 12.0, false, Align::Left, t.dim)?;
+            bottom = card.top - 8.0 * d;
+        }
+        if shown.len() > MOST {
+            let more = format!("and {} more", shown.len() - MOST);
+            let line = rect(left, bottom - 18.0 * d, right, bottom);
+            c.line_in(&more, line, 12.0, true, Align::Right, t.dim)?;
+        }
         Ok(())
     }
 
@@ -206,7 +268,9 @@ impl Files {
         let room = self.card_box(c, 480.0, height);
         let icon = rect(room.left, room.top, room.left + 44.0 * d, room.top + 44.0 * d);
         let kind = Key::Kind { extension: first.extension(), folder: first.folder, large: true };
-        if let Some(image) = self.icons.get(kind) {
+        if first.path().parent().is_none() {
+            c.symbol("\u{EDA2}", icon, 30.0, t.accent)?;
+        } else if let Some(image) = self.icons.get(kind) {
             c.draw_image(&image, icon, 1.0);
         }
         let title = rect(icon.right + 14.0 * d, icon.top, room.right, icon.bottom);
@@ -253,7 +317,7 @@ impl Files {
         }
         let top = room.bottom - 34.0 * d;
         let left = self.word_button(c, room.right, top, "Close", true, Hit::CloseCard)?;
-        if first.attributes & INSIDE == 0 && facts.items.len() == 1 {
+        if first.attributes & INSIDE == 0 && first.deleted.is_none() && facts.items.len() == 1 {
             self.word_button(c, left - 8.0 * d, top, "Windows’ properties", false, Hit::WindowsProperties)?;
         }
         Ok(())
@@ -271,6 +335,27 @@ impl Files {
         let only = if archive::can_change(&path) { "" } else { "  ·  can be opened, not changed" };
         let words = format!("{}{only}", name_of(&path));
         let place = rect(area.left + 48.0 * d, top, left - 12.0 * d, bottom);
+        c.line_in(&words, place, 13.0, true, Align::Left, t.text)?;
+        Ok(bottom + 6.0 * d)
+    }
+
+    /// Above deleted files: how much there is, getting them back, and deleting them all.
+    fn bin_bar(&mut self, c: &Canvas, area: Rect) -> Result<f32> {
+        let (d, t) = (c.dpi, c.theme);
+        let (top, bottom) = (area.top + 8.0 * d, area.top + 42.0 * d);
+        let tab = self.tab();
+        let (some, chosen) = (!tab.items.is_empty(), tab.chosen().next().is_some());
+        let size: u64 = tab.items.iter().filter_map(|i| i.size).sum();
+        let mut left = area.right - 14.0 * d;
+        if some {
+            left = self.word_button(c, left, top, "Empty…", false, Hit::EmptyBin)? - 8.0 * d;
+        }
+        if chosen {
+            left = self.word_button(c, left, top, "Restore", true, Hit::Restore)? - 8.0 * d;
+        }
+        c.symbol("\u{E74D}", rect(area.left + 12.0 * d, top, area.left + 40.0 * d, bottom), 16.0, t.accent)?;
+        let words = if some { format!("Deleted files take {}", text::size(size)) } else { "Deleted files".into() };
+        let place = rect(area.left + 48.0 * d, top, left - 4.0 * d, bottom);
         c.line_in(&words, place, 13.0, true, Align::Left, t.text)?;
         Ok(bottom + 6.0 * d)
     }
@@ -312,7 +397,8 @@ impl Files {
         c.line_in(&item.name, rect(inner.left, y, inner.right, y + 22.0 * d), 14.0, true, Align::Left, t.text)?;
         y += 28.0 * d;
         let size = item.size.map(text::size).unwrap_or_default();
-        for (name, value) in [("Type", item.kind()), ("Size", size), ("Modified", text::date(item.modified))] {
+        let when = if item.deleted.is_some() { "Deleted" } else { "Modified" };
+        for (name, value) in [("Type", item.kind()), ("Size", size), (when, text::date(item.modified))] {
             if !value.is_empty() {
                 let line = rect(inner.left, y, inner.right, y + 20.0 * d);
                 c.line_in(name, line, 12.0, false, Align::Left, t.dim)?;
@@ -361,6 +447,7 @@ impl Files {
             let symbol = match &tab.place {
                 _ if tab.searching() => "\u{E721}",
                 Place::Home => "\u{E80F}",
+                Place::Bin => "\u{E74D}",
                 Place::Folder(p) if archive::opens(&p.to_string_lossy()) => "\u{F012}",
                 _ => "\u{ED25}",
             };
@@ -447,6 +534,9 @@ impl Files {
                 above.map(|p| (name_of(p), Place::Folder(p.into()))).collect()
             }
         };
+        if self.tab().place == Place::Bin {
+            parts.push((Place::Bin.name(), Place::Bin));
+        }
         parts.push(("Home".into(), Place::Home));
         let mut widths = Vec::new();
         let (mut used, room) = (0.0, address.right - address.left - 16.0 * d);
@@ -463,7 +553,7 @@ impl Files {
             let (name, place) = parts[i].clone();
             let area = rect(x, address.top + 4.0 * d, x + width, address.bottom - 4.0 * d);
             let hit = Hit::Go(place.clone());
-            if self.hot.as_ref() == Some(&hit) {
+            if self.hot.as_ref() == Some(&hit) || self.marked.as_ref() == Some(&place) {
                 c.round_box(area, 6.0, t.raised, 1.0);
             }
             c.line_in(&name, area, 13.0, i == 0, Align::Centre, if i == 0 { t.text } else { t.dim })?;
@@ -510,7 +600,7 @@ impl Files {
                 break;
             }
             let row = rect(area.left, area.top, area.right, area.top + 34.0 * d);
-            let (open, hit) = (*place == here, Hit::Go(place.clone()));
+            let (open, hit) = (*place == here || self.marked.as_ref() == Some(place), Hit::Go(place.clone()));
             if drive.is_some() && (open || page.is_hot(&hit)) {
                 // the highlight goes around the bar too
                 c.round_box(area, 9.0, t.raised, if open { 1.0 } else { 0.5 });
@@ -531,7 +621,8 @@ impl Files {
             page.y += height + 2.0 * d;
         }
         let foot = rect(8.0 * d, c.height - 44.0 * d, (SIDE - 8.0) * d, c.height - 10.0 * d);
-        let bin = TabItem { symbol: "\u{E74D}", name: "Recycle bin", open: false, action: Hit::RecycleBin };
+        let open = here == Place::Bin || self.marked == Some(Place::Bin);
+        let bin = TabItem { symbol: "\u{E74D}", name: crate::bin::NAME, open, action: Hit::Go(Place::Bin) };
         page.side_item(foot, &bin)?;
         self.spots.extend(page.spots);
         Ok(())
@@ -585,8 +676,9 @@ impl Files {
     fn card(&mut self, c: &Canvas, area: Rect, hit: Hit, folder: &Path) {
         let t = c.theme;
         let hot = self.hot.as_ref() == Some(&hit);
-        c.round_box(area, 12.0, if hot { t.raised } else { t.background }, 1.0);
-        if self.drops.hot.lock().unwrap().as_deref() == Some(folder) {
+        let marked = self.marked.as_ref().and_then(Place::folder) == Some(folder);
+        c.round_box(area, 12.0, if hot || marked { t.raised } else { t.background }, 1.0);
+        if marked || self.drops.hot.lock().unwrap().as_deref() == Some(folder) {
             c.outline(area, 12.0, t.accent);
         }
         self.drops.areas.lock().unwrap().push((area, folder.into()));
@@ -620,6 +712,8 @@ impl Files {
             top = self.scope(c, area)?;
         } else if self.inside {
             top = self.archive_bar(c, area)?;
+        } else if self.tab().in_bin() {
+            top = self.bin_bar(c, area)?;
         }
         let large = self.preferences.large && !self.tab().searching();
         let columns = self.columns(area, d);
@@ -629,6 +723,7 @@ impl Files {
             } else {
                 Some((self.preferences.sort, self.preferences.descending))
             };
+            let title = if self.tab().in_bin() { Column::title_in_bin } else { Column::title };
             for (column, left, right) in &columns {
                 let cell = rect(*left, top, *right, top + HEADER * d);
                 let hit = Hit::Column(*column);
@@ -639,14 +734,14 @@ impl Files {
                 let mut words = rect(cell.left + 10.0 * d, cell.top, cell.right - 10.0 * d, cell.bottom);
                 if let Some((_, descending)) = sorted.filter(|s| s.0 == *column) {
                     let arrow = if descending { "\u{E70D}" } else { "\u{E70E}" };
-                    let width = c.measure(column.title(), 12.0, true)?;
+                    let width = c.measure(title(*column), 12.0, true)?;
                     let x = if align == Align::Right { words.right - 12.0 * d } else { words.left + width + 5.0 * d };
                     c.symbol(arrow, rect(x, cell.top, x + 12.0 * d, cell.bottom), 8.0, t.dim)?;
                     if align == Align::Right {
                         words.right -= 17.0 * d;
                     }
                 }
-                c.line_in(column.title(), words, 12.0, true, align, t.dim)?;
+                c.line_in(title(*column), words, 12.0, true, align, t.dim)?;
                 self.spots.push((cell, hit));
             }
             top += HEADER * d;
@@ -678,6 +773,8 @@ impl Files {
             let searching = self.tab().searching();
             let words = if searching {
                 ("Nothing found", "Other words may help.")
+            } else if self.tab().in_bin() {
+                ("The recycle bin is empty", "Files you delete can be restored from here.")
             } else {
                 ("This folder is empty", "Drop files here, or press Ctrl+V.")
             };
@@ -753,7 +850,7 @@ impl Files {
         let item = &tab.items[at];
         // files can also be dropped on a ZIP archive
         let zip = || item.attributes & INSIDE == 0 && archive::opens(&item.name) && archive::can_change(&item.path());
-        if item.folder || zip() {
+        if item.deleted.is_none() && (item.folder || zip()) {
             let path = item.path();
             if self.drops.hot.lock().unwrap().as_ref() == Some(&path) {
                 c.outline(area, 7.0, t.accent);
@@ -777,7 +874,7 @@ impl Files {
         self.behind(c, at, inset(area, d));
         let strength = self.strength(at);
         let item = self.tab().items[at].clone();
-        let searching = self.tab().searching();
+        let with_folder = self.tab().searching() || self.tab().in_bin();
         for (column, left, right) in columns {
             let cell = rect(left + 10.0 * d, area.top, right - 10.0 * d, area.bottom);
             match column {
@@ -805,7 +902,7 @@ impl Files {
                         self.layout.rename = name;
                         continue;
                     }
-                    if searching {
+                    if with_folder {
                         // the folder next to the name, as far as there is room
                         let width = c.measure(&item.name, 13.0, false)?.min((name.right - name.left) * 0.7);
                         let folder = rect(name.left + width + 14.0 * d, area.top, name.right, area.bottom);

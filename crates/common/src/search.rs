@@ -56,6 +56,10 @@ pub enum Request {
         folder: String,
         limit: u32,
     },
+    /// Since 2.2: everything in a folder, counted. An older service hangs up instead of answering.
+    Count {
+        folder: String,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -136,6 +140,12 @@ pub enum Reply {
     /// Names of folders, and the bytes in them.
     Sizes(Vec<(String, u64)>),
     Tree(Node),
+    /// Every name counts, as in Explorer: a file with two names in the folder counts twice.
+    Count {
+        files: u64,
+        folders: u64,
+        size: u64,
+    },
     /// Said to the user as it is.
     Failed(String),
 }
@@ -214,6 +224,10 @@ impl Request {
                 o.text(folder);
                 o.number(*limit as u64);
             }
+            Request::Count { folder } => {
+                o.byte(4);
+                o.text(folder);
+            }
         }
         o.0
     }
@@ -231,6 +245,7 @@ impl Request {
             },
             2 => Request::Sizes { folder: i.text()? },
             3 => Request::Tree { folder: i.text()?, limit: i.number()? as u32 },
+            4 => Request::Count { folder: i.text()? },
             _ => return None,
         })
     }
@@ -290,6 +305,10 @@ impl Reply {
                 o.byte(4);
                 o.text(why);
             }
+            Reply::Count { files, folders, size } => {
+                o.byte(5);
+                [files, folders, size].into_iter().for_each(|n| o.number(*n));
+            }
         }
         o.0
     }
@@ -331,6 +350,7 @@ impl Reply {
             2 => Reply::Sizes(i.many(|i| Some((i.text()?, i.number()?)))?),
             3 => Reply::Tree(read_node(&mut i, 0)?),
             4 => Reply::Failed(i.text()?),
+            5 => Reply::Count { files: i.number()?, folders: i.number()?, size: i.number()? },
             _ => return None,
         })
     }
@@ -433,7 +453,8 @@ mod tests {
             Request::Status,
             Request::Search { query: "a".into(), folder: folder.clone(), sort: Sort::Size, descending: true, limit: 9 },
             Request::Sizes { folder: folder.clone() },
-            Request::Tree { folder, limit: 7 },
+            Request::Tree { folder: folder.clone(), limit: 7 },
+            Request::Count { folder },
         ] {
             assert_eq!(Request::decode(&request.encode()), Some(request));
         }
@@ -445,6 +466,7 @@ mod tests {
             Reply::Sizes(vec![("a".into(), 1)]),
             Reply::Tree(Node { children: vec![leaf.clone(), leaf], folder: true, ..Default::default() }),
             Reply::Failed("no".into()),
+            Reply::Count { files: 1, folders: 2, size: 3 },
         ] {
             let data = reply.encode();
             // cut off anywhere it is refused, not misread

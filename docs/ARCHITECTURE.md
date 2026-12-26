@@ -1,6 +1,6 @@
 # How it works
 
-One Rust workspace: a shared library and six programs. No UI framework, no web view, no runtime to install.
+One Rust workspace: a shared library and seven programs. No UI framework, no web view, no runtime to install.
 
 | Folder | Program | What it is |
 | --- | --- | --- |
@@ -10,6 +10,8 @@ One Rust workspace: a shared library and six programs. No UI framework, no web v
 | [`apps/video-viewer`](../apps/video-viewer/src) | `fast-video-viewer.exe` | Fast Video Viewer |
 | [`apps/files`](../apps/files/src) | `fast-files.exe` | Fast Files |
 | [`apps/disk-space`](../apps/disk-space/src) | `fast-disk-space.exe` | Fast Disk Space |
+| [`apps/recovery`](../apps/recovery/src) | `fast-file-recovery.exe` | Fast File Recovery |
+| [`crates/recovery`](../crates/recovery/src) | | Its engine: reading disks, finding files, copying them |
 | [`apps/search`](../apps/search/src) | `fast-search.exe` | The index, its service and a command line: [SEARCH.md](SEARCH.md) |
 
 The programs sit next to each other in one folder and find each other there. Each works without the others.
@@ -47,7 +49,7 @@ System, Light or Dark, one choice for all apps (`Theme` in the registry). A chan
 
 ### Settings
 
-In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Video Viewer`, `Fast Files`, `Fast Disk Space`. The uninstaller removes them.
+In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Video Viewer`, `Fast Files`, `Fast Disk Space`, `Fast File Recovery`. The uninstaller removes them, and the searches in `%LOCALAPPDATA%\Akulav\Fast File Recovery`.
 
 ### Updates
 
@@ -83,12 +85,14 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 | `pack.rs` | Making archives, changing ZIP archives |
 | `work.rs` | Work with archives on a thread of its own |
 | `facts.rs` | Properties |
+| `progress.rs` | How far copying is, pausing and stopping it |
+| `bin.rs` | The recycle bin |
 | `ops.rs` | Copy, move, delete, rename, drag and drop, Explorer's menu |
 | `settings.rs` | The settings page |
 
 - A folder is read with one call per few hundred files, which brings names, sizes and dates together: no file is opened. That is most of the difference to Explorer, which also asks every program that added itself to it.
 - Icons are asked for by file type, once each. Only programs, shortcuts and thumbnails need the file itself, and those come later without holding anything up.
-- Copying, moving and deleting are Windows' own (`IFileOperation`): its progress window, its questions, its recycle bin. Undo moves things back and never over another file.
+- Copying, moving and deleting are Windows' own (`IFileOperation`): its questions, its recycle bin. `progress.rs` stands in for its progress window and draws the cards in the corner. Emptying the recycle bin and putting things back still use Windows' window. Undo moves things back and never over another file.
 - **Archives are places like folders:** `C:\photos.zip\summer` is a path like any other. The list of files is read once and kept; the files themselves are read when they are taken out. ZIP is unpacked on all cores, other formats have to be read from front to back, with their small files written by eight threads.
 - Files are taken out under the names Windows allows and never over another file or outside the folder. A file from the internet stays marked as one. If it is stopped or fails, what was already taken out is deleted again.
 - Dragging or copying out of an archive hands over the files only once the other program asks for them. Fast Files itself gets the place in the archive, and takes them out right where they should go.
@@ -107,6 +111,23 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 - With the service the 20 000 largest files and folders arrive at once; going into a folder asks again for its details.
 - Without it, small files on a whole drive are counted but not kept, so that a drive with millions of files stays light.
 - Four colours only: any two boxes can touch, and these can be told apart by colour-blind people too. The names in the boxes and the list say the same without colour.
+
+## Fast File Recovery
+
+| File | What it does |
+| --- | --- |
+| `main.rs` | The window: what the user does, and what the engine says |
+| `view.rs` | Drawing |
+| `work.rs` | Running the engine on its threads, asking for an administrator, earlier searches |
+| `results.rs` | The list: filtering, sorting, what is ticked |
+| `preview.rs` | A look at a file, decoded in Rust |
+
+- **The disk that is searched is never written to.** The engine opens it for reading only, and its handle has no way to write. Where files go is checked right before writing: another disk, always. Even notes about the search are only kept if they are on another disk.
+- The app starts without an administrator. For a real disk it starts itself again as one (`--disk … --start`), after Windows asked. As an administrator it opens web pages and folders through Explorer, so that they don't inherit its rights.
+- **Quick** reads the file system's own lists (`fs/`). **Thorough** then reads the whole disk in 16 MB pieces and looks for the first bytes of some 50 kinds of files on all cores (`signatures/`), and `carve/` works out where each ends.
+- What the engine finds goes into a session that the window only reads. The list is made on another thread, in pieces, so that neither waits.
+- Every 30 seconds a search writes down how far it is. The last five are kept.
+- Try it without a disk: `cargo run -p fast-recovery --example disk -- D:\test.img`, and open that image.
 
 ## Fast Video Viewer
 

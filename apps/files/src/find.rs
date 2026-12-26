@@ -118,7 +118,15 @@ fn by_service(client: &mut Option<Client>, q: &Question) -> Option<Answer> {
                 let items = items.into_iter().map(|i| {
                     let (folder_path, name) = split(&i.path);
                     let size = (!i.folder).then_some(i.size);
-                    Item { name, folder_path, folder: i.folder, size, modified: i.modified, attributes: i.attributes }
+                    Item {
+                        name,
+                        folder_path,
+                        folder: i.folder,
+                        size,
+                        modified: i.modified,
+                        attributes: i.attributes,
+                        deleted: None,
+                    }
                 });
                 return Some(Answer { number: q.number, items: items.collect(), total, more: false, instant: true });
             }
@@ -178,7 +186,15 @@ fn by_hand(q: &Question, questions: &Receiver<Question>, answer: &impl Fn(Answer
             let candidate = Candidate { name: &folded, folder: is_folder, size: meta.file_size(), modified };
             if query.matches(&candidate, || Some(fold(&entry.path().to_string_lossy()))) {
                 let size = (!is_folder).then(|| meta.file_size());
-                let item = Item { name, folder_path: folder.clone(), folder: is_folder, size, modified, attributes };
+                let item = Item {
+                    name,
+                    folder_path: folder.clone(),
+                    folder: is_folder,
+                    size,
+                    modified,
+                    attributes,
+                    deleted: None,
+                };
                 found.push((query.rank(&folded), item));
             }
         }
@@ -199,6 +215,14 @@ pub fn folder_sizes(folder: &Path) -> Vec<(String, u64)> {
     match search::ask(&Request::Sizes { folder: folder.to_string_lossy().into_owned() }) {
         Ok(Reply::Sizes(sizes)) => sizes,
         _ => Vec::new(),
+    }
+}
+
+/// Files, folders and bytes in a folder, at once, if the service knows it.
+pub fn count(folder: &Path) -> Option<(u64, u64, u64)> {
+    match search::ask(&Request::Count { folder: folder.to_string_lossy().into_owned() }) {
+        Ok(Reply::Count { files, folders, size }) => Some((files, folders, size)),
+        _ => None,
     }
 }
 

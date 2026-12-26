@@ -751,6 +751,7 @@ impl Archive {
             size: entry.size,
             modified: entry.modified,
             attributes: entry.attributes | INSIDE,
+            deleted: None,
         }
     }
 

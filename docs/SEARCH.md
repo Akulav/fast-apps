@@ -53,7 +53,7 @@ From a terminal: `fast-search find holiday ext:jpg`, or `find -n 500 …` for mo
 
 **Reading a drive.** NTFS keeps a list of all its files, the master file table. The service reads that list straight from the drive instead of opening every folder. Other fixed drives (exFAT, ReFS) are walked folder by folder. Removable and network drives are left out.
 
-**Staying up to date.** NTFS also keeps a journal of changes. The service waits for new entries and looks up only the files they name. On other drives it waits for Windows to report a change and then reads the drive again, a large one less often.
+**Staying up to date.** NTFS also keeps a journal of changes. The service waits for new entries and looks up only the files they name. On other drives it waits for Windows to report a change and then reads the drive again, a large one less often. If following a drive fails, what is known of it stays searchable, and it is read again after 20 seconds, then after longer and longer waits, up to an hour.
 
 **Searching.** The names are one long text in small letters. The longest piece of the query is looked for in all of it with the processor's vector instructions, on all cores; only names that have it are looked at closer. The first 10 000 matches can be scrolled through.
 

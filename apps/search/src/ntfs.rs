@@ -271,6 +271,13 @@ fn read_at(file: &File, at: u64, into: &mut [u8]) -> Res<()> {
     Ok(())
 }
 
+/// Where to begin in the journal: a little back, as the newest changes may not be in the MFT on the disk yet.
+/// Windows refuses a place in the middle of an entry. No entry crosses a page, so the start of a page is always fine.
+fn start(first: i64, next: i64) -> i64 {
+    const PAGE: i64 = 4096;
+    ((next - (4 << 20)) / PAGE * PAGE).max(first)
+}
+
 impl Drive {
     /// `name` as in "C:".
     pub fn open(name: &str) -> Res<Self> {
@@ -304,8 +311,7 @@ impl Drive {
         }
         let journal: USN_JOURNAL_DATA_V0 = from_bytes(&data);
         self.journal = journal.UsnJournalID;
-        // a little back: the newest changes may not be in the MFT on the disk yet
-        self.next = (journal.NextUsn - (4 << 20)).max(journal.FirstUsn);
+        self.next = start(journal.FirstUsn, journal.NextUsn);
         Ok(())
     }
 
@@ -586,6 +592,14 @@ mod tests {
         v[8..16].copy_from_slice(&modified.to_le_bytes());
         v[32..36].copy_from_slice(&attributes.to_le_bytes());
         resident(0x10, "", &v)
+    }
+
+    #[test]
+    fn start_in_the_journal() {
+        assert_eq!(start(0x8f5000000, 0x8f74426e8), 0x8f7042000);
+        assert_eq!(start(0, 0x9a3ba8), 0x5a3000);
+        // a new or a short one: from its beginning
+        assert_eq!((start(0, 0), start(0, 0x128a8), start(0x800000, 0x900010)), (0, 0, 0x800000));
     }
 
     #[test]

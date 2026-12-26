@@ -131,7 +131,7 @@ pub fn draw(canvas: &Canvas, s: &State) -> Result<Vec<Spot<Action>>> {
             )?;
             p.switch(
                 "Replace Explorer",
-                "Win+E and folders opened by other programs open Fast Files. Only for you, and off again just like that. \
+                "Win+E, the recycle bin and folders opened by other programs open Fast Files. Only for you, and off again just like that. \
                  The desktop and the taskbar stay as they are.",
                 s.replaced,
                 Action::ReplaceExplorer,

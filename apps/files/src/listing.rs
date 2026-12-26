@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fast_common::query::fold;
+use fast_common::shell;
 use rayon::prelude::*;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::*;
@@ -29,11 +30,18 @@ pub struct Item {
     /// 100 ns since 1601.
     pub modified: u64,
     pub attributes: u32,
+    /// In the recycle bin: where the file really is. `folder_path` is where it was, `modified` when it was deleted.
+    pub deleted: Option<Box<Path>>,
 }
 
 impl Item {
     pub fn path(&self) -> PathBuf {
-        self.folder_path.join(&self.name)
+        match &self.deleted {
+            Some(deleted) => deleted.to_path_buf(),
+            // a whole drive: "C:" alone would be the folder a program happens to be in there
+            None if self.name.ends_with(':') => self.folder_path.clone(),
+            None => self.folder_path.join(&self.name),
+        }
     }
 
     /// In small letters, without the dot.
@@ -70,6 +78,34 @@ impl Column {
     pub fn title(self) -> &'static str {
         ["Name", "Modified", "Type", "Size"][self as usize]
     }
+    pub fn title_in_bin(self) -> &'static str {
+        if self == Column::Modified { "Deleted" } else { self.title() }
+    }
+}
+
+/// What is in a folder, and whether a file in it is still being written: worth another look soon.
+pub fn look(folder: &Path, hidden: bool) -> Result<(Vec<Item>, bool), Fail> {
+    let mut items = list(folder, hidden)?;
+    let growing = !archive::is_inside(folder) && real_sizes(&mut items);
+    Ok((items, growing))
+}
+
+/// While a program writes a file, the folder still has its old size, mostly 0. Asks new and empty files themselves.
+fn real_sizes(items: &mut [Item]) -> bool {
+    const RECENT: u64 = 60 * 10_000_000;
+    /// Opening files takes time. So many are not all being written.
+    const MOST: usize = 500;
+    let now = shell::now();
+    let new = |i: &&mut Item| {
+        !i.folder && i.attributes & IN_THE_CLOUD == 0 && (i.size == Some(0) || now.abs_diff(i.modified) < RECENT)
+    };
+    let new: Vec<_> = items.iter_mut().filter(new).take(MOST).collect();
+    let differs = |item: &mut Item| {
+        let Ok(meta) = std::fs::symlink_metadata(item.path()) else { return false };
+        let real = Some(meta.file_size());
+        std::mem::replace(&mut item.size, real) != real
+    };
+    new.into_par_iter().map(differs).reduce(|| false, |a, b| a | b)
 }
 
 pub fn list(folder: &Path, hidden: bool) -> Result<Vec<Item>, Fail> {
@@ -92,6 +128,7 @@ pub fn list(folder: &Path, hidden: bool) -> Result<Vec<Item>, Fail> {
             size: (!folder_too).then(|| meta.file_size()),
             modified: meta.last_write_time(),
             attributes,
+            deleted: None,
         })
     };
     Ok(entries.flatten().filter_map(item).collect())
@@ -276,5 +313,21 @@ mod tests {
         drop(watch);
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(list(&folder, false).is_err());
+    }
+
+    /// The folder says 0 as long as the file is open.
+    #[test]
+    fn a_file_being_written() {
+        use std::io::Write;
+        let folder = std::env::temp_dir().join(format!("fast-files-growing-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut file = std::fs::File::create(folder.join("a.bin")).unwrap();
+        file.write_all(&[1; 5000]).unwrap();
+        let (items, growing) = look(&folder, false).unwrap();
+        assert_eq!((items[0].size, growing), (Some(5000), true));
+        drop(file);
+        let (items, growing) = look(&folder, false).unwrap();
+        assert_eq!((items[0].size, growing), (Some(5000), false));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

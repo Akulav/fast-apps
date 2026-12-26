@@ -1,0 +1,36 @@
+[package]
+name = "fast-recovery"
+description = "Finds deleted files on a disk and copies them to another one: the engine behind Fast File Recovery. No windows, no network."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+aho-corasick = "1"
+blake3 = { version = "1", features = ["pure"] } # without its C and assembler parts
+crc32fast = "1"
+crossbeam-channel = "0.5"
+memchr.workspace = true
+miniz_oxide = "0.8"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+rayon.workspace = true
+ruzstd.workspace = true
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[dependencies.windows-sys]
+version = "0.59"
+features = [
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+  "Win32_System_SystemInformation",
+  "Win32_System_Time",
+  "Win32_System_WindowsProgramming",
+]
+
+[dev-dependencies]
+fatfs = "0.3" # makes the test disks

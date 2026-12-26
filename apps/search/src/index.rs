@@ -412,6 +412,25 @@ impl Index {
             .map(|at| self.entries[at].id)
     }
 
+    /// Files, folders and bytes below a folder.
+    pub fn count(&self, folder: u32) -> (u64, u64, u64) {
+        let part = |(from, to): (usize, usize)| {
+            let (mut last, mut sum) = ((NONE, false), (0, 0, 0));
+            for e in self.entries[from..to].iter().filter(|e| e.id != NONE && e.id != self.root) {
+                if last.0 != e.parent {
+                    last = (e.parent, self.below(e.parent, folder));
+                }
+                match (last.1, e.folder()) {
+                    (false, _) => {}
+                    (_, true) => sum.1 += 1,
+                    _ => (sum.0, sum.2) = (sum.0 + 1, sum.2 + e.size),
+                }
+            }
+            sum
+        };
+        self.chunks().map(part).reduce(|| (0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2))
+    }
+
     /// The entries in parts for the threads: from, to.
     fn chunks(&self) -> impl ParallelIterator<Item = (usize, usize)> {
         let count = self.entries.len();
@@ -686,6 +705,19 @@ mod tests {
         let folder = folder.map(|f| i.folder(f).unwrap());
         let found = i.search(&Query::parse(query), folder, sort, false, limit);
         found.hits.iter().map(|h| i.item(h).unwrap().path).collect()
+    }
+
+    #[test]
+    fn counting() {
+        let mut i = sample();
+        let count = |i: &Index, path: &str| i.count(i.folder(path).unwrap());
+        assert_eq!(count(&i, "C:\\"), (3, 3, 105_010)); // without the lost one and the drive itself
+        assert_eq!((count(&i, "C:\\users"), count(&i, "C:\\Rome")), ((2, 1, 5010), (0, 0, 0)));
+        // a second name in another folder counts there too
+        i.put(&Record { names: vec![(31, "rome.txt".into()), (35, "again.txt".into())], ..file(33, 31, "", 10) });
+        assert_eq!((count(&i, "C:\\Rome"), count(&i, "C:\\Users").0), ((1, 0, 10), 2));
+        i.remove(32);
+        assert_eq!(count(&i, "C:\\Users"), (1, 1, 10));
     }
 
     #[test]

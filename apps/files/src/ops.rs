@@ -1,5 +1,5 @@
-//! Doing things with files. Copying, moving and deleting is Windows' own code (`IFileOperation`): its progress window, its
-//! questions about files with the same name, its permission prompt and the recycle bin work as everywhere else.
+//! Doing things with files. Copying, moving and deleting is Windows' own code (`IFileOperation`): its questions about files
+//! with the same name, its permission prompt and the recycle bin work as everywhere else. Only how far it is, we show.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -20,6 +20,7 @@ use windows::core::{BOOL, GUID, HRESULT, HSTRING, Interface, PCSTR, PCWSTR, Ref,
 use windows_core::implement;
 
 use crate::archive;
+use crate::progress::{Reporter, Transfer};
 
 #[derive(Clone, Debug)]
 pub enum Op {
@@ -67,29 +68,12 @@ pub fn numbered(file: &Path, stem: &str, number: usize) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Undo(pub Vec<(PathBuf, PathBuf)>);
 
-/// Asks for a folder. None if the user changed their mind.
-pub fn choose_folder(hwnd: HWND, start: &Path) -> Option<PathBuf> {
-    unsafe {
-        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
-        dialog.SetOptions(dialog.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
-        dialog.SetTitle(w!("Extract to")).ok()?;
-        if let Ok(start) = item(start) {
-            let _ = dialog.SetFolder(&start);
-        }
-        dialog.Show(Some(hwnd)).ok()?;
-        let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let folder = path.to_string().ok().map(PathBuf::from);
-        CoTaskMemFree(Some(path.0 as _));
-        folder
-    }
-}
-
 fn item(path: &Path) -> Result<IShellItem> {
     unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) }
 }
 
 /// Carries out an operation and waits for it. Call it on a thread of its own. Returns how to undo it.
-pub fn run(owner: HWND, op: &Op) -> std::result::Result<Option<Undo>, String> {
+pub fn run(owner: HWND, op: &Op, shown: Option<&Arc<Transfer>>) -> std::result::Result<Option<Undo>, String> {
     // Windows calls having nothing to do a catastrophic failure
     if let Op::Copy { files, .. } | Op::Move { files, .. } | Op::Delete { files, .. } | Op::RenameAll { files, .. } = op
         && files.is_empty()
@@ -112,6 +96,10 @@ pub fn run(owner: HWND, op: &Op) -> std::result::Result<Option<Undo>, String> {
         (|| {
             let work: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
             work.SetOwnerWindow(owner)?;
+            if let Some(shown) = shown {
+                let reporter: IOperationsProgressDialog = Reporter(shown.clone()).into();
+                work.SetProgressDialog(&reporter)?;
+            }
             let mut flags = FOF_NOCONFIRMMKDIR;
             match op {
                 Op::Copy { files, to } => {
@@ -182,7 +170,7 @@ pub fn run(owner: HWND, op: &Op) -> std::result::Result<Option<Undo>, String> {
 }
 
 /// Moves files back to where they were. Never over another file.
-pub fn undo(undo: &Undo) -> std::result::Result<(), String> {
+pub fn undo(undo: &Undo, shown: &Arc<Transfer>) -> std::result::Result<(), String> {
     for (from, to) in &undo.0 {
         if from.exists() {
             return Err(format!("{} exists again, so nothing was moved over it.", from.display()));
@@ -191,8 +179,8 @@ pub fn undo(undo: &Undo) -> std::result::Result<(), String> {
         if from.components().next() == to.components().next() {
             std::fs::rename(to, from).map_err(|e| e.to_string())?;
         } else {
-            // from another drive it is a copy, which can take a while: with Windows' progress window
-            run(HWND::default(), &Op::Move { files: vec![to.clone()], to: home.into() })?;
+            // from another drive it is a copy, which can take a while
+            run(HWND::default(), &Op::Move { files: vec![to.clone()], to: home.into() }, Some(shown))?;
         }
     }
     Ok(())
@@ -761,7 +749,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&top); // of a run that was cut off
         std::fs::create_dir_all(&top).unwrap();
         std::fs::write(top.join("a.txt"), "hello").unwrap();
-        let go = |op| run(HWND::default(), &op).unwrap();
+        let go = |op| {
+            let shown = Transfer::of(&op, || ());
+            run(HWND::default(), &op, shown.as_ref()).unwrap()
+        };
+        let undo = |u: &Undo| undo(u, &Transfer::back(&[], || ()));
         assert_eq!(free_name(&top, "New folder", ""), "New folder");
         go(Op::NewFolder { inside: top.clone(), name: "New folder".into() });
         assert_eq!(free_name(&top, "New folder", ""), "New folder (2)");
@@ -781,7 +773,7 @@ mod tests {
         undo(&both.unwrap()).unwrap();
         assert!(folder.join("a.txt").exists() && folder.join("c.md").exists());
         go(Op::NewFile { inside: top.clone(), name: "n.txt".into() });
-        assert!(run(HWND::default(), &Op::NewFile { inside: top.clone(), name: "n.txt".into() }).is_err());
+        assert!(run(HWND::default(), &Op::NewFile { inside: top.clone(), name: "n.txt".into() }, None).is_err());
         go(Op::Delete { files: vec![], forever: false });
         std::fs::remove_dir_all(&top).unwrap();
     }

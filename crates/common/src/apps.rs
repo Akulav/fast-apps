@@ -24,12 +24,17 @@ pub const FILES: App = App {
 pub const VIDEOS: App = App {
     name: "Fast Video Viewer",
     exe: "fast-video-viewer.exe",
-    what: "Open a video and it plays. MP4, MKV, WebM, AVI and more, on the graphics card.",
+    what: "Open a video and it plays. MP4, MKV, WebM, AVI and more.",
 };
 pub const DISK_SPACE: App = App {
     name: "Fast Disk Space",
     exe: "fast-disk-space.exe",
     what: "Shows what fills a disk, as a map you can walk into.",
+};
+pub const RECOVERY: App = App {
+    name: "Fast File Recovery",
+    exe: "fast-file-recovery.exe",
+    what: "Finds deleted files on a disk, a card or a stick, and brings them back.",
 };
 pub const SEARCH: App =
     App { name: "Fast Search", exe: "fast-search.exe", what: "The index behind the search, as a Windows service." };

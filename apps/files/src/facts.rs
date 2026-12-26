@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use fast_common::text;
+use fast_common::{shell, text};
+use rayon::prelude::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::UI::Shell::{ASSOCF_NONE, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW};
 use windows::core::{HSTRING, PWSTR};
@@ -14,6 +15,7 @@ use crate::archive;
 use crate::listing::{HIDDEN, Item};
 
 const READ_ONLY: u32 = 1;
+const LINK: u32 = FILE_ATTRIBUTE_REPARSE_POINT.0;
 
 /// Counting stops when another window of facts is opened, or this one closed.
 static NEWEST: AtomicU64 = AtomicU64::new(0);
@@ -55,12 +57,20 @@ pub fn item(path: &Path) -> Option<Item> {
         let list = archive::open(&archive).ok()?;
         let e = list.find(&inside)?;
         let attributes = e.attributes | archive::INSIDE;
-        return Some(Item { name, folder_path, folder: e.folder, size: e.size, modified: e.modified, attributes });
+        return Some(Item {
+            name,
+            folder_path,
+            folder: e.folder,
+            size: e.size,
+            modified: e.modified,
+            attributes,
+            deleted: None,
+        });
     }
     let meta = std::fs::metadata(path).ok()?;
     let size = meta.is_file().then(|| meta.file_size());
     let (modified, attributes) = (meta.last_write_time(), meta.file_attributes());
-    Some(Item { name, folder_path, folder: meta.is_dir(), size, modified, attributes })
+    Some(Item { name, folder_path, folder: meta.is_dir(), size, modified, attributes, deleted: None })
 }
 
 fn both(size: u64) -> String {
@@ -101,16 +111,30 @@ fn describe(facts: &mut Facts, sum: &Sum) {
     let first = &items[0];
     let inside = first.attributes & archive::INSIDE != 0;
     let same = items.iter().all(|i| i.kind() == first.kind());
-    row("Type", if same { first.kind() } else { "Different kinds".into() });
+    let drive = first.path().parent().is_none();
+    row(
+        "Type",
+        if drive {
+            "Drive".into()
+        } else if same {
+            first.kind()
+        } else {
+            "Different kinds".into()
+        },
+    );
     if items.iter().all(|i| i.folder_path == first.folder_path) && first.path() != first.folder_path {
-        row("Location", first.folder_path.to_string_lossy().into_owned());
+        let name = if first.deleted.is_some() { "It was in" } else { "Location" };
+        row(name, first.folder_path.to_string_lossy().into_owned());
     }
     let more = if facts.counting { " so far…" } else { "" };
     row("Size", both(sum.size) + more);
     if items.len() > 1 || first.folder {
         row("Contains", count(sum.files, sum.folders) + more);
     }
-    if let [one] = &items[..] {
+    if let Some(drive) = drive.then(|| shell::drive(&first.path())).flatten() {
+        row("Used", format!("{} of {}", text::size(drive.total.saturating_sub(drive.free)), text::size(drive.total)));
+        row("Free", both(drive.free));
+    } else if let [one] = &items[..] {
         let path = one.path();
         if inside {
             let entry = archive::split(&path).and_then(|(a, name)| Some(archive::open(&a).ok()?.find(&name)?.clone()));
@@ -125,6 +149,7 @@ fn describe(facts: &mut Facts, sum: &Sum) {
                 row("Opens with", program(&one.extension()).unwrap_or_default());
             }
             if let Ok(meta) = std::fs::metadata(&path) {
+                row("Deleted", if one.deleted.is_some() { text::date(one.modified) } else { String::new() });
                 row("Created", text::date(meta.creation_time()));
                 row("Modified", text::date(meta.last_write_time()));
                 row("Opened", text::date(meta.last_access_time()));
@@ -147,14 +172,39 @@ fn switch(items: &[Item], bit: u32) -> Option<bool> {
     if on == 0 { Some(false) } else { (on == items.len()).then_some(true) }
 }
 
+/// What is in one folder, and the folders to look into next.
+fn look(folder: &Path) -> (Sum, Vec<PathBuf>) {
+    let (mut sum, mut folders) = (Sum::default(), Vec::new());
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
+            sum.folders += 1;
+            // a link to another folder is not in this one
+            if meta.file_attributes() & LINK == 0 {
+                folders.push(entry.path());
+            }
+        } else {
+            sum.files += 1;
+            sum.size += meta.file_size();
+        }
+    }
+    (sum, folders)
+}
+
 /// Tells what is known at once, and then again and again while folders are being counted.
 pub fn gather(items: Vec<Item>, tell: impl Fn(Facts)) {
     let Some(first) = items.first() else { return };
     let number = NEWEST.fetch_add(1, Relaxed) + 1;
-    let title =
-        if items.len() == 1 { first.name.clone() } else { format!("{} items", text::count(items.len() as u64)) };
+    let label = first.path().parent().is_none().then(|| shell::drive(&first.path())).flatten().map(|d| d.label);
+    let title = if let Some(label) = label {
+        format!("{label} ({})", first.name)
+    } else if items.len() == 1 {
+        first.name.clone()
+    } else {
+        format!("{} items", text::count(items.len() as u64))
+    };
     let inside = first.attributes & archive::INSIDE != 0;
-    let drive = first.path().parent().is_none();
+    let (drive, deleted) = (first.path().parent().is_none(), first.deleted.is_some());
     let (read_only, hidden) = (switch(&items, READ_ONLY), switch(&items, HIDDEN));
     let mut facts = Facts {
         number,
@@ -162,7 +212,7 @@ pub fn gather(items: Vec<Item>, tell: impl Fn(Facts)) {
         items,
         read_only,
         hidden,
-        switches: !inside && !drive,
+        switches: !inside && !drive && !deleted,
         counting: true,
         ..Default::default()
     };
@@ -195,6 +245,15 @@ pub fn gather(items: Vec<Item>, tell: impl Fn(Facts)) {
             }
         }
     }
+    // a link leads to a folder the index has under its real name
+    let linked = |p: &PathBuf| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & LINK != 0);
+    waiting.retain(|folder| match (!linked(folder)).then(|| crate::find::count(folder)).flatten() {
+        Some((files, folders, size)) => {
+            (sum.files, sum.folders, sum.size) = (sum.files + files, sum.folders + folders, sum.size + size);
+            false
+        }
+        None => true,
+    });
     facts.counting = !waiting.is_empty();
     describe(&mut facts, &sum);
     tell(facts.clone());
@@ -202,22 +261,17 @@ pub fn gather(items: Vec<Item>, tell: impl Fn(Facts)) {
         return;
     }
     let mut said = Instant::now();
-    while let Some(folder) = waiting.pop() {
+    while !waiting.is_empty() {
         if NEWEST.load(Relaxed) != number {
             return;
         }
-        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
-                sum.folders += 1;
-                // a link to another folder is not in this one
-                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
-                    waiting.push(entry.path());
-                }
-            } else {
-                sum.files += 1;
-                sum.size += meta.file_size();
-            }
+        // the last ones first, so that the list of waiting folders stays short
+        let some = waiting.split_off(waiting.len().saturating_sub(256));
+        for (part, mut folders) in some.par_iter().map(|f| look(f)).collect::<Vec<_>>() {
+            sum.files += part.files;
+            sum.folders += part.folders;
+            sum.size += part.size;
+            waiting.append(&mut folders);
         }
         if said.elapsed() > Duration::from_millis(200) {
             describe(&mut facts, &sum);
@@ -262,6 +316,16 @@ impl Facts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drive() {
+        let drive = item(Path::new("C:\\")).unwrap();
+        assert_eq!((drive.path(), drive.name.as_str()), ("C:\\".into(), "C:"));
+        let mut facts = Facts { items: vec![drive], ..Default::default() };
+        describe(&mut facts, &Sum::default());
+        let names: Vec<_> = facts.rows.iter().map(|r| r.0).collect();
+        assert_eq!(names, ["Type", "Size", "Contains", "Used", "Free"]);
+    }
 
     #[test]
     fn counting_and_switching() {

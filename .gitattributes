@@ -11,3 +11,4 @@
 *.icns binary
 *.jar binary
 *.zip binary
+crates/recovery/tests/samples/** binary

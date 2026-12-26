@@ -17,7 +17,7 @@ No bloat. No telemetry. No ads. No account.
 ![Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/license-source--available-5c6270?style=flat-square)
 
-[Download](#%EF%B8%8F-download) · [Fast Files](#fast-files) · [Fast Search](#fast-search) · [Fast Disk Space](#fast-disk-space) · [Fast Photo Viewer](#fast-photo-viewer) · [Fast Video Viewer](#fast-video-viewer) · [Updates](#-updates-and-privacy) · [Build](#%EF%B8%8F-building-from-source) · [Docs](#-documentation)
+[Download](#%EF%B8%8F-download) · [Fast Files](#fast-files) · [Fast Search](#fast-search) · [Fast Disk Space](#fast-disk-space) · [Fast File Recovery](#fast-file-recovery) · [Fast Photo Viewer](#fast-photo-viewer) · [Fast Video Viewer](#fast-video-viewer) · [Updates](#-updates-and-privacy) · [Build](#%EF%B8%8F-building-from-source) · [Docs](#-documentation)
 
 ### [⬇ Download the latest release](https://github.com/Akulav/fast-apps/releases/latest)
 
@@ -30,6 +30,7 @@ No bloat. No telemetry. No ads. No account.
 | <img src="assets/icons/fast-files.png" width="40" alt=""> | [**Fast Files**](#fast-files) | A file explorer with tabs, folder sizes, instant search, and archives that open like folders |
 | <img src="assets/icons/fast-search.png" width="40" alt=""> | [**Fast Search**](#fast-search) | Finds any file while you type. A Windows service you can stop and remove with one click |
 | <img src="assets/icons/fast-disk-space.png" width="40" alt=""> | [**Fast Disk Space**](#fast-disk-space) | A map of what fills your disk |
+| <img src="assets/icons/fast-file-recovery.png" width="40" alt=""> | [**Fast File Recovery**](#fast-file-recovery) | Finds deleted files and brings them back |
 | <img src="assets/icons/fast-photo-viewer.png" width="40" alt=""> | [**Fast Photo Viewer**](#fast-photo-viewer) | Open a photo and see it. HDR, camera RAW, forty more formats |
 | <img src="assets/icons/fast-video-viewer.png" width="40" alt=""> | [**Fast Video Viewer**](#fast-video-viewer) | Plays videos on the graphics card. HEVC and Dolby Digital built in |
 | <img src="assets/icons/fast-apps.png" width="40" alt=""> | **Fast Apps** | The launcher: starts them, updates them together, removes the ones you don't want. With an icon next to the clock |
@@ -58,8 +59,9 @@ Every release also has `fast-apps-X.Y.Z-SHA256SUMS.txt`, so you can check your d
 | **Sizes of folders** | In the list, like those of files, and you can sort by them. Needs Fast Search. |
 | **Pictures** | Thumbnails, loaded without holding up the list. |
 | **Nothing in the way** | No ads, no "recommended", no cloud, no ribbon. A right click opens a short menu at once; **More from other programs…** has the rest. |
-| **Windows' own copying** | Copy, move and delete use Windows' progress window and recycle bin. `Ctrl+Z` takes back moving and renaming. |
-| **Replaces Explorer, if you like** | One switch: `Win+E` and folders opened by other programs open Fast Files. Off again just like that. The desktop and the taskbar stay Windows', and a program that starts Explorer by name still gets Explorer. |
+| **Safe copying** | Copy, move and delete are Windows' own, recycle bin and questions included. A card in the corner shows how far it is, with pause and stop. `Ctrl+Z` takes back moving and renaming. |
+| **The recycle bin** | Look into it, put things back or empty it, without Explorer. |
+| **Replaces Explorer, if you like** | One switch: `Win+E`, the recycle bin and folders opened by other programs open Fast Files. Off again just like that. The desktop and the taskbar stay Windows', and a program that starts Explorer by name still gets Explorer. |
 | **Preview** | Pictures, documents and the beginning of text files, next to the list. |
 | **Archives open like folders** | Double-click a ZIP, 7z, RAR or [any other](#archives): look around, search, sort, preview, open, drag files out. Passwords too. |
 | **Properties** | Size with everything inside, dates, what opens it, read-only and hidden. For one file, a folder or many at once, and in archives. |
@@ -120,6 +122,20 @@ More, and how it works: [docs/SEARCH.md](docs/SEARCH.md)
 ![Fast Disk Space](docs/images/fast-disk-space.png)
 
 Every folder is a box as large as the space it takes, with its files inside. Click to go into a folder, right-click to show it in Fast Files or move it to the recycle bin. With Fast Search on, a whole drive is there at once; without it, a folder with 81,000 files takes 0.4 s.
+
+## Fast File Recovery
+
+Deleting a file only frees its place: until something else is written there, it can be brought back. So stop using the disk, and search it soon.
+
+| | |
+| --- | --- |
+| **Quick** | Reads the lists of files of NTFS, FAT and exFAT drives, where deleted files often still stand with their name and folder. |
+| **Thorough** | Also looks at every part of the disk for the files themselves: pictures, videos, music, documents, archives and more. Works on formatted and damaged drives too, but then the names are gone. |
+| **Look first** | Files show up while the search goes on. Pictures and text can be seen before you choose. |
+| **Safe** | The disk is only read, and locked meanwhile if you like. Files go to another disk, never to the same one. |
+| **Failing disks** | **Copy the disk first** makes an image file, and the search runs in that. |
+
+On an SSD that Windows has already cleaned up (TRIM), deleted files are often gone within minutes: nothing can bring those back. Searching a disk needs an administrator, an image file doesn't.
 
 ## Fast Photo Viewer
 

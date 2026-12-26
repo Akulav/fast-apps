@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -70,9 +71,51 @@ struct Line {
     symbol: Vec<u16>,
 }
 
+/// The colours of Windows 11's own menus.
+#[derive(Clone, Copy, Debug)]
+struct Colours {
+    behind: u32,
+    /// Behind the line the mouse is on.
+    hot: u32,
+    line: u32,
+    edge: u32,
+    text: u32,
+    dim: u32,
+    faint: u32,
+}
+
+const DARK: Colours = Colours {
+    behind: 0x2c2c2c,
+    hot: 0x3a3a3a,
+    line: 0x424242,
+    edge: 0x454545,
+    text: 0xffffff,
+    dim: 0xc5c5c5,
+    faint: 0x7a7a7a,
+};
+const LIGHT: Colours = Colours {
+    behind: 0xf9f9f9,
+    hot: 0xededed,
+    line: 0xe0e0e0,
+    edge: 0xd0d0d0,
+    text: 0x1b1b1b,
+    dim: 0x5d5d5d,
+    faint: 0xa0a0a0,
+};
+
+/// Round corners and a thin edge, as Windows 11 gives its own menus. Older ones refuse, and nothing happens.
+fn shape(menu: HWND, edge: u32) {
+    let (corners, edge) = (DWMWCP_ROUND, colour(edge));
+    unsafe {
+        let _ = DwmSetWindowAttribute(menu, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const corners).cast(), 4);
+        let _ = DwmSetWindowAttribute(menu, DWMWA_BORDER_COLOR, (&raw const edge).cast(), 4);
+    }
+}
+
 struct Look {
     lines: Vec<Line>,
     theme: Theme,
+    colours: Colours,
     d: f32,
     font: HFONT,
     symbols: HFONT,
@@ -143,9 +186,11 @@ impl Look {
             let (name, keys) = item.name.split_once('\t').unwrap_or((&item.name, ""));
             Line { name: wide(&name.replace("&&", "&")), keys: wide(keys), symbol: wide(item.symbol) }
         });
+        let theme = Theme::current();
         Look {
             lines: lines.collect(),
-            theme: Theme::current(),
+            theme,
+            colours: if theme.dark { DARK } else { LIGHT },
             d,
             font: font(13.0, w!("Segoe UI")),
             symbols: font(15.0, w!("Segoe MDL2 Assets")),
@@ -184,25 +229,28 @@ impl Look {
 
     fn draw(&self, item: &DRAWITEMSTRUCT) {
         let Some(line) = self.lines.get(item.itemData) else { return };
-        let (at, t) = (item.rcItem, &self.theme);
+        let (at, t) = (item.rcItem, &self.colours);
         let (width, height) = (at.right - at.left, at.bottom - at.top);
         let area = RECT { left: 0, top: 0, right: width, bottom: height };
         unsafe {
+            if item.itemData == 0 {
+                shape(WindowFromDC(item.hDC), t.edge);
+            }
             // first in memory, so that nothing flickers
             let dc = CreateCompatibleDC(Some(item.hDC));
             let bitmap = CreateCompatibleBitmap(item.hDC, width, height);
             let old = SelectObject(dc, bitmap.into());
-            fill(dc, area, t.surface);
+            fill(dc, area, t.behind);
             if line.name.is_empty() {
                 let y = height / 2;
                 let edge = self.px(10.0);
-                fill(dc, RECT { left: edge, top: y, right: width - edge, bottom: y + self.px(1.0).max(1) }, t.raised);
+                fill(dc, RECT { left: edge, top: y, right: width - edge, bottom: y + self.px(1.0).max(1) }, t.line);
             } else {
                 let grey = item.itemState.0 & ODS_GRAYED.0 != 0;
                 if item.itemState.0 & ODS_SELECTED.0 != 0 && !grey {
                     let (x, y) = (self.px(4.0), self.px(1.0));
                     let inner = RECT { left: x, top: y, right: width - x, bottom: height - y };
-                    round(dc, inner, 5.0 * self.d, t.raised, t.surface);
+                    round(dc, inner, 4.0 * self.d, t.hot, t.behind);
                 }
                 SetBkMode(dc, TRANSPARENT);
                 let flags = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
@@ -215,12 +263,11 @@ impl Look {
                     DrawTextW(dc, &mut text.to_vec(), &mut area, flags | more);
                     SelectObject(dc, old);
                 };
-                let faint = mix(t.dim, t.surface, 0.35);
                 let left = self.px(14.0);
                 let symbol = RECT { left, right: left + self.px(18.0), ..area };
-                write(&line.symbol, self.symbols, symbol, if grey { faint } else { t.dim }, DT_CENTER);
+                write(&line.symbol, self.symbols, symbol, if grey { t.faint } else { t.text }, DT_CENTER);
                 let keys = RECT { right: width - self.px(16.0), ..area };
-                write(&line.keys, self.font, keys, if grey { faint } else { t.dim }, DT_RIGHT);
+                write(&line.keys, self.font, keys, if grey { t.faint } else { t.dim }, DT_RIGHT);
                 let taken = if line.keys.is_empty() { 0 } else { self.width(&line.keys) + self.px(12.0) };
                 let name = RECT { left: left + self.indent, right: keys.right - taken, ..area };
                 // a line that is only to read, like a file's size, must stay readable
@@ -229,7 +276,7 @@ impl Look {
                 } else if line.symbol.is_empty() {
                     t.dim
                 } else {
-                    faint
+                    t.faint
                 };
                 write(&line.name, self.font, name, ink, DT_END_ELLIPSIS);
             }
@@ -279,7 +326,7 @@ pub fn menu<T>(hwnd: HWND, items: Vec<Item<T>>) -> Option<T> {
     look.theme.apply_to_menus(); // its frame
     unsafe {
         let menu = CreatePopupMenu().ok()?;
-        let behind = CreateSolidBrush(colour(look.theme.surface));
+        let behind = CreateSolidBrush(colour(look.colours.behind));
         let info = MENUINFO {
             cbSize: size_of::<MENUINFO>() as u32,
             fMask: MIM_BACKGROUND | MIM_STYLE,
