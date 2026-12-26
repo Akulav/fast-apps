@@ -1,0 +1,291 @@
+//! The settings pages, and the pieces they are made of. A page is painted from top to bottom and collects everything that
+//! can be pressed while doing so: there is one layout, not two. `A` is what an app calls its actions.
+
+use windows::core::Result;
+
+use crate::canvas::{Align, Canvas, Image, Rect, inside, rect};
+use crate::theme::Choice;
+use crate::{VERSION, service};
+
+pub type Spot<A> = (Rect, A);
+
+/// What is at a point. The last one painted is on top.
+pub fn hit<A: Clone>(spots: &[Spot<A>], x: f32, y: f32) -> Option<A> {
+    spots.iter().rev().find(|(r, _)| inside(r, x, y)).map(|s| s.1.clone())
+}
+
+/// The next thing that can be pressed, for the Tab key.
+pub fn next_spot<A: Clone + PartialEq>(spots: &[Spot<A>], hot: Option<&A>, back: bool) -> Option<A> {
+    let count = spots.len().max(1);
+    let at = spots.iter().position(|s| Some(&s.1) == hot);
+    let next = at.map_or(0, |i| (i + if back { count - 1 } else { 1 }) % count);
+    spots.get(next).map(|s| s.1.clone())
+}
+
+pub struct TabItem<'a, A> {
+    pub symbol: &'a str,
+    pub name: &'a str,
+    pub open: bool,
+    pub action: A,
+}
+
+pub struct Page<'a, A> {
+    pub canvas: &'a Canvas,
+    /// Under the mouse, or reached with Tab.
+    pub hot: Option<A>,
+    pub spots: Vec<Spot<A>>,
+    /// The content's edges, and where the next row goes.
+    pub left: f32,
+    pub right: f32,
+    pub y: f32,
+}
+
+impl<'a, A: Clone + PartialEq> Page<'a, A> {
+    /// The whole window: a title and tabs on the left. `top` is what a window without a title bar keeps free.
+    pub fn new(
+        canvas: &'a Canvas,
+        title: &str,
+        tabs: &[TabItem<A>],
+        hot: Option<A>,
+        top: f32,
+        author: A,
+    ) -> Result<Self> {
+        let (d, t) = (canvas.dpi, &canvas.theme);
+        canvas.fill(rect(0.0, 0.0, canvas.width, canvas.height), t.background, 1.0);
+        let side = 196.0 * d;
+        canvas.fill(rect(0.0, 0.0, side, canvas.height), t.surface, 1.0);
+        let left = side + 28.0 * d;
+        let right = (canvas.width - 28.0 * d).min(left + 620.0 * d);
+        let mut p = Page { canvas, hot, spots: Vec::new(), left, right, y: top + 24.0 * d };
+
+        canvas.text(title, 20.0 * d, top + 20.0 * d, side, 20.0, true, t.text)?;
+        for (i, tab) in tabs.iter().enumerate() {
+            let y = top + (68.0 + 42.0 * i as f32) * d;
+            p.side_item(rect(10.0 * d, y, side - 10.0 * d, y + 38.0 * d), tab)?;
+        }
+        let foot = rect(10.0 * d, canvas.height - 46.0 * d, side - 10.0 * d, canvas.height - 12.0 * d);
+        if p.is_hot(&author) {
+            canvas.round_box(foot, 9.0, t.raised, 0.5);
+        }
+        p.signature(20.0 * d, foot.top + 8.0 * d, 13.0)?;
+        p.spots.push((foot, author));
+        Ok(p)
+    }
+
+    fn d(&self) -> f32 {
+        self.canvas.dpi
+    }
+
+    pub fn is_hot(&self, action: &A) -> bool {
+        self.hot.as_ref() == Some(action)
+    }
+
+    /// A line of a side bar: a symbol and a name.
+    pub fn side_item(&mut self, area: Rect, item: &TabItem<A>) -> Result<()> {
+        let (d, t, c) = (self.d(), self.canvas.theme, self.canvas);
+        let hot = self.is_hot(&item.action);
+        if item.open || hot {
+            c.round_box(area, 9.0, t.raised, if item.open { 1.0 } else { 0.5 });
+        }
+        let ink = if item.open { t.text } else { t.dim };
+        let symbol = rect(area.left + 4.0 * d, area.top, area.left + 36.0 * d, area.bottom);
+        c.symbol(item.symbol, symbol, 15.0, if item.open { t.accent } else { ink })?;
+        let name = rect(area.left + 42.0 * d, area.top, area.right - 6.0 * d, area.bottom);
+        c.line_in(item.name, name, 14.0, item.open, Align::Left, ink)?;
+        self.spots.push((area, item.action.clone()));
+        Ok(())
+    }
+
+    /// The button in the top right corner that closes a page.
+    pub fn close(&mut self, top: f32, action: A) -> Result<()> {
+        let (d, t, c) = (self.d(), self.canvas.theme, self.canvas);
+        let area = rect(c.width - 46.0 * d, top + 14.0 * d, c.width - 14.0 * d, top + 46.0 * d);
+        if self.is_hot(&action) {
+            c.round_box(area, 9.0, t.raised, 1.0);
+        }
+        c.symbol("\u{E711}", area, 13.0, t.dim)?;
+        self.spots.push((area, action));
+        Ok(())
+    }
+
+    /// "Made by Akulav" and a red heart.
+    pub fn signature(&self, x: f32, y: f32, size: f32) -> Result<()> {
+        let (words, t, d) = ("Made by Akulav", self.canvas.theme, self.d());
+        self.canvas.text(words, x, y, 400.0 * d, size, true, t.text)?;
+        let width = self.canvas.measure(words, size, true)?;
+        self.canvas.text("♥", x + width + size * 0.4 * d, y, 60.0 * d, size, true, t.heart)?;
+        Ok(())
+    }
+
+    pub fn title(&mut self, title: &str) -> Result<()> {
+        let y = self.y - 4.0 * self.d();
+        self.canvas.text(title, self.left, y, self.right - self.left, 20.0, true, self.canvas.theme.text)?;
+        self.y += 38.0 * self.d();
+        Ok(())
+    }
+
+    /// A card with a title and an explanation; `room` is left free on the right. Returns the card.
+    pub fn card(&mut self, title: &str, detail: &str, room: f32) -> Result<Rect> {
+        let (d, t) = (self.d(), self.canvas.theme);
+        let width = self.right - self.left - (32.0 + room) * d;
+        let height = self.canvas.measure_height(detail, 13.0, width)? + 52.0 * d;
+        let area = rect(self.left, self.y, self.right, self.y + height.round());
+        self.canvas.round_box(area, 12.0, t.surface, 1.0);
+        self.canvas.text(title, self.left + 16.0 * d, self.y + 13.0 * d, width, 14.0, true, t.text)?;
+        self.canvas.text(detail, self.left + 16.0 * d, self.y + 35.0 * d, width, 13.0, false, t.dim)?;
+        self.y = area.bottom + 8.0 * d;
+        Ok(area)
+    }
+
+    pub fn ring(&self, area: Rect, radius: f32, action: &A) {
+        if self.is_hot(action) {
+            let o = 3.0 * self.d();
+            let ring = rect(area.left - o, area.top - o, area.right + o, area.bottom + o);
+            self.canvas.outline(ring, radius + 3.0, self.canvas.theme.dim);
+        }
+    }
+
+    /// A card with a switch. The whole card can be pressed.
+    pub fn switch(&mut self, title: &str, detail: &str, on: bool, action: A) -> Result<()> {
+        let card = self.card(title, detail, 60.0)?;
+        let (d, t) = (self.d(), self.canvas.theme);
+        let y = (card.top + card.bottom) / 2.0;
+        let area = rect(card.right - 60.0 * d, y - 12.0 * d, card.right - 16.0 * d, y + 12.0 * d);
+        self.ring(area, 12.0, &action);
+        self.canvas.round_box(area, 12.0, if on { t.accent } else { t.raised }, 1.0);
+        let x = if on { area.right - 12.0 * d } else { area.left + 12.0 * d };
+        self.canvas.circle(x, y, 8.0 * d, if on { t.on_accent } else { t.dim });
+        self.spots.push((card, action));
+        Ok(())
+    }
+
+    /// A card with a few choices next to each other.
+    pub fn choice(&mut self, title: &str, detail: &str, choices: &[(&str, bool, A)]) -> Result<()> {
+        let (d, t) = (self.d(), self.canvas.theme);
+        let each = if choices.len() > 2 { 76.0 } else { 92.0 };
+        let card = self.card(title, detail, each * choices.len() as f32 + 16.0)?;
+        let y = (card.top + card.bottom) / 2.0;
+        let right = card.right - 16.0 * d;
+        let whole = rect(right - each * d * choices.len() as f32, y - 16.0 * d, right, y + 16.0 * d);
+        self.canvas.round_box(whole, 10.0, t.raised, 1.0);
+        for (i, (name, chosen, action)) in choices.iter().enumerate() {
+            let left = whole.left + each * d * i as f32;
+            let area = rect(left, whole.top, left + each * d, whole.bottom);
+            if *chosen {
+                self.canvas.round_box(area, 10.0, t.accent, 1.0);
+            }
+            self.ring(area, 10.0, action);
+            let ink = if *chosen { t.on_accent } else { t.text };
+            self.canvas.line_in(name, area, 13.0, true, Align::Centre, ink)?;
+            self.spots.push((area, action.clone()));
+        }
+        Ok(())
+    }
+
+    /// The light or dark card every app has.
+    pub fn theme(&mut self, action: impl Fn(Choice) -> A) -> Result<()> {
+        let now = Choice::load();
+        let choice = |name, c| (name, now == c, action(c));
+        self.choice(
+            "Theme",
+            "For all Fast Apps. System follows Windows.",
+            &[choice("System", Choice::System), choice("Light", Choice::Light), choice("Dark", Choice::Dark)],
+        )
+    }
+
+    pub fn button_width(&self, text: &str) -> Result<f32> {
+        Ok(self.canvas.measure(text, 13.0, true)? + 36.0 * self.d())
+    }
+
+    /// Returns where the next button goes.
+    pub fn button(&mut self, text: &str, left: f32, top: f32, accent: bool, action: A) -> Result<f32> {
+        let (d, t) = (self.d(), self.canvas.theme);
+        let area = rect(left, top, left + self.button_width(text)?, top + 34.0 * d);
+        self.ring(area, 10.0, &action);
+        self.canvas.round_box(area, 10.0, if accent { t.accent } else { t.raised }, 1.0);
+        self.canvas.line_in(text, area, 13.0, true, Align::Centre, if accent { t.on_accent } else { t.text })?;
+        self.spots.push((area, action));
+        Ok(area.right + 10.0 * d)
+    }
+
+    /// A card with buttons at its right edge, the first one leftmost.
+    pub fn card_buttons(&mut self, title: &str, detail: &str, buttons: &[(&str, bool, A)]) -> Result<Rect> {
+        let d = self.d();
+        let mut width = 0.0;
+        for b in buttons {
+            width += self.button_width(b.0)? + 10.0 * d;
+        }
+        let card = self.card(title, detail, width / d)?;
+        let (mut x, top) = (card.right - width - 6.0 * d, (card.top + card.bottom) / 2.0 - 17.0 * d);
+        for (text, accent, action) in buttons {
+            x = self.button(text, x, top, *accent, action.clone())?;
+        }
+        Ok(card)
+    }
+
+    /// A thin bar that is filled up to a part between 0 and 1.
+    pub fn bar(&self, area: Rect, part: f32, rgb: u32) {
+        let radius = (area.bottom - area.top) / 2.0 / self.d();
+        self.canvas.round_box(area, radius, self.canvas.theme.raised, 1.0);
+        let filled =
+            rect(area.left, area.top, area.left + (area.right - area.left) * part.clamp(0.0, 1.0), area.bottom);
+        if filled.right > filled.left {
+            self.canvas.round_box(filled, radius, rgb, 1.0);
+        }
+    }
+
+    /// The search service: what it does, and the buttons to turn it on, off and to remove it.
+    pub fn service(&mut self, state: &service::State, busy: bool, action: impl Fn(service::Job) -> A) -> Result<()> {
+        use service::{Job, State};
+        let b = |name, accent, job| (name, accent, action(job));
+        let (detail, buttons) = match state {
+            _ if busy => ("One moment…".to_string(), vec![]),
+            State::Missing => (
+                "Not installed. The service keeps the names, sizes and dates of all files in memory, so every search \
+                 answers while you type. Windows asks for your permission once."
+                    .into(),
+                vec![b("Turn on", true, Job::Install)],
+            ),
+            State::Stopped => (
+                "Stopped. It uses nothing now and stays off until you start it or restart Windows.".into(),
+                vec![b("Start", true, Job::Start), b("Remove", false, Job::Remove)],
+            ),
+            State::Working => ("Starting or stopping…".into(), vec![]),
+            State::Running(status) => {
+                (status.describe(), vec![b("Stop", false, Job::Stop), b("Remove", false, Job::Remove)])
+            }
+        };
+        self.card_buttons("Instant search", &detail, &buttons)?;
+        if let State::Running(status) = state
+            && status.version != VERSION
+            && !busy
+        {
+            let detail = format!("The service is version {}, the apps are {VERSION}.", status.version);
+            self.card_buttons("Update the service", &detail, &[b("Update", true, Job::Install)])?;
+        }
+        Ok(())
+    }
+
+    /// The last tab of every app's settings. `actions`: Akulav on GitHub, the project's page, the launcher.
+    pub fn about(&mut self, name: &str, what: &str, thanks: &str, icon: Option<&Image>, actions: [A; 3]) -> Result<()> {
+        let (d, t, c) = (self.d(), self.canvas.theme, self.canvas);
+        let (left, width, top) = (self.left, self.right - self.left, self.y + 12.0 * d);
+        if let Some(icon) = icon {
+            c.draw_image(icon, rect(left, top, left + 88.0 * d, top + 88.0 * d), 1.0);
+        }
+        let x = left + 108.0 * d;
+        c.text(name, x, top + 4.0 * d, width, 24.0, true, t.text)?;
+        c.text(&format!("Version {VERSION}, part of Fast Apps"), x, top + 38.0 * d, width, 14.0, false, t.dim)?;
+        self.signature(x, top + 60.0 * d, 16.0)?;
+        self.y = top + 112.0 * d;
+        self.card(what, "No ads, no telemetry, no account. Written in Rust, drawn by your graphics card.", 0.0)?;
+        self.card("Thanks to", thanks, 0.0)?;
+        let y = self.y + 8.0 * d;
+        let [author, project, launcher] = actions;
+        let next = self.button("Akulav on GitHub", left, y, true, author)?;
+        let next = self.button("Project page", next, y, false, project)?;
+        self.button("Updates and other apps", next, y, false, launcher)?;
+        c.text("© 2026 Akulav. Source-available.", left, y + 48.0 * d, width, 12.0, false, t.dim)?;
+        Ok(())
+    }
+}

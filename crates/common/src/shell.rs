@@ -1,0 +1,240 @@
+//! Windows things several apps need: opening, the recycle bin, the clipboard, icons.
+
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::FileSystem::{
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+};
+use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::*;
+use windows::Win32::System::Memory::*;
+use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, INFINITE, WaitForSingleObject,
+};
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, PCWSTR, Result, w};
+
+/// Opens a web page, a file or a folder with the app Windows has for it.
+pub fn open(address: &str) {
+    unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(address), None, None, SW_SHOWNORMAL) };
+}
+
+/// Moves files to the recycle bin; Windows asks first only where there is none. True if they are gone.
+pub fn recycle(hwnd: HWND, paths: &[PathBuf]) -> bool {
+    let from: Vec<u16> = paths.iter().flat_map(|p| p.as_os_str().encode_wide().chain([0])).chain([0]).collect();
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd,
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(from.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING).0 as u16,
+        ..Default::default()
+    };
+    unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
+}
+
+pub fn show_in_folder(path: &Path) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let item = ILCreateFromPathW(&HSTRING::from(path));
+        if !item.is_null() {
+            let _ = SHOpenFolderAndSelectItems(item, None, 0);
+            ILFree(Some(item));
+        }
+    }
+}
+
+/// Runs a program as administrator, after Windows asked the user, and waits for it. None if they said no.
+pub fn run_elevated(program: &Path, arguments: &str) -> Option<u32> {
+    let (file, arguments) = (HSTRING::from(program), HSTRING::from(arguments));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(arguments.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    unsafe {
+        ShellExecuteExW(&mut info).ok()?;
+        let mut code = 1;
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let _ = GetExitCodeProcess(info.hProcess, &mut code);
+        let _ = CloseHandle(info.hProcess);
+        Some(code)
+    }
+}
+
+/// Runs `fill` with an empty, open clipboard.
+pub fn set_clipboard(owner: Option<HWND>, fill: impl FnOnce() -> Result<()>) -> Result<()> {
+    unsafe {
+        OpenClipboard(owner)?;
+        let done = EmptyClipboard().and_then(|_| fill());
+        let _ = CloseClipboard();
+        done
+    }
+}
+
+/// Puts data on the clipboard opened by `set_clipboard`.
+pub fn put(format: u32, data: &[u8]) -> Result<()> {
+    unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, data.len())?;
+        let target = GlobalLock(memory);
+        if target.is_null() {
+            return Err(windows::core::Error::from_thread());
+        }
+        std::ptr::copy_nonoverlapping(data.as_ptr(), target.cast(), data.len());
+        let _ = GlobalUnlock(memory);
+        SetClipboardData(format, Some(HANDLE(memory.0)))?; // the clipboard owns it now
+        Ok(())
+    }
+}
+
+pub fn copy_text(text: &str) {
+    let data: Vec<u8> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    let _ = set_clipboard(None, || put(CF_UNICODETEXT.0 as u32, &data));
+}
+
+/// The bytes of one format on the clipboard.
+pub fn clipboard(format: u32) -> Option<Vec<u8>> {
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let data = GetClipboardData(format).ok().and_then(|handle| {
+            let memory = windows::Win32::Foundation::HGLOBAL(handle.0);
+            let source = GlobalLock(memory);
+            if source.is_null() {
+                return None;
+            }
+            let data = std::slice::from_raw_parts(source.cast::<u8>(), GlobalSize(memory)).to_vec();
+            let _ = GlobalUnlock(memory);
+            Some(data)
+        });
+        let _ = CloseClipboard();
+        data
+    }
+}
+
+pub fn clipboard_text() -> Option<String> {
+    let data = clipboard(CF_UNICODETEXT.0 as u32)?;
+    let text: Vec<u16> =
+        data.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).take_while(|c| *c != 0).collect();
+    Some(String::from_utf16_lossy(&text))
+}
+
+/// The data of a CF_HDROP: files on their way through the clipboard.
+pub fn file_list(paths: &[PathBuf]) -> Vec<u8> {
+    // DROPFILES: offset of the names, a point and a flag we leave at 0, "the names are UTF-16"
+    let mut data: Vec<u8> = [20u32, 0, 0, 0, 1].iter().flat_map(|v| v.to_le_bytes()).collect();
+    for path in paths {
+        data.extend(path.as_os_str().encode_wide().chain([0]).flat_map(u16::to_le_bytes));
+    }
+    data.extend([0, 0]);
+    data
+}
+
+/// Width, height and BGRA pixels multiplied by their alpha.
+pub type Pixels = (u32, u32, Vec<u8>);
+
+/// The pixels of a bitmap. One without any transparency information becomes opaque.
+pub fn bitmap_pixels(bitmap: HBITMAP) -> Option<Pixels> {
+    unsafe {
+        let mut info = BITMAP::default();
+        let size = size_of::<BITMAP>() as i32;
+        (GetObjectW(HGDIOBJ(bitmap.0), size, Some((&raw mut info).cast())) != 0).then_some(())?;
+        let (width, height) = (info.bmWidth, info.bmHeight.abs());
+        let mut header = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height, // from the top
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        let screen = GetDC(None);
+        let target = Some(pixels.as_mut_ptr().cast());
+        let lines = GetDIBits(screen, bitmap, 0, height as u32, target, &mut header, DIB_RGB_COLORS);
+        ReleaseDC(None, screen);
+        (lines == height).then_some(())?;
+        let pixel = pixels.as_chunks_mut::<4>().0;
+        if pixel.iter().all(|p| p[3] == 0) {
+            pixel.iter_mut().for_each(|p| p[3] = 255);
+        }
+        Some((width as u32, height as u32, pixels))
+    }
+}
+
+/// The pixels of an icon.
+pub fn icon_pixels(icon: HICON) -> Option<Pixels> {
+    unsafe {
+        let mut info = ICONINFO::default();
+        GetIconInfo(icon, &mut info).ok()?;
+        let pixels = bitmap_pixels(info.hbmColor);
+        let _ = DeleteObject(HGDIOBJ(info.hbmColor.0));
+        let _ = DeleteObject(HGDIOBJ(info.hbmMask.0));
+        let (w, h, mut data) = pixels?;
+        for p in data.as_chunks_mut::<4>().0 {
+            let a = p[3] as u32;
+            (0..3).for_each(|i| p[i] = (p[i] as u32 * a / 255) as u8);
+        }
+        Some((w, h, data))
+    }
+}
+
+/// The room left on the drive a folder is on.
+pub fn free_space(folder: &Path) -> Option<u64> {
+    let mut free = 0;
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(folder), Some(&mut free), None, None) }.ok()?;
+    Some(free)
+}
+
+/// A drive, for lists of drives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drive {
+    /// "C:\\"
+    pub path: PathBuf,
+    pub label: String,
+    pub total: u64,
+    pub free: u64,
+    pub removable: bool,
+}
+
+/// The drives there are now. Asking a sleeping network drive can take seconds: not for a window's thread.
+pub fn drives() -> Vec<Drive> {
+    const REMOVABLE: u32 = 2;
+    let mask = unsafe { GetLogicalDrives() };
+    let letters = (0..26u8).filter(|i| mask >> i & 1 == 1).map(|i| format!("{}:\\", (b'A' + i) as char));
+    let drive = |path: String| {
+        let (name, mut label) = (HSTRING::from(&path), [0u16; 64]);
+        let (mut total, mut free) = (0, 0);
+        unsafe {
+            // an empty card reader has no size
+            GetDiskFreeSpaceExW(&name, Some(&mut free), Some(&mut total), None).ok()?;
+            let _ = GetVolumeInformationW(&name, Some(&mut label), None, None, None, None);
+            let label = String::from_utf16_lossy(&label).trim_end_matches('\0').to_string();
+            let removable = GetDriveTypeW(&name) == REMOVABLE;
+            let label = if label.is_empty() { "Drive".into() } else { label };
+            Some(Drive { path: path.into(), label, total, free, removable })
+        }
+    };
+    letters.filter_map(drive).collect()
+}
+
+/// Milliseconds since Windows started this program, for measuring.
+pub fn since_launch() -> f64 {
+    let mut times = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    let _ = unsafe { GetProcessTimes(GetCurrentProcess(), created, exited, kernel, user) };
+    let now = unsafe { GetSystemTimePreciseAsFileTime() };
+    let ticks = |t: FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
+    ticks(now).saturating_sub(ticks(*created)) as f64 / 10_000.0
+}

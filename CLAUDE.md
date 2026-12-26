@@ -1,30 +1,35 @@
 # CLAUDE.md
 
-Notes for AI coding assistants working on Fast Photo Viewer (made by Akulav).
+Notes for AI coding assistants working on Fast Apps (made by Akulav).
 
 ## What this is
 
-A photo viewer for Windows x64: Rust, Win32, Direct3D 11 / Direct2D, no UI framework. See `docs/ARCHITECTURE.md`.
+Small, fast apps for Windows x64: Rust, Win32, Direct3D 11 / Direct2D, no UI framework. A workspace with one shared library (`crates/common`) and five programs (`apps/`): the launcher, Fast Photo Viewer, Fast Files, Fast Disk Space and Fast Search (index, Windows service, command line). See `docs/ARCHITECTURE.md` and `docs/SEARCH.md`.
 
 ## Rules
 
-- **Fast and small first.** Measure with `scripts\benchmark.ps1 <folder> -Compare <old exe>` before and after a change to start-up, decoding or drawing. Nothing slow on the window's thread.
-- **Basic features only.** Turning and cropping are the only edits, always saved as a new file (`src/edit.rs`): never write to the original. No library, tags, accounts or telemetry. The only network access is the update check in `src/update.rs`.
+- **Fast and small first.** Measure before and after a change to start-up, decoding, listing, searching or drawing: `scripts\benchmark.ps1 <folder> -Compare <old exe>` for photos, `--time <folder>` for Fast Files and Fast Disk Space, `fast-search bench <words>`. Nothing slow on a window's thread: use `cx.poster.run`.
+- **Basic features only.** No library, tags, accounts or telemetry. The only network access is the update check in `crates/common/src/update.rs`.
+- **Never lose a file.** Photos: turning and cropping are the only edits, always saved as a new file (`edit.rs`). Files: everything goes through Windows' `IFileOperation`; deleting means the recycle bin unless the user holds `Shift`; undo never overwrites.
+- **The search service** opens no files, writes nothing to the disk, has no network code, and shows users only what they may list themselves (`server.rs`). It must stay easy to stop and to remove. Its program runs from `Program Files`, never from a folder users can write to. A changed message means a new `PROTOCOL`.
 - **Decoders are Rust**, with a licence that fits (MIT, Apache, BSD, Zlib; not GPL or AGPL). C code only as what Windows already ships.
-- Anything that shows another window or resizes this one runs outside `with(...)` in `main.rs`: Windows calls back into the window procedure.
-- A new extension goes into `EXTENSIONS` in `src/decode.rs` **and** `installer/fast-photo-viewer.iss` (a test compares them).
-- Plain language in the UI and docs. Never change the setup's AppId.
+- Anything that shows another window, a menu or a dialog, or resizes this one, runs through `cx.later` (in the photo viewer's `main.rs`: outside `with(...)`): Windows calls back into the window procedure.
+- Colours come from the theme, and everything is checked in dark and in light.
+- A new photo extension goes into `EXTENSIONS` in `apps/photo-viewer/src/decode.rs` **and** `installer/fast-apps.iss` (a test compares them).
+- Plain language in the UI and docs. Never change the setup's AppId or the names of the release files.
 - Don't write or forge `UserChoice` to become the default app: Windows protects it, and security software flags it.
-- Keep "made with ♥ by Akulav" in the menu and the README.
+- Keep "made with ♥ by Akulav" in the apps and the README.
 
 ## Commands
 
 ```powershell
-cargo test
-cargo clippy --all-targets -- -D warnings
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
 cargo build --release
-cargo run --example icons    # after editing assets/icon.svg
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\fast-photo-viewer.iss
+cargo run -p fast-photo-viewer --example icons    # after editing assets/icons/*.svg
+target\release\fast-search.exe run D:\folder      # try the search without installing the service
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\fast-apps.iss
 ```
 
 ## Release

@@ -1,8 +1,23 @@
 # Changelog
 
-All notable changes to Fast Photo Viewer are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
+All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Photo Viewer alone. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+Fast Photo Viewer becomes **Fast Apps**: four apps and a launcher, in one setup.
+
+### Added
+
+- **Fast Files**, a file explorer: tabs, search, sizes of folders, thumbnails, undo, and a right-click menu that opens at once. Preview, renaming many at once, packing and unpacking ZIP. One switch puts it in Explorer's place, `Win+E` included.
+- **Fast Search**, an index of every file name in memory, kept up to date by a Windows service, and a command line for it. Off until you turn it on; one click stops it, another removes it.
+- **Fast Disk Space**, a map of what fills a disk.
+- **Fast Apps**, the launcher: starts the apps, updates them all together, adds those left out, and looks after the search service.
+- **Light theme.** All apps follow Windows, or one choice for all of them.
+
+### Changed
+
+- The project is called `fast-apps` now, and so are its release files. **Copies of Fast Photo Viewer up to 1.2.0 don't find this update by themselves:** download the setup once. It replaces the old copy and keeps its settings.
+- Updates of Fast Photo Viewer moved from its settings to the launcher. The switch for the daily check is there too, on again at first.
 
 ## [1.2.0] - 2026-12-23
 

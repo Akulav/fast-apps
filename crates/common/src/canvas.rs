@@ -1,0 +1,477 @@
+//! Drawing on the graphics card: Direct2D on a Direct3D 11 swap chain, text by DirectWrite. Used by a window's thread.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use windows::Win32::Foundation::{HMODULE, HWND};
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Direct3D::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
+use windows::Win32::UI::WindowsAndMessaging::{CreateIconFromResourceEx, DestroyIcon, LR_DEFAULTCOLOR};
+use windows::core::{Interface, Result, w};
+use windows_numerics::{Matrix3x2, Vector2};
+
+use crate::theme::Theme;
+
+pub type Rect = D2D_RECT_F;
+
+pub fn rect(left: f32, top: f32, right: f32, bottom: f32) -> Rect {
+    Rect { left, top, right, bottom }
+}
+
+pub fn inside(r: &Rect, x: f32, y: f32) -> bool {
+    (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)
+}
+
+/// Makes a box smaller on all sides.
+pub fn inset(r: Rect, by: f32) -> Rect {
+    rect(r.left + by, r.top + by, r.right - by, r.bottom - by)
+}
+
+/// sRGB to linear light.
+pub fn linear(v: f32) -> f32 {
+    if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+pub fn color(rgb: u32, a: f32) -> D2D1_COLOR_F {
+    let c = |shift: u32| (rgb >> shift & 255) as f32 / 255.0;
+    D2D1_COLOR_F { r: c(16), g: c(8), b: c(0), a }
+}
+
+/// The graphics device. The software renderer is for PCs without a usable graphics driver.
+pub fn device() -> Result<ID3D11Device> {
+    let create = |kind| {
+        let mut device = None;
+        let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
+        let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        let (none, version) = (HMODULE::default(), D3D11_SDK_VERSION);
+        unsafe {
+            D3D11CreateDevice(None, kind, none, flags, Some(&levels), version, Some(&mut device), None, None)?;
+        }
+        Ok(device.unwrap())
+    };
+    create(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| create(D3D_DRIVER_TYPE_WARP))
+}
+
+/// How a text is written.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Font {
+    /// In hundredths of a pixel.
+    size: u32,
+    bold: bool,
+    symbols: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Align {
+    Left,
+    Centre,
+    Right,
+}
+
+/// A small picture on the graphics card, such as an icon.
+#[derive(Clone)]
+pub struct Image {
+    bitmap: ID2D1Bitmap1,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// The window's drawing surface.
+pub struct Canvas {
+    pub context: ID2D1DeviceContext,
+    pub swapchain: IDXGISwapChain1,
+    write: IDWriteFactory,
+    brush: ID2D1SolidColorBrush,
+    formats: RefCell<HashMap<Font, IDWriteTextFormat>>,
+    dots: RefCell<HashMap<Font, IDWriteInlineObject>>,
+    pub width: f32,
+    pub height: f32,
+    /// 1 at 96 dpi.
+    pub dpi: f32,
+    pub theme: Theme,
+    /// Set while the window is composed in HDR: how bright white is.
+    pub white: Option<f32>,
+}
+
+pub fn bitmap_properties(
+    format: DXGI_FORMAT,
+    alpha: D2D1_ALPHA_MODE,
+    options: D2D1_BITMAP_OPTIONS,
+) -> D2D1_BITMAP_PROPERTIES1 {
+    D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT { format, alphaMode: alpha },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        bitmapOptions: options,
+        ..Default::default()
+    }
+}
+
+impl Canvas {
+    pub fn new(device: &ID3D11Device, hwnd: HWND, width: u32, height: u32, dpi: f32, theme: Theme) -> Result<Self> {
+        unsafe {
+            let dxgi: IDXGIDevice1 = device.cast()?;
+            dxgi.SetMaximumFrameLatency(1)?; // the newest mouse position, not one from three frames ago
+            let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: width.max(1),
+                Height: height.max(1),
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_NONE,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+                ..Default::default()
+            };
+            let swapchain = factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, None)?;
+            factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)?;
+
+            let d2d: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let context = d2d.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            context.SetUnitMode(D2D1_UNIT_MODE_PIXELS);
+            // straight edges on whole pixels: no seam between the tiles of a huge picture
+            context.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let brush = context.CreateSolidColorBrush(&color(theme.text, 1.0), None)?;
+            let write = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let mut canvas = Canvas {
+                context,
+                swapchain,
+                write,
+                brush,
+                formats: Default::default(),
+                dots: Default::default(),
+                width: width as f32,
+                height: height as f32,
+                dpi,
+                theme,
+                white: None,
+            };
+            canvas.attach()?;
+            Ok(canvas)
+        }
+    }
+
+    /// Points Direct2D at the window's back buffer.
+    fn attach(&mut self) -> Result<()> {
+        let props = bitmap_properties(
+            self.format(),
+            D2D1_ALPHA_MODE_IGNORE,
+            D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        );
+        unsafe {
+            let surface: IDXGISurface = self.swapchain.GetBuffer(0)?;
+            let target = self.context.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
+            self.context.SetTarget(&target);
+        }
+        Ok(())
+    }
+
+    fn format(&self) -> DXGI_FORMAT {
+        if self.white.is_some() { DXGI_FORMAT_R16G16B16A16_FLOAT } else { DXGI_FORMAT_B8G8R8A8_UNORM }
+    }
+
+    /// Switches the window to HDR and back; `white` is how bright white is. Normal content keeps the smaller, faster
+    /// format.
+    pub fn compose_hdr(&mut self, white: Option<f32>) -> Result<()> {
+        if self.white == white {
+            return Ok(());
+        }
+        let other_format = self.white.is_some() != white.is_some();
+        self.white = white;
+        if other_format {
+            let space = if white.is_some() {
+                DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
+            } else {
+                DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+            };
+            unsafe {
+                self.context.SetTarget(None);
+                let (w, h) = (self.width as u32, self.height as u32);
+                self.swapchain.ResizeBuffers(0, w, h, self.format(), DXGI_SWAP_CHAIN_FLAG(0))?;
+                self.swapchain.cast::<IDXGISwapChain3>()?.SetColorSpace1(space)?;
+            }
+            self.attach()?;
+        }
+        Ok(())
+    }
+
+    /// A theme colour as the window needs it now.
+    fn color(&self, rgb: u32, a: f32) -> D2D1_COLOR_F {
+        let c = color(rgb, a);
+        match self.white {
+            Some(white) => D2D1_COLOR_F { r: linear(c.r) * white, g: linear(c.g) * white, b: linear(c.b) * white, a },
+            None => c,
+        }
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
+        let (width, height) = (width.max(1), height.max(1));
+        if (width as f32, height as f32) == (self.width, self.height) {
+            return Ok(());
+        }
+        (self.width, self.height) = (width as f32, height as f32);
+        unsafe {
+            self.context.SetTarget(None);
+            self.swapchain.ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+        }
+        self.attach()
+    }
+
+    pub fn begin(&self, background: u32) {
+        unsafe {
+            self.context.BeginDraw();
+            self.context.SetTransform(&Matrix3x2::identity());
+            self.context.Clear(Some(&self.color(background, 1.0)));
+        }
+    }
+
+    pub fn end(&self) -> Result<()> {
+        unsafe {
+            self.context.EndDraw(None, None)?;
+            self.swapchain.Present(1, DXGI_PRESENT(0)).ok()
+        }
+    }
+
+    pub fn paint(&self, rgb: u32, a: f32) -> &ID2D1SolidColorBrush {
+        unsafe { self.brush.SetColor(&self.color(rgb, a)) };
+        &self.brush
+    }
+
+    // ---- shapes ----
+
+    /// Runs with smooth edges.
+    pub fn smooth(&self, draw: impl FnOnce()) {
+        unsafe { self.context.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+        draw();
+        unsafe { self.context.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED) };
+    }
+
+    pub fn fill(&self, r: Rect, rgb: u32, a: f32) {
+        unsafe { self.context.FillRectangle(&r, self.paint(rgb, a)) };
+    }
+
+    pub fn round_box(&self, r: Rect, radius: f32, rgb: u32, a: f32) {
+        let radius = radius * self.dpi;
+        let shape = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+        self.smooth(|| unsafe { self.context.FillRoundedRectangle(&shape, self.paint(rgb, a)) });
+    }
+
+    /// A thin outline around a box.
+    pub fn outline(&self, r: Rect, radius: f32, rgb: u32) {
+        let (radius, width) = (radius * self.dpi, 1.5 * self.dpi);
+        let shape = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+        self.smooth(|| unsafe { self.context.DrawRoundedRectangle(&shape, self.paint(rgb, 1.0), width, None) });
+    }
+
+    pub fn circle(&self, x: f32, y: f32, radius: f32, rgb: u32) {
+        let circle = D2D1_ELLIPSE { point: Vector2 { x, y }, radiusX: radius, radiusY: radius };
+        self.smooth(|| unsafe { self.context.FillEllipse(&circle, self.paint(rgb, 1.0)) });
+    }
+
+    pub fn line(&self, from: (f32, f32), to: (f32, f32), width: f32, rgb: u32) {
+        let point = |p: (f32, f32)| Vector2 { x: p.0, y: p.1 };
+        self.smooth(|| unsafe {
+            self.context.DrawLine(point(from), point(to), self.paint(rgb, 1.0), width * self.dpi, None)
+        });
+    }
+
+    /// Nothing drawn meanwhile leaves the box.
+    pub fn clipped<R>(&self, r: Rect, draw: impl FnOnce() -> R) -> R {
+        unsafe { self.context.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED) };
+        let result = draw();
+        unsafe { self.context.PopAxisAlignedClip() };
+        result
+    }
+
+    // ---- text ----
+
+    fn font(&self, size: f32, bold: bool, symbols: bool) -> Result<(Font, IDWriteTextFormat)> {
+        let font = Font { size: (size * self.dpi * 100.0) as u32, bold, symbols };
+        if let Some(format) = self.formats.borrow().get(&font) {
+            return Ok((font, format.clone()));
+        }
+        let weight = if bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
+        let family = if symbols { w!("Segoe MDL2 Assets") } else { w!("Segoe UI") };
+        let (style, stretch) = (DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL);
+        let format =
+            unsafe { self.write.CreateTextFormat(family, None, weight, style, stretch, size * self.dpi, w!("en-us"))? };
+        self.formats.borrow_mut().insert(font, format.clone());
+        Ok((font, format))
+    }
+
+    /// Text laid out to a width, for measuring and drawing.
+    pub fn layout(&self, text: &str, size: f32, bold: bool, width: f32) -> Result<IDWriteTextLayout> {
+        let text: Vec<u16> = text.encode_utf16().collect();
+        let (_, format) = self.font(size, bold, false)?;
+        unsafe { self.write.CreateTextLayout(&text, &format, width.max(0.0), 10000.0) }
+    }
+
+    pub fn draw_layout(&self, layout: &IDWriteTextLayout, x: f32, y: f32, rgb: u32) {
+        let at = Vector2 { x, y };
+        unsafe { self.context.DrawTextLayout(at, layout, self.paint(rgb, 1.0), D2D1_DRAW_TEXT_OPTIONS_NONE) };
+    }
+
+    /// Text with its top-left corner at a point, wrapped to a width. Returns its height.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text(&self, text: &str, x: f32, y: f32, width: f32, size: f32, bold: bool, rgb: u32) -> Result<f32> {
+        let layout = self.layout(text, size, bold, width)?;
+        self.draw_layout(&layout, x.round(), y.round(), rgb);
+        Ok(metrics(&layout)?.height)
+    }
+
+    /// One line of text in the vertical middle of a box, cut off with "…" where it doesn't fit.
+    pub fn line_in(&self, text: &str, r: Rect, size: f32, bold: bool, align: Align, rgb: u32) -> Result<()> {
+        let width = r.right - r.left;
+        if width < 1.0 || text.is_empty() {
+            return Ok(());
+        }
+        let layout = self.layout(text, size, bold, width)?;
+        let (font, format) = self.font(size, bold, false)?;
+        unsafe {
+            layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            let trimming = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() };
+            let known = self.dots.borrow().get(&font).cloned();
+            let dots = match known {
+                Some(dots) => dots,
+                None => {
+                    let dots = self.write.CreateEllipsisTrimmingSign(&format)?;
+                    self.dots.borrow_mut().insert(font, dots.clone());
+                    dots
+                }
+            };
+            layout.SetTrimming(&trimming, &dots)?;
+            layout.SetTextAlignment(match align {
+                Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+                Align::Centre => DWRITE_TEXT_ALIGNMENT_CENTER,
+                Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+            })?;
+        }
+        let height = metrics(&layout)?.height;
+        self.draw_layout(&layout, r.left.round(), ((r.top + r.bottom - height) / 2.0).round(), rgb);
+        Ok(())
+    }
+
+    /// How wide a line of text is.
+    pub fn measure(&self, text: &str, size: f32, bold: bool) -> Result<f32> {
+        Ok(metrics(&self.layout(text, size, bold, 100_000.0)?)?.widthIncludingTrailingWhitespace.ceil())
+    }
+
+    /// How high a text is, wrapped to a width.
+    pub fn measure_height(&self, text: &str, size: f32, width: f32) -> Result<f32> {
+        Ok(metrics(&self.layout(text, size, false, width)?)?.height.ceil())
+    }
+
+    /// One of Windows' own symbols, in the middle of a box.
+    pub fn symbol(&self, symbol: &str, r: Rect, size: f32, rgb: u32) -> Result<()> {
+        let text: Vec<u16> = symbol.encode_utf16().collect();
+        let (_, format) = self.font(size, false, true)?;
+        let layout = unsafe { self.write.CreateTextLayout(&text, &format, r.right - r.left, 1000.0)? };
+        unsafe { layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)? };
+        let height = metrics(&layout)?.height;
+        self.draw_layout(&layout, r.left, ((r.top + r.bottom - height) / 2.0).round(), rgb);
+        Ok(())
+    }
+
+    /// A title and a line of text in the middle of a box.
+    pub fn message(&self, area: Rect, title: &str, body: &str) -> Result<()> {
+        let room = area.right - area.left;
+        let width = (room - 48.0 * self.dpi).clamp(1.0, 640.0 * self.dpi);
+        let x = (area.left + (room - width) / 2.0).round();
+        let mut y = ((area.top + area.bottom) / 2.0 - 34.0 * self.dpi).round();
+        for (text, size, bold, rgb) in [(title, 20.0, true, self.theme.text), (body, 14.0, false, self.theme.dim)] {
+            let layout = self.layout(text, size, bold, width)?;
+            unsafe { layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)? };
+            self.draw_layout(&layout, x, y, rgb);
+            y += (metrics(&layout)?.height + 8.0 * self.dpi).round();
+        }
+        Ok(())
+    }
+
+    /// A two-column list on a card in the middle, such as the keys.
+    pub fn list(&self, rows: &[(&str, &str)], column: f32) -> Result<()> {
+        let d = self.dpi;
+        let (width, pad) = (460.0 * d, 24.0 * d);
+        let line = (26.0 * d).min((self.height - 2.0 * pad) / rows.len() as f32); // closer together in a low window
+        let height = rows.len() as f32 * line + 2.0 * pad;
+        let (x, y) = (((self.width - width) / 2.0).round(), ((self.height - height) / 2.0).round());
+        let card = rect(x, y, x + width, y + height);
+        self.round_box(card, 16.0, self.theme.surface, 0.97);
+        self.outline(card, 16.0, self.theme.line);
+        for (i, (key, what)) in rows.iter().enumerate() {
+            let y = y + pad + i as f32 * line;
+            let middle = x + pad + column * d;
+            self.line_in(key, rect(x + pad, y, middle, y + line), 14.0, true, Align::Left, self.theme.text)?;
+            let area = rect(middle, y, x + width - pad, y + line);
+            self.line_in(what, area, 14.0, false, Align::Left, self.theme.dim)?;
+        }
+        Ok(())
+    }
+
+    pub fn notice_box(&self) -> Rect {
+        let (w, h, d) = (420.0 * self.dpi, 38.0 * self.dpi, self.dpi);
+        let (x, y) = (((self.width - w) / 2.0).round(), (self.height - h - 24.0 * d).round());
+        rect(x, y, x + w, y + h)
+    }
+
+    pub fn in_notice(&self, x: f32, y: f32) -> bool {
+        inside(&self.notice_box(), x, y)
+    }
+
+    /// A line at the bottom that goes away by itself.
+    pub fn notice(&self, text: &str) -> Result<()> {
+        let area = self.notice_box();
+        self.round_box(area, 19.0, self.theme.accent, 0.97);
+        self.line_in(text, inset(area, 6.0 * self.dpi), 13.0, true, Align::Centre, self.theme.on_accent)
+    }
+
+    // ---- small pictures ----
+
+    /// Uploads BGRA pixels, multiplied by their alpha.
+    pub fn image(&self, width: u32, height: u32, bgra: &[u8]) -> Result<Image> {
+        assert_eq!(bgra.len(), width as usize * height as usize * 4);
+        let alpha = D2D1_ALPHA_MODE_PREMULTIPLIED;
+        let props = bitmap_properties(DXGI_FORMAT_B8G8R8A8_UNORM, alpha, D2D1_BITMAP_OPTIONS_NONE);
+        let size = D2D_SIZE_U { width, height };
+        let bitmap = unsafe { self.context.CreateBitmap(size, Some(bgra.as_ptr().cast()), width * 4, &props)? };
+        Ok(Image { bitmap, width: width as f32, height: height as f32 })
+    }
+
+    /// The largest picture of an `.ico` file.
+    pub fn icon(&self, ico: &[u8]) -> Option<Image> {
+        // each entry: width, height, colours, 0, planes, bits, size, offset; 0 is 256
+        let entries = ico.get(6..)?.as_chunks::<16>().0;
+        let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+        let largest = entries.iter().take(count).max_by_key(|e| (e[0] as u32).wrapping_sub(1) & 255)?;
+        let number = |at: usize| u32::from_le_bytes(largest[at..at + 4].try_into().unwrap()) as usize;
+        let data = ico.get(number(12)..number(12) + number(8))?;
+        unsafe {
+            let icon = CreateIconFromResourceEx(data, true, 0x30000, 256, 256, LR_DEFAULTCOLOR).ok()?;
+            let pixels = crate::shell::icon_pixels(icon);
+            let _ = DestroyIcon(icon);
+            let (w, h, bgra) = pixels?;
+            self.image(w, h, &bgra).ok()
+        }
+    }
+
+    /// Draws a picture into a box.
+    pub fn draw_image(&self, image: &Image, area: Rect, opacity: f32) {
+        let same = (area.right - area.left - image.width).abs() < 0.5;
+        let mode =
+            if same { D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+        unsafe { self.context.DrawBitmap(&image.bitmap, Some(&area), opacity, mode, None, None) };
+    }
+}
+
+pub fn metrics(layout: &IDWriteTextLayout) -> Result<DWRITE_TEXT_METRICS> {
+    let mut metrics = DWRITE_TEXT_METRICS::default();
+    unsafe { layout.GetMetrics(&mut metrics)? };
+    Ok(metrics)
+}

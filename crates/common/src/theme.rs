@@ -1,0 +1,159 @@
+//! Light and dark. One choice for all Fast Apps; "System" follows Windows.
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, RegisterWindowMessageW};
+use windows::core::{BOOL, PCSTR, w};
+
+use crate::registry::{self, SUITE};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Choice {
+    System,
+    Light,
+    Dark,
+}
+
+impl Choice {
+    pub fn load() -> Self {
+        match registry::read_number(SUITE, "Theme") {
+            Some(1) => Choice::Light,
+            Some(2) => Choice::Dark,
+            _ => Choice::System,
+        }
+    }
+
+    /// Remembers the choice and tells every open Fast App.
+    pub fn save(self) {
+        registry::write_number(SUITE, "Theme", self as u32);
+        let _ = unsafe { PostMessageW(Some(HWND_BROADCAST), changed_message(), WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// The window message that says the choice was changed in one of the apps.
+pub fn changed_message() -> u32 {
+    static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("Akulav.FastApps.Theme")) })
+}
+
+/// Colours as 0xRRGGBB.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Theme {
+    pub dark: bool,
+    /// Behind everything.
+    pub background: u32,
+    /// Cards and side bars.
+    pub surface: u32,
+    /// Buttons, what the mouse is over, what is chosen.
+    pub raised: u32,
+    pub line: u32,
+    pub text: u32,
+    pub dim: u32,
+    pub accent: u32,
+    /// Text and symbols on the accent colour.
+    pub on_accent: u32,
+    pub good: u32,
+    pub bad: u32,
+    pub heart: u32,
+}
+
+pub const DARK: Theme = Theme {
+    dark: true,
+    background: 0x0a0c11,
+    surface: 0x13161d,
+    raised: 0x262b36,
+    line: 0x1f242e,
+    text: 0xf2f4f8,
+    dim: 0x959cab,
+    accent: 0x2d6fe8,
+    on_accent: 0xffffff,
+    good: 0x3ecf8e,
+    bad: 0xff6b6b,
+    heart: 0xff5c7a,
+};
+
+pub const LIGHT: Theme = Theme {
+    dark: false,
+    background: 0xf3f5f9,
+    surface: 0xffffff,
+    raised: 0xe2e7f0,
+    line: 0xdce1ea,
+    text: 0x14171f,
+    dim: 0x586072,
+    accent: 0x2563d9,
+    on_accent: 0xffffff,
+    good: 0x0f7f50,
+    bad: 0xc42b2b,
+    heart: 0xe0345a,
+};
+
+impl Theme {
+    pub fn current() -> Theme {
+        let dark = match Choice::load() {
+            Choice::Dark => true,
+            Choice::Light => false,
+            Choice::System => {
+                let key = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+                !registry::read_flag(key, "AppsUseLightTheme", true)
+            }
+        };
+        if dark { DARK } else { LIGHT }
+    }
+
+    /// Colours the title bar (Windows 11), its buttons, and the menus.
+    pub fn apply(&self, hwnd: HWND) {
+        let dark = BOOL::from(self.dark);
+        let b = self.background;
+        let caption = (b & 0xff) << 16 | b & 0xff00 | b >> 16;
+        unsafe {
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const dark).cast(), 4);
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, (&raw const caption).cast(), 4);
+        }
+        self.apply_to_menus();
+    }
+
+    /// Windows draws right-click menus dark only for apps that ask through uxtheme's unnamed functions 135
+    /// (SetPreferredAppMode) and 136 (FlushMenuThemes), there since Windows 10 1903. Explorer does the same.
+    fn apply_to_menus(&self) {
+        unsafe {
+            let Ok(uxtheme) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else { return };
+            let find = |number: usize| GetProcAddress(uxtheme, PCSTR(number as *const u8));
+            if let (Some(mode), Some(flush)) = (find(135), find(136)) {
+                let mode: extern "system" fn(i32) -> i32 = std::mem::transmute(mode);
+                let flush: extern "system" fn() = std::mem::transmute(flush);
+                mode(if self.dark { 2 } else { 3 }); // force dark, force light
+                flush();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contrast(a: u32, b: u32) -> f32 {
+        let light = |rgb: u32| {
+            let c = |shift: u32| crate::canvas::linear((rgb >> shift & 255) as f32 / 255.0);
+            0.2126 * c(16) + 0.7152 * c(8) + 0.0722 * c(0) + 0.05
+        };
+        let (a, b) = (light(a), light(b));
+        a.max(b) / a.min(b)
+    }
+
+    /// The contrast WCAG asks for in normal text.
+    #[test]
+    fn readable() {
+        for t in [DARK, LIGHT] {
+            for behind in [t.background, t.surface, t.raised] {
+                assert!(contrast(t.text, behind) >= 7.0, "{t:?}");
+                assert!(contrast(t.dim, behind) >= 4.5, "{:x} on {behind:x}: {}", t.dim, contrast(t.dim, behind));
+            }
+            assert!(contrast(t.on_accent, t.accent) >= 4.5);
+            for ink in [t.good, t.bad] {
+                assert!(contrast(ink, t.surface) >= 4.5);
+            }
+        }
+    }
+}

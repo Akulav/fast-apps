@@ -3,7 +3,7 @@
 #   scripts\bump-version.ps1 minor      -> 0.1.0 -> 0.2.0
 #   scripts\bump-version.ps1 major      -> 0.1.0 -> 1.0.0
 #   scripts\bump-version.ps1 1.4.2      -> explicit version
-# Cargo.toml is the source of truth; Cargo.lock and installer\fast-photo-viewer.iss follow.
+# Cargo.toml is the source of truth; Cargo.lock and installer\fast-apps.iss follow.
 # ASCII only (Windows PowerShell 5.1 reads scripts as ANSI).
 param([string]$Part = "patch")
 $ErrorActionPreference = "Stop"
@@ -29,11 +29,11 @@ $cargo = ([regex]'(?m)^(version\s*=\s*")[^"]+(")').Replace($cargo, "`${1}$new`${
 $lockPath = Join-Path $root "Cargo.lock"
 if (Test-Path $lockPath) {
     $lock = [IO.File]::ReadAllText($lockPath)
-    $lock = ([regex]'(name = "fast-photo-viewer"\r?\nversion = ")[^"]+(")').Replace($lock, "`${1}$new`${2}", 1)
+    $lock = ([regex]'(name = "fast-(?:common|apps|photo-viewer|files|search|disk-space)"\r?\nversion = ")[^"]+(")').Replace($lock, "`${1}$new`${2}")
     [IO.File]::WriteAllText($lockPath, $lock, $utf8)
 }
 
-$issPath = Join-Path $root "installer\fast-photo-viewer.iss"
+$issPath = Join-Path $root "installer\fast-apps.iss"
 $iss = [IO.File]::ReadAllText($issPath)
 $iss = ([regex]'(#define AppVersion ")[^"]+(")').Replace($iss, "`${1}$new`${2}", 1)
 [IO.File]::WriteAllText($issPath, $iss, $utf8)
@@ -48,5 +48,5 @@ if ($cl -match '(?m)^## \[Unreleased\]') {
 }
 [IO.File]::WriteAllText($clPath, $cl, $utf8)
 
-Write-Host "Version $current -> $new (Cargo.toml, Cargo.lock, installer\fast-photo-viewer.iss, CHANGELOG.md)"
+Write-Host "Version $current -> $new (Cargo.toml, Cargo.lock, installer\fast-apps.iss, CHANGELOG.md)"
 Write-Host "Next: check CHANGELOG.md, commit as `"v${new}: <summary>`", tag v$new, push both (docs\RELEASING.md)."

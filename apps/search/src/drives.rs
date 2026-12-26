@@ -1,0 +1,160 @@
+//! The drives of this PC: each is read on a thread of its own, which then keeps its index up to date.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Threading::WaitForSingleObject;
+use windows::core::HSTRING;
+
+use crate::index::Index;
+use crate::{ntfs, walk};
+
+/// Fixed drives only.
+const FIXED: u32 = 3;
+
+pub struct Volume {
+    /// "C:"
+    pub name: String,
+    /// None until it was read once.
+    pub index: RwLock<Option<Index>>,
+    /// Milliseconds.
+    pub took: AtomicU32,
+}
+
+#[derive(Default)]
+pub struct Drives {
+    pub all: RwLock<Vec<Arc<Volume>>>,
+}
+
+impl Volume {
+    fn new(name: &str) -> Arc<Self> {
+        Arc::new(Volume { name: name.into(), index: RwLock::new(None), took: AtomicU32::new(0) })
+    }
+
+    fn set(&self, index: Index, since: Instant) {
+        self.took.store(since.elapsed().as_millis() as u32, Ordering::Relaxed);
+        println!("{} in {} ms", walk::summary(&index), since.elapsed().as_millis());
+        *self.index.write().unwrap() = Some(index);
+    }
+
+    /// Reads the drive and follows its changes. Returns when that stopped working.
+    fn follow_ntfs(&self) -> Result<(), String> {
+        let since = Instant::now();
+        let mut drive = ntfs::Drive::open(&self.name)?;
+        let mut index = Index::new(&self.name, ntfs::ROOT);
+        drive.files(|record| index.put(&record))?;
+        index.pack(true);
+        self.set(index, since);
+        loop {
+            let changed = drive.changes()?;
+            // ask the drive first, so that searches wait only for the moment the answers are put in
+            let now: Vec<_> = changed.into_iter().map(|id| (id, drive.file(id))).collect();
+            if let Some(index) = &mut *self.index.write().unwrap() {
+                for (id, record) in &now {
+                    match record {
+                        Some(record) => index.put(record),
+                        None => index.remove(*id),
+                    }
+                }
+                index.pack(false);
+                index.forget_totals();
+            }
+        }
+    }
+
+    /// For other file systems: read everything again some time after something changed.
+    fn follow_other(&self) {
+        let top = format!("{}\\", self.name);
+        let any = FILE_NOTIFY_CHANGE_FILE_NAME
+            | FILE_NOTIFY_CHANGE_DIR_NAME
+            | FILE_NOTIFY_CHANGE_SIZE
+            | FILE_NOTIFY_CHANGE_LAST_WRITE;
+        let Ok(changes) = (unsafe { FindFirstChangeNotificationW(&HSTRING::from(&top), true, any) }) else {
+            return;
+        };
+        loop {
+            let since = Instant::now();
+            self.set(walk::read(&self.name, &top), since);
+            // a large drive is read less often
+            std::thread::sleep((since.elapsed() * 20).max(Duration::from_secs(2)));
+            unsafe {
+                if WaitForSingleObject(HANDLE(changes.0), u32::MAX) != WAIT_OBJECT_0
+                    || FindNextChangeNotification(changes).is_err()
+                {
+                    let _ = FindCloseChangeNotification(changes);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn fixed(name: &str) -> bool {
+    unsafe { GetDriveTypeW(&HSTRING::from(format!("{name}\\"))) == FIXED }
+}
+
+fn is_ntfs(name: &str) -> bool {
+    let mut system = [0u16; 32];
+    let top = HSTRING::from(format!("{name}\\"));
+    let known = unsafe { GetVolumeInformationW(&top, None, None, None, None, Some(&mut system)) };
+    known.is_ok() && String::from_utf16_lossy(&system).trim_end_matches('\0') == "NTFS"
+}
+
+/// One folder instead of the drives, for trying things out without being the system.
+pub fn only(folder: &str) -> Arc<Drives> {
+    let drives = Arc::new(Drives::default());
+    let folder = folder.trim_end_matches('\\');
+    let volume = Volume::new(folder);
+    drives.all.write().unwrap().push(volume.clone());
+    let since = Instant::now();
+    volume.set(walk::read(folder, &format!("{folder}\\")), since);
+    drives
+}
+
+/// Starts reading all fixed drives, and notices those that come and go.
+pub fn follow() -> Arc<Drives> {
+    let drives = Arc::new(Drives::default());
+    let shared = drives.clone();
+    let look = move || {
+        let mask = unsafe { GetLogicalDrives() };
+        let letters = (0..26u8).filter(|i| mask >> i & 1 == 1).map(|i| format!("{}:", (b'A' + i) as char));
+        let present: Vec<String> = letters.filter(|n| fixed(n)).collect();
+        let mut all = shared.all.write().unwrap();
+        all.retain(|v| present.contains(&v.name));
+        for name in present {
+            if all.iter().any(|v| v.name == name) {
+                continue;
+            }
+            let volume = Volume::new(&name);
+            all.push(volume.clone());
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                if is_ntfs(&volume.name) {
+                    let why = volume.follow_ntfs().unwrap_err();
+                    println!("{}: {why}", volume.name);
+                    // it worked before: read it again. Otherwise folder by folder.
+                    if volume.index.read().unwrap().is_none() {
+                        volume.follow_other();
+                    }
+                } else {
+                    volume.follow_other();
+                }
+                std::thread::sleep(Duration::from_secs(5));
+                // the next look finds the drive again, if it is still there
+                shared.all.write().unwrap().retain(|v| !Arc::ptr_eq(v, &volume));
+            });
+        }
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+    };
+    look();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            look();
+        }
+    });
+    drives
+}

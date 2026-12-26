@@ -38,7 +38,7 @@ $table = foreach ($file in $files) {
     $row = [ordered]@{ Picture = $file.Name; MB = [math]::Round($file.Length / 1MB, 1) }
     foreach ($program in @($Exe) + @($Compare | Where-Object { $_ })) {
         $sorted = @($times["$program|$($file.Name)"] | Sort-Object)
-        $name = [IO.Path]::GetFileNameWithoutExtension($program)
+        $name = if ($program -eq $Exe) { 'new' } else { 'compared' }
         $row["$name (ms)"] = if ($sorted) { $sorted[[math]::Floor($sorted.Count / 2)] } else { 'not shown' }
         $row["$name worst"] = if ($sorted) { $sorted[-1] }
     }

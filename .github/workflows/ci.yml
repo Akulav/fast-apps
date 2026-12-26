@@ -38,32 +38,34 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
 
       - name: The setup script has the same version
         shell: bash
         run: |
           v=$(bash .github/scripts/version.sh)
-          iss=$(grep -m1 '#define AppVersion "' installer/fast-photo-viewer.iss | cut -d'"' -f2)
+          iss=$(grep -m1 '#define AppVersion "' installer/fast-apps.iss | cut -d'"' -f2)
           [ "$iss" = "$v" ] || { echo "::error::the setup script says $iss, Cargo.toml $v (run scripts/bump-version.ps1)"; exit 1; }
 
+      - name: Format
+        run: cargo fmt --all --check
       - name: Clippy (no warnings)
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --workspace
       - name: Build
-        run: cargo build --release --locked
+        run: cargo build --release --locked --workspace
       - name: Build setup (Inno Setup)
         shell: pwsh
         run: |
           choco install innosetup -y --no-progress
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\fast-photo-viewer.iss
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\fast-apps.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@v4
         if: github.ref_type == 'tag'
         with:
           name: windows
-          path: installer/Output/FastPhotoViewer-setup.exe
+          path: installer/Output/FastApps-setup.exe
           if-no-files-found: error

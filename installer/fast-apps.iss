@@ -1,0 +1,196 @@
+; Fast Apps Windows setup (Inno Setup 6). Per user, no administrator rights, with an uninstaller.
+;
+;   iscc installer\fast-apps.iss
+;
+; The same file updates: run over an existing install it finds the previous folder by itself (same AppId +
+; UsePreviousAppDir) and replaces the programs. That includes Fast Photo Viewer 1.x, which this grew out of.
+; The launcher (crates/common/src/update.rs) runs it as
+;   ...-setup.exe /SILENT /SUPPRESSMSGBOXES /NORESTART /LAUNCH=1 /DIR=<folder> [/ADD=<component>]
+;
+; It never installs the search service: that needs an administrator, and the user turns it on in the apps.
+
+#ifndef AppVersion
+  ; scripts\bump-version.ps1 keeps this in sync with Cargo.toml
+  #define AppVersion "1.2.0"
+#endif
+#ifndef Built
+  ; where cargo put the programs
+  #define Built "..\target\release"
+#endif
+#define Name "Fast Apps"
+#define Url "https://github.com/Akulav/fast-apps"
+#define Photo "Fast Photo Viewer"
+#define PhotoKey "Software\Akulav\Fast Photo Viewer"
+#define ProgId "Akulav.FastPhotoViewer"
+; the list in apps\photo-viewer\src\decode.rs (a test compares them)
+#define Extensions "jpg,jpeg,jpe,jfif,png,apng,webp,gif,bmp,dib,avif,heic,heif,hif,jxl,tif,tiff,svg,svgz,ico,tga,dds,psd,qoi,hdr,exr,pbm,pgm,ppm,pnm,pam,ff,jxr,wdp,dng,cr2,cr3,nef,arw,orf,rw2,raf,pef,srw"
+
+[Setup]
+; never change the AppId: it is how an update or the uninstaller finds this install
+AppId={{7C0D5E1B-3A94-4F2E-9B67-D1A8F04C52E3}
+AppName={#Name}
+AppVersion={#AppVersion}
+AppVerName={#Name} {#AppVersion}
+AppPublisher=Akulav
+AppCopyright=Made by Akulav
+AppPublisherURL={#Url}
+AppSupportURL={#Url}/issues
+AppUpdatesURL={#Url}/releases
+VersionInfoCompany=Akulav
+VersionInfoCopyright=Made by Akulav
+VersionInfoProductName={#Name}
+VersionInfoDescription={#Name} Setup
+VersionInfoVersion={#AppVersion}
+DefaultDirName={localappdata}\{#Name}
+DisableWelcomePage=no
+DisableDirPage=no
+UsePreviousAppDir=yes
+DisableProgramGroupPage=yes
+DirExistsWarning=no
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+LicenseFile=..\LICENSE
+OutputDir=Output
+OutputBaseFilename=FastApps-setup
+SetupIconFile=..\assets\icons\fast-apps.ico
+UninstallDisplayIcon={app}\fast-apps.exe
+UninstallDisplayName={#Name}
+WizardStyle=modern
+Compression=lzma2/max
+SolidCompression=yes
+CloseApplications=force
+RestartApplications=no
+ChangesAssociations=yes
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Types]
+Name: "all"; Description: "All apps"
+Name: "custom"; Description: "Choose"; Flags: iscustom
+
+[Components]
+Name: "launcher"; Description: "Fast Apps: starts and updates the others"; Types: all custom; Flags: fixed
+Name: "photos"; Description: "Fast Photo Viewer"; Types: all
+Name: "files"; Description: "Fast Files: a file explorer"; Types: all
+Name: "diskspace"; Description: "Fast Disk Space: what fills a disk"; Types: all
+Name: "search"; Description: "Fast Search: instant search (you turn it on later)"; Types: all
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+; what was there and is not wanted anymore
+[InstallDelete]
+Type: files; Name: "{app}\fast-photo-viewer.exe"; Components: not photos
+Type: files; Name: "{autoprograms}\{#Photo}.lnk"; Components: not photos
+Type: files; Name: "{app}\fast-files.exe"; Components: not files
+Type: files; Name: "{autoprograms}\Fast Files.lnk"; Components: not files
+Type: files; Name: "{app}\fast-disk-space.exe"; Components: not diskspace
+Type: files; Name: "{autoprograms}\Fast Disk Space.lnk"; Components: not diskspace
+Type: files; Name: "{app}\fast-search.exe"; Components: not search
+Type: files; Name: "{autoprograms}\Fast Search.lnk"; Components: not (files and search)
+
+[Files]
+Source: "{#Built}\fast-apps.exe"; DestDir: "{app}"; Components: launcher; Flags: ignoreversion
+Source: "{#Built}\fast-photo-viewer.exe"; DestDir: "{app}"; Components: photos; Flags: ignoreversion
+Source: "{#Built}\fast-files.exe"; DestDir: "{app}"; Components: files; Flags: ignoreversion
+Source: "{#Built}\fast-disk-space.exe"; DestDir: "{app}"; Components: diskspace; Flags: ignoreversion
+Source: "{#Built}\fast-search.exe"; DestDir: "{app}"; Components: search; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\{#Name}"; Filename: "{app}\fast-apps.exe"
+Name: "{autoprograms}\{#Photo}"; Filename: "{app}\fast-photo-viewer.exe"; Components: photos
+Name: "{autoprograms}\Fast Files"; Filename: "{app}\fast-files.exe"; Components: files
+Name: "{autoprograms}\Fast Search"; Filename: "{app}\fast-files.exe"; Parameters: "--search"; IconFilename: "{app}\fast-search.exe"; Components: files and search
+Name: "{autoprograms}\Fast Disk Space"; Filename: "{app}\fast-disk-space.exe"; Components: diskspace
+Name: "{autodesktop}\{#Name}"; Filename: "{app}\fast-apps.exe"; Tasks: desktopicon
+
+; "Open with" and Settings > Default apps. Windows lets only the user choose the default.
+[Registry]
+Root: HKCU; Subkey: "Software\Akulav"; Flags: uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Akulav\Fast Apps"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Akulav\Fast Files"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Akulav\Fast Disk Space"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "{#PhotoKey}"; Flags: uninsdeletekey; Components: photos
+Root: HKCU; Subkey: "{#PhotoKey}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#Photo}"; Components: photos
+Root: HKCU; Subkey: "{#PhotoKey}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "A fast photo viewer, made by Akulav"; Components: photos
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#Photo}"; ValueData: "{#PhotoKey}\Capabilities"; Flags: uninsdeletevalue; Components: photos
+Root: HKCU; Subkey: "Software\Classes\{#ProgId}"; ValueType: string; ValueData: "Picture"; Flags: uninsdeletekey; Components: photos
+Root: HKCU; Subkey: "Software\Classes\{#ProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\fast-photo-viewer.exe,0"; Components: photos
+Root: HKCU; Subkey: "Software\Classes\{#ProgId}\shell\open\command"; ValueType: string; ValueData: """{app}\fast-photo-viewer.exe"" ""%1"""; Components: photos
+#define Rest Extensions + ","
+#define Ext ""
+#sub Associate
+  #expr Ext = Copy(Rest, 1, Pos(",", Rest) - 1)
+  #expr Rest = Copy(Rest, Pos(",", Rest) + 1)
+Root: HKCU; Subkey: "{#PhotoKey}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".{#Ext}"; ValueData: "{#ProgId}"; Components: photos
+Root: HKCU; Subkey: "Software\Classes\.{#Ext}\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue; Components: photos
+#endsub
+#for {0; Len(Rest) > 0; 0} Associate
+
+[Run]
+Filename: "{app}\fast-apps.exe"; Description: "{cm:LaunchProgram,{#Name}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\fast-photo-viewer.exe"; Parameters: "--settings"; Description: "Make {#Photo} the default for photos"; Components: photos; Flags: nowait postinstall skipifsilent unchecked
+; an update started by the launcher: open it again
+Filename: "{app}\fast-apps.exe"; Flags: nowait; Check: LaunchAfterUpdate
+
+[Code]
+const
+  ServiceKey = 'SYSTEM\CurrentControlSet\Services\AkulavFastSearch';
+
+function LaunchAfterUpdate(): Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:LAUNCH|0}') = '1');
+end;
+
+// /ADD=files: an app on top of those installed already
+procedure InitializeWizard();
+var
+  Added: String;
+begin
+  Added := ExpandConstant('{param:ADD|}');
+  if Added <> '' then
+    WizardSelectComponents(Added);
+end;
+
+// The service runs as the system, so taking it away needs an administrator: Windows asks once.
+procedure RemoveService();
+var
+  Remover: String;
+  Code: Integer;
+begin
+  if not RegKeyExists(HKLM, ServiceKey) then
+    exit;
+  Remover := ExpandConstant('{app}\fast-search.exe');
+  if not FileExists(Remover) then
+    Remover := ExpandConstant('{commonpf64}\Akulav\Fast Search\fast-search.exe');
+  if not (ShellExec('runas', Remover, 'remove', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0)) then
+    SuppressibleMsgBox('The search service is still there. To remove it, run this in a terminal as administrator:' + #13#10#13#10 +
+      'sc.exe stop AkulavFastSearch & sc.exe delete AkulavFastSearch', mbInformation, MB_OK, IDOK);
+end;
+
+// Explorer gets Win+E and the folders back, if Fast Files had taken its place.
+procedure GiveBackExplorer();
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{app}\fast-files.exe'), '--give-back', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+begin
+  if Step = usUninstall then
+  begin
+    RemoveService();
+    GiveBackExplorer();
+  end;
+end;
+
+procedure CurStepChanged(Step: TSetupStep);
+begin
+  if (Step = ssInstall) and not WizardIsComponentSelected('files') then
+    GiveBackExplorer();
+end;

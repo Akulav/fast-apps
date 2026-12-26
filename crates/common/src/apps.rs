@@ -1,0 +1,50 @@
+//! The Fast Apps, and starting one from another. They sit next to each other in one folder.
+
+use std::ffi::OsStr;
+use std::path::PathBuf;
+
+pub struct App {
+    pub name: &'static str,
+    pub exe: &'static str,
+    pub what: &'static str,
+}
+
+pub const LAUNCHER: App =
+    App { name: "Fast Apps", exe: "fast-apps.exe", what: "Starts, updates and sets up all the Fast Apps." };
+pub const PHOTOS: App = App {
+    name: "Fast Photo Viewer",
+    exe: "fast-photo-viewer.exe",
+    what: "Open a photo and see it. HDR, camera RAW and forty more formats.",
+};
+pub const FILES: App = App {
+    name: "Fast Files",
+    exe: "fast-files.exe",
+    what: "A file explorer with tabs, folder sizes and instant search.",
+};
+pub const DISK_SPACE: App = App {
+    name: "Fast Disk Space",
+    exe: "fast-disk-space.exe",
+    what: "Shows what fills a disk, as a map you can walk into.",
+};
+pub const SEARCH: App =
+    App { name: "Fast Search", exe: "fast-search.exe", what: "The index behind the search, as a Windows service." };
+
+impl App {
+    /// Where it is, if it is installed.
+    pub fn path(&self) -> Option<PathBuf> {
+        let path = std::env::current_exe().ok()?.with_file_name(self.exe);
+        path.exists().then_some(path)
+    }
+
+    /// Starts it. False if it isn't there.
+    pub fn start<S: AsRef<OsStr>>(&self, arguments: impl IntoIterator<Item = S>) -> bool {
+        self.path().is_some_and(|p| std::process::Command::new(p).args(arguments).spawn().is_ok())
+    }
+}
+
+/// Opens the launcher's updates, or the project's page where there is no launcher.
+pub fn open_launcher() {
+    if !LAUNCHER.start(["--updates"]) {
+        crate::shell::open(crate::update::PROJECT);
+    }
+}

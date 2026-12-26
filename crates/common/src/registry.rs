@@ -1,0 +1,68 @@
+//! Settings in `HKEY_CURRENT_USER`. Nothing here fails loudly: a setting that can't be read is at its default.
+
+use windows::Win32::System::Registry::*;
+use windows::core::HSTRING;
+
+/// What all apps share: the theme and the updates.
+pub const SUITE: &str = "Software\\Akulav\\Fast Apps";
+
+pub fn read_number(key: &str, name: &str) -> Option<u32> {
+    let (mut value, mut size) = (0u32, 4u32);
+    let (key, name, target) = (HSTRING::from(key), HSTRING::from(name), Some((&raw mut value).cast()));
+    let read = unsafe { RegGetValueW(HKEY_CURRENT_USER, &key, &name, RRF_RT_REG_DWORD, None, target, Some(&mut size)) };
+    read.is_ok().then_some(value)
+}
+
+pub fn write_number(key: &str, name: &str, value: u32) {
+    set(key, name, REG_DWORD, &value.to_le_bytes());
+}
+
+pub fn read_flag(key: &str, name: &str, default: bool) -> bool {
+    read_number(key, name).map_or(default, |v| v != 0)
+}
+
+pub fn read_text(key: &str, name: &str) -> Option<String> {
+    let bytes = read(key, name, RRF_RT_REG_SZ)?;
+    let text: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
+    Some(String::from_utf16_lossy(&text).trim_end_matches('\0').into())
+}
+
+pub fn write_text(key: &str, name: &str, text: &str) {
+    let data: Vec<u8> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    set(key, name, REG_SZ, &data);
+}
+
+pub fn read_bytes(key: &str, name: &str) -> Option<Vec<u8>> {
+    read(key, name, RRF_RT_REG_BINARY)
+}
+
+pub fn write_bytes(key: &str, name: &str, data: &[u8]) {
+    set(key, name, REG_BINARY, data);
+}
+
+pub fn delete_value(key: &str, name: &str) {
+    let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name)) };
+}
+
+/// Deletes a key and everything in it.
+pub fn delete_key(key: &str) {
+    let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(key)) };
+}
+
+fn read(key: &str, name: &str, kind: REG_ROUTINE_FLAGS) -> Option<Vec<u8>> {
+    let (key, name, mut size) = (HSTRING::from(key), HSTRING::from(name), 0u32);
+    unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, &key, &name, kind, None, None, Some(&mut size)).ok().ok()?;
+        let mut data = vec![0u8; size as usize];
+        let target = Some(data.as_mut_ptr().cast());
+        RegGetValueW(HKEY_CURRENT_USER, &key, &name, kind, None, target, Some(&mut size)).ok().ok()?;
+        data.truncate(size as usize);
+        Some(data)
+    }
+}
+
+fn set(key: &str, name: &str, kind: REG_VALUE_TYPE, data: &[u8]) {
+    let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+    let size = data.len() as u32;
+    let _ = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &key, &name, kind.0, Some(data.as_ptr().cast()), size) };
+}

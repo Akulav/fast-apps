@@ -16,8 +16,8 @@ permissions:
   contents: write
 
 env:
-  NAME: Fast Photo Viewer
-  WINDOWS: FastPhotoViewer-setup.exe
+  NAME: Fast Apps
+  WINDOWS: FastApps-setup.exe
 
 jobs:
   checks:

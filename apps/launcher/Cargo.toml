@@ -1,0 +1,25 @@
+[package]
+name = "fast-apps"
+description = "Fast Apps - starts, updates and sets up all the Fast Apps. Made by Akulav."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+build = "../../assets/build.rs"
+
+[dependencies]
+fast-common.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Direct2D_Common",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+winresource.workspace = true

@@ -1,27 +1,107 @@
 # How it works
 
-One window, a few background threads, no framework.
+One Rust workspace: a shared library and five programs. No UI framework, no web view, no runtime to install.
+
+| Folder | Program | What it is |
+| --- | --- | --- |
+| [`crates/common`](../crates/common/src) | | Window, drawing, settings pages, themes, updates, the search service's messages |
+| [`apps/launcher`](../apps/launcher/src) | `fast-apps.exe` | Starts, updates and sets up the others |
+| [`apps/photo-viewer`](../apps/photo-viewer/src) | `fast-photo-viewer.exe` | Fast Photo Viewer |
+| [`apps/files`](../apps/files/src) | `fast-files.exe` | Fast Files |
+| [`apps/disk-space`](../apps/disk-space/src) | `fast-disk-space.exe` | Fast Disk Space |
+| [`apps/search`](../apps/search/src) | `fast-search.exe` | The index, its service and a command line: [SEARCH.md](SEARCH.md) |
+
+The programs sit next to each other in one folder and find each other there. Each works without the others.
+
+## Shared
 
 | File | What it does |
 | --- | --- |
-| [`src/main.rs`](../src/main.rs) | The window: keys, mouse, menu, zoom and position, which file is shown |
-| [`src/loader.rs`](../src/loader.rs) | Background threads: decoding ahead, listing the folder, playing animations |
-| [`src/decode.rs`](../src/decode.rs) | File → sRGB pixels, one function per family of formats |
-| [`src/hdr.rs`](../src/hdr.rs) | HDR: light curves, phone gain maps, fitting highlights to the screen |
-| [`src/settings.rs`](../src/settings.rs) | The settings page |
-| [`src/gpu.rs`](../src/gpu.rs) | Direct3D 11 textures and Direct2D drawing |
-| [`src/edit.rs`](../src/edit.rs) | Saving turned and cropped copies |
-| [`src/shell.rs`](../src/shell.rs) | Recycle bin, clipboard, dialogs, Explorer, default app, the registry |
-| [`src/update.rs`](../src/update.rs) | Finding, checking and installing a newer version |
+| `window.rs` | A window with its own title bar, events, and messages from other threads |
+| `canvas.rs` | Boxes, text, symbols and pictures on Direct3D 11 / Direct2D |
+| `page.rs` | Settings pages: cards, switches, choices, buttons, About |
+| `theme.rs` | The colours of the dark and the light theme |
+| `text.rs` | A text field; sizes, numbers and dates as text |
+| `search.rs`, `query.rs` | Asking the search service; what can be typed |
+| `service.rs` | Is the service there; installing, starting, stopping, removing it |
+| `update.rs` | Finding, checking and installing a newer version |
+| `shell.rs`, `registry.rs`, `apps.rs` | Clipboard, recycle bin, drives; settings; the other apps |
 
-## From a double click to a picture
+An app implements `window::App`: `draw` puts everything on the canvas, `event` changes its state and asks to be drawn again. There are no widgets to keep in step: what is drawn also says where it can be clicked (`page::Spot`).
+
+**Three rules keep it fast.** The window's thread never waits: anything that touches a disk or the network runs through `cx.poster.run(…)` and comes back as a message. A window is drawn only when something changed; idle, the apps use no processor time. What isn't visible isn't made: lists lay out only their visible rows, icons are loaded when their row is drawn.
+
+**One more keeps it working:** menus, dialogs and dragging run a message loop of their own and call back into the window, so they go through `cx.later(…)`, which runs them after the event. (The photo viewer has its own window code: there it is "outside `with(…)`".)
+
+### Themes
+
+System, Light or Dark, one choice for all apps (`Theme` in the registry). A change is announced to all open windows, which redraw at once. In the photo viewer it is for the settings; behind photos it can stay black.
+
+### Settings
+
+In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Files`, `Fast Disk Space`. The uninstaller removes them.
+
+### Updates
+
+- Shortly after an app starts, if the last check is over a day old, a thread asks `github.com/…/releases/latest` where it leads: that address holds the newest version. The answer is shared by all the apps. If the repository was renamed, GitHub's redirect is followed, within github.com only.
+- An app only says that there is an update; the launcher installs it. It downloads `fast-apps-X.Y.Z-windows-x64-setup.exe` and `…-SHA256SUMS.txt`, and if the SHA-256 matches runs the setup silently on the same folder (`/LAUNCH=1`), which opens the launcher again.
+- **Get**, for an app that was left out, is the same setup with `/ADD=<component>`.
+- A copy without the setup's uninstaller next to it (built from source) opens the release page instead.
+- The service's program is a copy, so it stays at its version until **Update** is pressed in the settings: that needs an administrator.
+- The file names are part of this: installed copies look for them.
+
+## Fast Files
+
+| File | What it does |
+| --- | --- |
+| `main.rs` | Tabs, keys, mouse, commands |
+| `view.rs` | Drawing, and where everything is |
+| `tab.rs` | One tab: its place, its history, what is selected |
+| `listing.rs` | Reading a folder, sorting, noticing changes |
+| `find.rs` | Searching: with the service, or folder by folder |
+| `icons.rs` | Icons and thumbnails, loaded by three threads |
+| `ops.rs` | Copy, move, delete, rename, drag and drop, Explorer's menu |
+| `settings.rs` | The settings page |
+
+- A folder is read with one call per few hundred files, which brings names, sizes and dates together: no file is opened. That is most of the difference to Explorer, which also asks every program that added itself to it.
+- Icons are asked for by file type, once each. Only programs, shortcuts and thumbnails need the file itself, and those come later without holding anything up.
+- Copying, moving and deleting are Windows' own (`IFileOperation`): its progress window, its questions, its recycle bin. Undo moves things back and never over another file.
+- The right-click menu is the app's own and opens at once. **More from other programs…** (or `Shift`) builds Explorer's, with everything others added to it.
+- **Replace Explorer** (`crates/common/src/explorer.rs`) adds a verb for folders and drives and a command for `Win+E` under `HKEY_CURRENT_USER\Software\Classes`. What was set before is remembered and put back when it is turned off or the app is uninstalled. Programs that start `explorer.exe` themselves, and dialogs, stay Windows'.
+
+## Fast Disk Space
+
+| File | What it does |
+| --- | --- |
+| `main.rs` | The window, the map, the list |
+| `tree.rs` | What is in a folder: from the service, or walking it on all cores |
+| `map.rs` | The layout: a squarified treemap |
+
+- With the service the 20 000 largest files and folders arrive at once; going into a folder asks again for its details.
+- Without it, small files on a whole drive are counted but not kept, so that a drive with millions of files stays light.
+- Four colours only: any two boxes can touch, and these can be told apart by colour-blind people too. The names in the boxes and the list say the same without colour.
+
+## Fast Photo Viewer
+
+| File | What it does |
+| --- | --- |
+| `main.rs` | The window: keys, mouse, menu, zoom and position, which file is shown |
+| `loader.rs` | Background threads: decoding ahead, listing the folder, playing animations |
+| `decode.rs` | File → sRGB pixels, one function per family of formats |
+| `hdr.rs` | HDR: light curves, phone gain maps, fitting highlights to the screen |
+| `settings.rs` | The settings page |
+| `gpu.rs` | Pictures as Direct3D 11 textures |
+| `edit.rs` | Saving turned and cropped copies |
+| `shell.rs` | Clipboard, dialogs, default app, settings |
+
+### From a double click to a picture
 
 1. `start()` hands the file to a decoding thread at once. The graphics device and the window are made at the same time.
 2. The decoding thread reads the file, picks the decoder from the file's first bytes (not its name) and uploads the pixels to the graphics card itself, so the window never waits for a copy.
 3. The window opens once the picture is ready, or after 200 ms, whichever is first.
 4. The folder is listed on another thread, in Explorer's name order.
 
-## Browsing
+### Browsing
 
 - The current picture gets the whole processor. Once it is there, the next, previous and two more neighbours are decoded.
 - Pixels live only in graphics memory. The neighbours are dropped as you move on, and fewer are kept when they pass 1 GB.
@@ -29,25 +109,25 @@ One window, a few background threads, no framework.
 - Coming back to the window lists the folder again, so new, changed and deleted files show up.
 - Animations are decoded a few frames ahead while they play, so a long one takes no more memory than a short one.
 
-## Drawing
+### Drawing
 
 - The window is drawn only when something changes. Idle, the app uses no processor time.
 - Smaller than 100%: high-quality cubic scaling. 100%: exactly the picture's pixels. From 400%: sharp squares.
 - Pictures wider or taller than 16384 pixels become several textures.
 - Without a usable graphics driver Windows' software renderer (WARP) takes over.
 
-## Turning and cropping
+### Turning and cropping
 
 - Both write a new file (`create_new`, so an existing one is never replaced). The original is only read.
 - A turned JPEG keeps its compressed pixels: only the orientation in its EXIF block changes, or a small block is added.
 - Everything else is decoded again, cut and encoded: JPEG at quality 95, PNG and WebP without loss.
 - EXIF is copied for JPEG, PNG and WebP. Its thumbnail and the maker's private block are blanked, because they can show what was cut away.
 
-## Colours
+### Colours
 
 Embedded profiles (Display P3, Adobe RGB, …) are converted to sRGB. The monitor's own profile is not applied.
 
-## HDR
+### HDR
 
 - The screen is asked only when an HDR picture turns up (`IDXGIOutput6`, and Windows' brightness for normal content), so other pictures don't pay for it.
 - On an HDR screen the picture becomes half floats of light (scRGB) and the window's buffers switch to the same format while it is shown. White sits where Windows puts the white of other apps; what is brighter goes up to what the screen can do.
@@ -55,26 +135,15 @@ Embedded profiles (Display P3, Adobe RGB, …) are converted to sRGB. The monito
 - A phone's gain map is applied as far as the screen reaches. On a normal screen the normal picture is shown as it is.
 - Moving to another screen or switching HDR in Windows makes the HDR pictures again.
 
-## Windows codecs
+### Windows codecs
 
 What the Rust decoders can't read is offered to the codecs installed in Windows. That is how camera RAW (needs *Raw Image Extension* from the Microsoft Store) and JPEG XR open.
 
-## Updates
-
-- 1.5 seconds after start, if the last check is over a day old, a thread asks `github.com/…/releases/latest` where it leads: that address holds the newest version. The answer is remembered, so other launches that day don't ask.
-- **Update** downloads `fast-photo-viewer-X.Y.Z-windows-x64-setup.exe` and `…-SHA256SUMS.txt` from that release. If the SHA-256 matches, the setup runs silently on the same folder and opens the new version with the same picture (`/LAUNCH=1 /OPEN=<picture>`).
-- A copy without the setup's uninstaller next to it (built from source) opens the release page instead.
-- The file names are part of this: installed copies look for them.
-
-## Default app
+### Default app
 
 Windows signs each choice (`UserChoice`) and ignores or undoes any made elsewhere. Only browsers get a button for everything at once. The "open with" question an app can show offers just "Just once". So the app opens its own page in Windows' settings and shows what is still missing.
 
-## Settings
-
-`HKEY_CURRENT_USER\Software\Akulav\Fast Photo Viewer`: window position, `Hdr`, `WheelZooms`, `FullScreen`, `Black`, `AutoUpdate` (1 = on, 0 = off), the last check and its answer. The uninstaller removes it.
-
-## Measuring
+### Measuring
 
 ```powershell
 fast-photo-viewer.exe --time photo.jpg | Out-String
@@ -83,3 +152,5 @@ fast-photo-viewer.exe --time photo.jpg | Out-String
 prints how long after launch the picture was on screen, and closes. `--browse` goes through the whole folder and prints how long each picture took. `scripts\benchmark.ps1 <folder> [-Compare <other exe>]` does both many times.
 
 What the start is made of: the graphics driver takes about half. The window's thread turns off text input (`ImmDisableIME`), which saved 14 of 92 ms; the Open dialog runs on its own thread, where text input still works.
+
+The others have `--time` too: `fast-files.exe --time C:\Windows\System32` (until the folder is on screen), `fast-disk-space.exe --time D:\` (until everything is counted).
