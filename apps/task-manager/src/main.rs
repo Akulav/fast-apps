@@ -36,7 +36,7 @@ use windows::core::Result;
 
 use actions::Failed;
 use processes::{Id, Kind, Process};
-use sampler::{Sampler, Snapshot};
+use sampler::{Early, Sampler, Snapshot};
 use services::{By, Job, Service};
 use startup::Entry;
 use table::{COLUMNS, Column, Pick, Row, USUAL, View};
@@ -238,11 +238,8 @@ fn load_columns() -> Vec<Column> {
 }
 
 impl Tasks {
-    fn new(cx: Context, canvas: &Canvas, tab: Tab, report_time: bool) -> Self {
+    fn new(cx: Context, canvas: &Canvas, tab: Tab, early: Early, report_time: bool) -> Self {
         let elevated = shell::elevated();
-        if elevated {
-            actions::use_all_rights();
-        }
         let pause = registry::read_number(KEY, "Pause").filter(|p| (250..=10_000).contains(p)).unwrap_or(1000);
         let poster = cx.poster.clone();
         let mut app = Tasks {
@@ -251,7 +248,7 @@ impl Tasks {
             hot: None,
             mouse: (0.0, 0.0),
             icon: canvas.icon(include_bytes!("../../../assets/icons/fast-task-manager.ico")),
-            sampler: Sampler::start(pause, cx.poster.clone(), |now| Message::Now(Box::new(now))),
+            sampler: early.show(pause, cx.poster.clone(), |now| Message::Now(Box::new(now))),
             pictures: Pictures::new(2, move |key, pixels| {
                 poster.post(Message::Picture(key, pixels));
             }),
@@ -1083,7 +1080,11 @@ fn main() {
     if !report_time && !shell::elevated() && show_other() {
         return;
     }
+    if shell::elevated() {
+        actions::use_all_rights();
+    }
+    let early = Early::start();
     let options =
         Options { name: "Fast Task Manager", key: KEY, size: (1120, 760), smallest: (760, 480), video: false };
-    window::run(options, |cx, canvas| Tasks::new(cx, canvas, tab, report_time))
+    window::run(options, |cx, canvas| Tasks::new(cx, canvas, tab, early, report_time))
 }

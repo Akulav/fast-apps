@@ -1,4 +1,4 @@
-use crate::io::{AlignedBuf, BlockRead, read_full};
+use crate::io::{AlignedBuf, BlockRead, read_full, read_patchy};
 use std::time::{Duration, Instant};
 
 const BLOCK: u64 = 1 << 20;
@@ -75,9 +75,12 @@ impl<'a> Reader<'a> {
             AlignedBuf::new(BLOCK as usize, 4096)
         };
         let want = ((self.size - start).min(BLOCK)) as usize;
-        let n = read_full(self.src, start, &mut buf[..want]).ok()?;
-        self.budget = self.budget.saturating_sub(n as u64);
-        self.cache.insert(0, (bi, buf, n));
+        self.budget = self.budget.saturating_sub(want as u64);
+        // a file with a bad sector is still found, up to its end
+        if !read_patchy(self.src, start, &mut buf[..want]) {
+            return None;
+        }
+        self.cache.insert(0, (bi, buf, want));
         let (_, b, n) = &self.cache[0];
         Some(&b[..*n])
     }
@@ -118,6 +121,20 @@ impl<'a> Reader<'a> {
         true
     }
 
+    /// A few bytes somewhere far off, without reading (and keeping) everything around them.
+    pub fn peek(&mut self, off: u64, buf: &mut [u8]) -> bool {
+        let end = off.saturating_add(buf.len() as u64);
+        let near = off >= self.win_start && end <= self.win_start + self.win.len() as u64;
+        if near || end > self.size || self.cache.iter().any(|(i, _, _)| *i == off / BLOCK) {
+            return self.read(off, buf);
+        }
+        if self.over_limit() {
+            return false;
+        }
+        self.budget = self.budget.saturating_sub(buf.len() as u64);
+        read_full(self.src, off, buf).is_ok_and(|n| n == buf.len())
+    }
+
     pub fn bytes<const N: usize>(&mut self, off: u64) -> Option<[u8; N]> {
         let mut a = [0u8; N];
         self.read(off, &mut a).then_some(a)
@@ -153,29 +170,44 @@ impl<'a> Reader<'a> {
     /// Call `f(piece_start, piece)` over `[from, from + limit)` in pieces that overlap by
     /// `overlap` bytes. Stops when `f` returns false, at the end of the device, or at a limit.
     pub fn scan(&mut self, from: u64, limit: u64, overlap: usize, mut f: impl FnMut(u64, &[u8]) -> bool) {
-        const PIECE: usize = 256 * 1024;
-        if from.saturating_add(limit) > self.size {
-            // Running to the end of the device counts as hitting it.
-            self.eof = true;
-        }
-        let end = from.saturating_add(limit).min(self.size);
+        const PIECE: usize = 256 << 10;
+        let wanted = from.saturating_add(limit);
+        let end = wanted.min(self.size);
+        let win = self.win;
+        let win_end = self.win_start + win.len() as u64;
         let mut pos = from;
-        let mut buf = vec![0u8; PIECE + overlap];
+        let mut buf = Vec::new();
+        // what is looked for is often close: small pieces first
+        let mut piece = 16 << 10;
         while pos < end {
             if self.over_limit() {
                 return;
             }
-            let n = ((end - pos) as usize).min(PIECE + overlap);
-            if !self.read(pos, &mut buf[..n]) {
+            let left = end - pos;
+            let (n, more) = if pos >= self.win_start && pos + (overlap as u64) < win_end {
+                let i = (pos - self.win_start) as usize;
+                let n = (win.len() - i).min(PIECE + overlap).min(left as usize);
+                (n, f(pos, &win[i..i + n]))
+            } else {
+                let n = (piece + overlap).min(left as usize);
+                piece = (piece * 4).min(PIECE);
+                buf.resize(n, 0);
+                if !self.read(pos, &mut buf) {
+                    return;
+                }
+                (n, f(pos, &buf))
+            };
+            if !more {
                 return;
             }
-            if !f(pos, &buf[..n]) {
-                return;
-            }
-            if n <= overlap {
-                return;
+            if n as u64 == left {
+                break;
             }
             pos += (n - overlap) as u64;
+        }
+        // Only what was looked for up to the end of the device ran into it.
+        if wanted > self.size {
+            self.eof = true;
         }
     }
 
@@ -211,5 +243,34 @@ mod tests {
         assert_eq!(r.find(0, 3_000_000, &[10, 11, 12]), Some(10));
         // 1_048_575 % 253 == 143; the needle straddles the 1 MiB block boundary.
         assert_eq!(r.find(1_048_570, 100, &[143, 144, 145]), Some(1_048_575));
+    }
+
+    #[test]
+    fn only_running_into_the_end_counts_as_the_end() {
+        let src = MemSource::new((0..100_000u32).map(|i| (i % 250) as u8).collect());
+        let mut r = Reader::new(&src, 0, &[]);
+        assert_eq!(r.find(0, 1 << 30, &[7, 8]), Some(7));
+        assert!(!r.take_eof());
+        assert_eq!(r.find(0, 1 << 30, &[251]), None);
+        assert!(r.take_eof());
+        assert_eq!(r.find(0, 50_000, &[251]), None);
+        assert!(!r.take_eof());
+    }
+
+    #[test]
+    fn pieces_cover_everything_once() {
+        let data: Vec<u8> = (0..2_500_000u32).map(|i| (i * 7 % 253) as u8).collect();
+        let src = MemSource::new(data.clone());
+        for overlap in [0usize, 1, 5] {
+            let mut r = Reader::new(&src, 300_000, &data[300_000..900_000]);
+            let mut next = 1000u64;
+            r.scan(1000, 2_000_000, overlap, |at, piece| {
+                assert_eq!(at, if next == 1000 { 1000 } else { next - overlap as u64 });
+                assert_eq!(piece, &data[at as usize..at as usize + piece.len()]);
+                next = at + piece.len() as u64;
+                true
+            });
+            assert_eq!(next, 2_001_000);
+        }
     }
 }

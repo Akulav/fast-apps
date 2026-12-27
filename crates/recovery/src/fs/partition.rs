@@ -22,7 +22,16 @@ pub fn detect(r: &dyn BlockRead) -> Vec<PartitionInfo> {
             }
         }
     } else if has_sig && detect_fs_bytes(&s0, None) == FsType::Unknown {
-        parts = mbr(r, &s0);
+        // The table counts in sectors of the disk. Those of a USB case can be other ones than those the disk was
+        // set up with, so what doesn't lead to a file system is tried with the usual size too.
+        let ss = r.sector_size().max(512) as u64;
+        parts = mbr(r, &s0, ss);
+        if ss != 512 && !parts.iter().any(|p| detect_fs(r, p.offset) != FsType::Unknown) {
+            let usual = mbr(r, &s0, 512);
+            if usual.iter().any(|p| detect_fs(r, p.offset) != FsType::Unknown) {
+                parts = usual;
+            }
+        }
     }
     if parts.is_empty() {
         let fs = detect_fs(r, 0);
@@ -41,7 +50,7 @@ pub fn detect(r: &dyn BlockRead) -> Vec<PartitionInfo> {
     parts
 }
 
-fn mbr(r: &dyn BlockRead, s0: &[u8]) -> Vec<PartitionInfo> {
+fn mbr(r: &dyn BlockRead, s0: &[u8], ss: u64) -> Vec<PartitionInfo> {
     let size = r.size();
     let mut out = Vec::new();
     let mut ext_base = None;
@@ -56,7 +65,7 @@ fn mbr(r: &dyn BlockRead, s0: &[u8]) -> Vec<PartitionInfo> {
         if ty == 0 || count == 0 {
             continue;
         }
-        let (off, len) = (lba * 512, count * 512);
+        let (off, len) = (lba * ss, count * ss);
         if off >= size {
             continue;
         }
@@ -77,7 +86,7 @@ fn mbr(r: &dyn BlockRead, s0: &[u8]) -> Vec<PartitionInfo> {
         let mut ebr = base;
         let mut idx = 5;
         for _ in 0..128 {
-            let Some(s) = read_vec(r, ebr * 512, 512) else {
+            let Some(s) = read_vec(r, ebr * ss, 512) else {
                 break;
             };
             if s[510] != 0x55 || s[511] != 0xAA {
@@ -88,12 +97,15 @@ fn mbr(r: &dyn BlockRead, s0: &[u8]) -> Vec<PartitionInfo> {
             let lba = le32(e1, 8).unwrap_or(0) as u64;
             let count = le32(e1, 12).unwrap_or(0) as u64;
             if e1[4] != 0 && count > 0 {
-                let off = (ebr + lba) * 512;
+                let off = (ebr + lba) * ss;
+                if out.iter().any(|p| p.offset == off) {
+                    break; // a damaged list that leads back to its start
+                }
                 if off < size {
                     out.push(PartitionInfo {
                         index: idx,
                         offset: off,
-                        len: (count * 512).min(size - off),
+                        len: (count * ss).min(size - off),
                         fs: FsType::Unknown,
                         label: None,
                         mount_points: Vec::new(),
@@ -124,7 +136,7 @@ fn gpt(r: &dyn BlockRead, ss: u64) -> Vec<PartitionInfo> {
     if !(128..=4096).contains(&esize) || entries_lba == 0 {
         return Vec::new();
     }
-    let Some(table) = read_vec(r, entries_lba * ss, (count * esize) as usize) else {
+    let Some(table) = read_vec(r, entries_lba.saturating_mul(ss), (count * esize) as usize) else {
         return Vec::new();
     };
     let size = r.size();
@@ -139,7 +151,7 @@ fn gpt(r: &dyn BlockRead, ss: u64) -> Vec<PartitionInfo> {
         if last < first {
             continue;
         }
-        let off = first * ss;
+        let off = first.saturating_mul(ss);
         if off >= size {
             continue;
         }
@@ -147,7 +159,7 @@ fn gpt(r: &dyn BlockRead, ss: u64) -> Vec<PartitionInfo> {
         out.push(PartitionInfo {
             index: i as u32 + 1,
             offset: off,
-            len: ((last - first + 1) * ss).min(size - off),
+            len: (last - first).saturating_add(1).saturating_mul(ss).min(size - off),
             fs: FsType::Unknown,
             label: (!name.is_empty()).then_some(name),
             mount_points: Vec::new(),
@@ -230,5 +242,23 @@ mod tests {
         assert_eq!(p[0].offset, 1 << 20);
         assert_eq!(p[0].len, 2 << 20);
         assert_eq!(p[0].fs, FsType::Ntfs);
+    }
+
+    #[test]
+    fn mbr_of_a_disk_with_large_sectors() {
+        // 4096 bytes in each: the table says 256, which is 1 MiB
+        let mut d = vec![0u8; 4 << 20];
+        (d[510], d[511]) = (0x55, 0xAA);
+        d[450] = 0x07;
+        d[454..458].copy_from_slice(&256u32.to_le_bytes());
+        d[458..462].copy_from_slice(&512u32.to_le_bytes());
+        d[(1 << 20) + 3..(1 << 20) + 11].copy_from_slice(b"NTFS    ");
+        let p = detect(&MemSource { data: d.clone(), sector: 4096 });
+        assert_eq!((p.len(), p[0].offset, p[0].len, &p[0].fs), (1, 1 << 20, 2 << 20, &FsType::Ntfs));
+        // set up with sectors of 512, now in a case that shows larger ones
+        d[454..458].copy_from_slice(&2048u32.to_le_bytes());
+        d[458..462].copy_from_slice(&4096u32.to_le_bytes());
+        let p = detect(&MemSource { data: d, sector: 4096 });
+        assert_eq!((p.len(), p[0].offset, p[0].len), (1, 1 << 20, 2 << 20));
     }
 }

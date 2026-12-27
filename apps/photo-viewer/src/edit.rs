@@ -66,7 +66,7 @@ fn write_new(original: &Path, extension: &str, data: &[u8]) -> Res<PathBuf> {
         let path = original.with_file_name(format!("{name} ({mark}).{extension}"));
         match std::fs::File::create_new(&path) {
             Ok(mut file) => {
-                return match file.write_all(data) {
+                return match file.write_all(data).and_then(|()| file.sync_all()) {
                     Ok(()) => Ok(path),
                     Err(e) => {
                         drop(file);

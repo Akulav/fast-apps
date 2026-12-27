@@ -194,7 +194,12 @@ pub fn resolve_candidates(src: &dyn BlockRead, chunk_start: u64, data: &[u8], ca
         }
         let sig: &Signature = &all[c.sig as usize];
         r.reset_limits(512 << 20, Duration::from_secs(4));
-        if let Some(res) = carve::resolve(sig, &mut r, c.start) {
+        // One file that is broken in a way nobody thought of must not end a search of many hours.
+        let Ok(resolved) = std::panic::catch_unwind(AssertUnwindSafe(|| carve::resolve(sig, &mut r, c.start))) else {
+            r = Reader::new(src, chunk_start, data);
+            continue;
+        };
+        if let Some(res) = resolved {
             if res.confidence >= Confidence::Medium {
                 covered.insert(c.sig, c.start + res.len);
             }
@@ -289,6 +294,10 @@ fn run(source: SourceSpec, mut opts: ScanOptions, h: &ScanHandle, tx: &Sender<Sc
     session.cluster_aligned_only = opts.cluster_aligned_only;
     session.mode = opts.mode;
     session.finished = false;
+    if !session.quick_done {
+        // It starts over, and would find these again.
+        session.hits.retain(|h| !h.has(flags::QUICK));
+    }
     let checkpoint =
         opts.checkpoint_dir.as_ref().filter(|d| may_keep(dev, d)).map(|d| d.join(format!("{}.ffrscan", session.id)));
     let agg = RefCell::new(Agg::new(tx, session, range.clone(), checkpoint, src.is_locked()));
@@ -394,7 +403,11 @@ impl<'a> Agg<'a> {
         let hits = self.s.hits.clone();
         for hit in &hits {
             if hit.has(flags::QUICK) {
-                self.quick_starts.insert(hit.offset);
+                if !hit.has(flags::RESIDENT) {
+                    self.quick_starts.insert(hit.offset);
+                }
+            } else if hit.confidence >= Confidence::Medium {
+                self.covered.insert(hit.sig, hit.end());
             }
             self.mark(hit.offset..hit.end(), 2);
         }
@@ -502,17 +515,21 @@ impl<'a> Agg<'a> {
             }
             self.mark(b.clone(), 3);
             self.pending_bad.push(b.clone());
-            self.s.bad_ranges.push(b);
+            match self.s.bad_ranges.last_mut() {
+                Some(last) if last.end == b.start => last.end = b.end,
+                _ => self.s.bad_ranges.push(b),
+            }
         }
         for f in r.found {
-            if self.quick_starts.contains(&f.start) {
-                continue;
-            }
             if self.covered.get(&f.sig).is_some_and(|&e| f.start < e) {
                 continue;
             }
             if f.confidence >= Confidence::Medium {
                 self.covered.insert(f.sig, f.start + f.len);
+            }
+            // after that: what is inside a file that is known by name is not a file either
+            if self.quick_starts.contains(&f.start) {
+                continue;
             }
             let hit = Hit {
                 offset: f.start,
@@ -539,7 +556,7 @@ impl<'a> Agg<'a> {
             self.rate.pop_front();
         }
         let bps = match (self.rate.front(), self.rate.back()) {
-            (Some(a), Some(b)) if b.0 > a.0 => (b.1 - a.1) as f64 / b.0.duration_since(a.0).as_secs_f64(),
+            (Some(a), Some(b)) if b.0 > a.0 => b.1.saturating_sub(a.1) as f64 / b.0.duration_since(a.0).as_secs_f64(),
             _ => 0.0,
         };
         let total = self.total();
@@ -656,6 +673,7 @@ fn quick_scan(src: &SourceHandle, range: &Range<u64>, h: &ScanHandle, agg: &RefC
     if a.s.scanned.is_empty() {
         a.bytes_done = 0;
     }
+    a.rate.clear();
     a.emit(true);
 }
 
@@ -755,7 +773,7 @@ fn deep_scan(
                     let own = chunk.min(end - cstart);
                     let want = align_up(own + overlap, align).min(buf.len() as u64).min(size - cstart) as usize;
                     let mut bad = Vec::new();
-                    let got = read_with_retry(&*src, cstart, &mut buf[..want], policy, &mut bad);
+                    let got = read_with_retry(&*src, cstart, &mut buf[..want], policy, &mut bad, &|| h.is_cancelled());
                     let c = Chunk { idx, start: cstart, own, got, buf, bad };
                     if tx.send(c).is_err() {
                         break;

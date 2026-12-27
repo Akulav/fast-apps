@@ -4,6 +4,26 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.5.1] - 2026-12-27
+
+### Changed
+
+- The windows open sooner: Windows prepares the window and the fonts while the graphics card is still starting. Fast Task Manager also measures before its window is there.
+- Fast File Recovery: a thorough search of a disk with recordings (.ts) is several times faster, and no longer finds the same recording again and again.
+
+### Fixed
+
+- When the graphics driver restarts, files that are being copied, moved or packed are finished first. Before, that could cut them off half-way. The same goes for a picture that Fast Photo Viewer is saving.
+- Fast Task Manager no longer waits for a disk that sleeps or is about to fail.
+- Fast Files: when one of several files can't be moved back, undoing goes on with the others, and what is left can be undone later. Undoing can't overwrite a file, not even one that appears in that moment.
+- Fast File Recovery finds more on damaged NTFS disks: also where the beginning of the list of files can't be read, where that list is in many pieces, and files that are in very many pieces themselves.
+- Fast File Recovery no longer puts deleted files into a folder that only took the place of theirs, and reports fewer files whose space was used again.
+- Fast File Recovery: disks with bad sectors are read more quickly, and Stop works at once there. A file that was stopped half-way isn't filled up with zeros and kept.
+- Fast File Recovery: a search that is continued doesn't list files twice, and one strange file can't end the whole search.
+- Fast File Recovery reads memory cards and USB disks with sectors of 4 KB, and folders of more than 4 MB on exFAT.
+- Updates no longer leave their setup in the temporary folder. Those of earlier updates are removed as well.
+- The search service looks only at folders on this PC's drives, whatever it is asked for.
+
 ## [2.5.0] - 2026-12-27
 
 ### Added

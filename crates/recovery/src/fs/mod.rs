@@ -54,11 +54,14 @@ pub fn scanner_for(fs: &FsType) -> Option<Box<dyn QuickScanner>> {
     }
 }
 
-/// Read `len` bytes at `off` (short reads at the end are an error).
+/// Read `len` bytes at `off`: all of them, but zeros where a larger piece has bad sectors. None past the end of the
+/// disk, before any memory is set aside for a length that is only nonsense.
 pub(crate) fn read_vec(r: &dyn BlockRead, off: u64, len: usize) -> Option<Vec<u8>> {
+    if off.checked_add(len as u64)? > r.size() {
+        return None;
+    }
     let mut v = vec![0u8; len];
-    let n = crate::io::read_full(r, off, &mut v).ok()?;
-    (n == len).then_some(v)
+    crate::io::read_patchy(r, off, &mut v).then_some(v)
 }
 
 /// Sanitize a name from disk for use in paths.

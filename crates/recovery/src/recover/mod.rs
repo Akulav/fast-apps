@@ -7,7 +7,7 @@ pub use writer::start_recovery;
 use crate::carve::FileMeta;
 use crate::device::{self, DeviceId, DeviceInfo, DeviceKind};
 use crate::fs::clean_name;
-use crate::io::{BlockRead, read_full};
+use crate::io::{BlockRead, read_patchy};
 use crate::scan::{Hit, HitExtra};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -263,10 +263,12 @@ pub fn read_prefix(src: &dyn BlockRead, hit: &Hit, extra: Option<&HitExtra>, max
             continue;
         }
         let at = out.len();
-        out.resize(at + n, 0);
-        let got = read_full(src, off, &mut out[at..])?;
-        out.truncate(at + got);
-        if got < n {
+        let there = src.size().saturating_sub(off).min(n as u64) as usize;
+        out.resize(at + there, 0);
+        if there > 0 && !read_patchy(src, off, &mut out[at..]) {
+            return Err(std::io::Error::other("unreadable"));
+        }
+        if there < n {
             break;
         }
     }

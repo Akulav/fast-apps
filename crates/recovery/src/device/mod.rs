@@ -303,6 +303,9 @@ impl BlockRead for SourceHandle {
     fn sector_size(&self) -> u32 {
         self.sector
     }
+    fn block_size(&self) -> u32 {
+        self.align as u32
+    }
 }
 
 /// List physical disks. Partition tables are read directly when the disk is readable.

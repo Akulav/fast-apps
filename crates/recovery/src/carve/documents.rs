@@ -21,7 +21,7 @@ pub fn pdf(r: &mut Reader, start: u64) -> Option<Carved> {
         let digits: String = head[i + j + 3..].iter().take_while(|c| c.is_ascii_digit()).map(|&c| c as char).collect();
         if let Ok(len) = digits.parse::<u64>()
             && len > 64
-            && let Some(tail) = r.vec(start + len - 64.min(len), 64.min(len) as usize)
+            && let Some(tail) = r.vec(start.saturating_add(len - 64), 64)
             && memchr::memmem::find(&tail, b"%%EOF").is_some()
         {
             return Some(Carved::new(len, Confidence::High));
@@ -188,7 +188,7 @@ pub fn zip(r: &mut Reader, start: u64) -> Option<Carved> {
                         next
                     };
                 } else {
-                    pos = data + csize;
+                    pos = data.checked_add(csize)?;
                     if flags & 8 != 0 {
                         if r.u32le(pos) == Some(DESCRIPTOR) {
                             pos += 16;
@@ -213,7 +213,7 @@ pub fn zip(r: &mut Reader, start: u64) -> Option<Carved> {
                 }
                 return Some(Carved::new(end - start, Confidence::High).ext(zip_subtype(&names, &mimetype)));
             }
-            EOCD64 => pos += 12 + r.u64le(pos + 4)?,
+            EOCD64 => pos = r.u64le(pos + 4)?.checked_add(pos + 12)?,
             LOC64 => pos += 20,
             DIGSIG => pos += 6 + r.u16le(pos + 4)? as u64,
             _ => break,
@@ -245,7 +245,8 @@ pub fn ole(r: &mut Reader, start: u64) -> Option<Carved> {
     let first_dir = le32(48)?;
     let mut difat_next = le32(68)?;
     let num_difat = le32(72)?;
-    if num_fat == 0 || num_fat > 1 << 20 || num_difat > 1 << 16 {
+    // enough for files of 4 GB
+    if num_fat == 0 || num_fat * (ss / 4) > 1 << 23 || num_difat > 1 << 10 {
         return None;
     }
     let sector_off = |s: u32| start + (s as u64 + 1) * ss;

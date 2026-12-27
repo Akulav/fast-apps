@@ -218,7 +218,7 @@ pub fn bmp(r: &mut Reader, start: u64) -> Option<Carved> {
         let compression = r.u32le(start + 30)?;
         if compression == 0 {
             let row = ((w as u64 * bpp as u64).div_ceil(32)) * 4;
-            if data_off + row * ht > size + 4 {
+            if data_off.saturating_add(row.saturating_mul(ht)) > size + 4 {
                 return None;
             }
         }
@@ -268,6 +268,7 @@ pub fn tiff(r: &mut Reader, start: u64) -> Option<Carved> {
         max_end = max_end.max(ifd + 2 + count * 12 + 4);
         let mut offsets: Vec<u64> = Vec::new();
         let mut counts: Vec<u64> = Vec::new();
+        let (mut small, mut small_len) = (0, 0);
         for i in 0..count {
             let e = at + 2 + i * 12;
             let tag = rd16(r, e)?;
@@ -320,8 +321,8 @@ pub fn tiff(r: &mut Reader, start: u64) -> Option<Carved> {
                 273 | 324 => offsets = read_vals(r, 100_000),
                 279 | 325 => counts = read_vals(r, 100_000),
                 // JPEG interchange format (thumbnails / old-style JPEG).
-                513 => offsets = read_vals(r, 1),
-                514 => counts = read_vals(r, 1),
+                513 => small = read_vals(r, 1).first().copied().unwrap_or(0),
+                514 => small_len = read_vals(r, 1).first().copied().unwrap_or(0),
                 330 | 34665 | 34853 => {
                     for o in read_vals(r, 16) {
                         queue.push(o);
@@ -331,7 +332,7 @@ pub fn tiff(r: &mut Reader, start: u64) -> Option<Carved> {
                 _ => {}
             }
         }
-        for (o, c) in offsets.iter().zip(counts.iter()) {
+        for (o, c) in offsets.iter().zip(counts.iter()).chain([(&small, &small_len)]) {
             if *o > 0 && *c > 0 {
                 max_end = max_end.max(o + c);
                 has_image_data = true;
@@ -380,13 +381,18 @@ pub fn psd(r: &mut Reader, start: u64) -> Option<Carved> {
     let h = r.u32be(start + 14)? as u64;
     let w = r.u32be(start + 18)? as u64;
     let depth = r.u16be(start + 22)? as u64;
-    if !(1..=56).contains(&channels) || h == 0 || w == 0 || !matches!(depth, 1 | 8 | 16 | 32) {
+    if !(1..=56).contains(&channels)
+        || !(1..=300_000).contains(&h)
+        || !(1..=300_000).contains(&w)
+        || !matches!(depth, 1 | 8 | 16 | 32)
+    {
         return None;
     }
     let mut pos = start + 26;
     pos += 4 + r.u32be(pos)? as u64; // colour mode data
     pos += 4 + r.u32be(pos)? as u64; // image resources
-    pos += if version == 1 { 4 + r.u32be(pos)? as u64 } else { 8 + r.u64be(pos)? }; // layer and mask info
+    let layers = if version == 1 { 4 + r.u32be(pos)? as u64 } else { r.u64be(pos)?.checked_add(8)? };
+    pos = pos.checked_add(layers)?;
     let compression = r.u16be(pos)?;
     pos += 2;
     match compression {

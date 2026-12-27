@@ -4,7 +4,7 @@ mod pool;
 mod retry;
 
 pub use pool::{AlignedBuf, BufferPool, PooledBuf};
-pub use retry::{BadSectorPolicy, read_full, read_with_retry};
+pub use retry::{BadSectorPolicy, read_full, read_patchy, read_with_retry};
 
 use std::io;
 
@@ -16,8 +16,13 @@ pub trait BlockRead: Send + Sync {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize>;
     /// Total readable size in bytes.
     fn size(&self) -> u64;
-    /// Logical sector size (the smallest unit a bad-sector split goes down to).
+    /// Logical sector size.
     fn sector_size(&self) -> u32;
+    /// The smallest piece that can be unreadable on its own: what a bad-sector split goes down to. Most disks have
+    /// physical sectors of 4096 bytes, where trying each 512 of them only takes eight times as long.
+    fn block_size(&self) -> u32 {
+        self.sector_size()
+    }
 }
 
 impl<T: BlockRead + ?Sized> BlockRead for std::sync::Arc<T> {
@@ -29,6 +34,9 @@ impl<T: BlockRead + ?Sized> BlockRead for std::sync::Arc<T> {
     }
     fn sector_size(&self) -> u32 {
         (**self).sector_size()
+    }
+    fn block_size(&self) -> u32 {
+        (**self).block_size()
     }
 }
 

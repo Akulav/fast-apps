@@ -92,12 +92,25 @@ enum Data {
 struct Rec {
     in_use: bool,
     is_dir: bool,
-    base: u64,
+    /// The record (and its sequence number) that this one only holds more attributes of.
+    base: Option<(u64, u16)>,
     seq: u16,
     name: Option<(u64, u16, String)>,
     data: Option<Data>,
     created: Option<i64>,
     modified: Option<i64>,
+}
+
+/// Record number and sequence number.
+fn reference(r: u64) -> (u64, u16) {
+    (r & 0xFFFF_FFFF_FFFF, (r >> 48) as u16)
+}
+
+/// Whether a record is still what a reference to it meant. NTFS counts the sequence number up when a record is let go,
+/// so the one of a deleted folder is one ahead of what the files that were in it say.
+fn is_meant(seq: u16, deleted: bool, wanted: u16) -> bool {
+    let after = if wanted == u16::MAX { 1 } else { wanted + 1 };
+    wanted == 0 || seq == wanted || (deleted && seq == after)
 }
 
 fn parse_record(rec: &[u8]) -> Option<Rec> {
@@ -109,7 +122,7 @@ fn parse_record(rec: &[u8]) -> Option<Rec> {
     let mut r = Rec {
         in_use: flags & 1 != 0,
         is_dir: flags & 2 != 0,
-        base: le64(rec, 32)? & 0xFFFF_FFFF_FFFF,
+        base: le64(rec, 32).filter(|b| *b != 0).map(reference),
         seq: le16(rec, 16)?,
         name: None,
         data: None,
@@ -148,7 +161,8 @@ fn parse_record(rec: &[u8]) -> Option<Rec> {
                 if rank < best_ns {
                     best_ns = rank;
                     let name = utf16le(v.get(66..66 + nlen * 2)?);
-                    r.name = Some((parent & 0xFFFF_FFFF_FFFF, (parent >> 48) as u16, name));
+                    let (parent, seq) = reference(parent);
+                    r.name = Some((parent, seq, name));
                 }
             }
             (0x80, _) if name_len == 0 => {
@@ -177,22 +191,45 @@ struct DirNode {
     parent: u64,
     parent_seq: u16,
     seq: u16,
+    deleted: bool,
     name: String,
+}
+
+/// One part of a file's runs. The size is only right in the first.
+struct Part {
+    start_vcn: u64,
+    runs: Runs,
+    size: u64,
+    flags: u16,
 }
 
 struct Deleted {
     rec: u64,
+    seq: u16,
     rec_disk: u64,
     parent: u64,
     parent_seq: u16,
     name: String,
-    data: Data,
+    data: Option<Data>,
     created: Option<i64>,
     modified: Option<i64>,
 }
 
-fn bit_set(bitmap: &[u8], c: u64) -> bool {
-    bitmap.get((c / 8) as usize).is_some_and(|b| b & (1 << (c % 8)) != 0)
+/// Whether any of `count` clusters from `start` is in use.
+fn any_used(bitmap: &[u8], start: u64, count: u64) -> bool {
+    let all = bitmap.len() as u64 * 8;
+    let end = start.saturating_add(count).min(all);
+    let bit = |c: u64| bitmap[(c / 8) as usize] & (1 << (c % 8)) != 0;
+    if start >= end {
+        return false;
+    }
+    let (first, last) = (start.next_multiple_of(8).min(end), end / 8 * 8);
+    if first >= last {
+        return (start..end).any(bit);
+    }
+    (start..first).any(bit)
+        || (last..end).any(bit)
+        || bitmap[(first / 8) as usize..(last / 8) as usize].iter().any(|b| *b != 0)
 }
 
 impl QuickScanner for Ntfs {
@@ -207,50 +244,60 @@ impl QuickScanner for Ntfs {
         let b = read_vec(r, part.offset, 512).ok_or_else(bad)?;
         let bps = le16(&b, 11).ok_or_else(bad)? as u64;
         let spc_raw = b[13];
-        let spc = if spc_raw > 0x80 { 1u64 << (256 - spc_raw as u32) } else { spc_raw as u64 };
-        let cluster = bps * spc;
+        let power = |n: u32| 1u64.checked_shl(n).unwrap_or(0);
+        let spc = if spc_raw > 0x80 { power(256 - spc_raw as u32) } else { spc_raw as u64 };
+        let cluster = bps.saturating_mul(spc);
         let mft_lcn = le64(&b, 48).ok_or_else(bad)?;
+        let mirror_lcn = le64(&b, 56).ok_or_else(bad)?;
         let cpr = b[64] as i8;
-        let rec_size = if cpr > 0 { cpr as u64 * cluster } else { 1u64 << (-(cpr as i32)) as u32 };
+        let rec_size = if cpr > 0 { (cpr as u64).saturating_mul(cluster) } else { power(cpr.unsigned_abs() as u32) };
         if !matches!(bps, 512 | 1024 | 2048 | 4096)
-            || cluster == 0
+            || !cluster.is_power_of_two()
             || cluster > 2 << 20
             || !(512..=65_536).contains(&rec_size)
+            || !rec_size.is_power_of_two()
         {
             return Err(bad());
         }
-        let mft_off = part.offset + mft_lcn * cluster;
+        // Where some clusters are on the disk. None if that is outside the partition.
+        let place = |lcn: u64, bytes: u64| -> Option<u64> {
+            let at = lcn.checked_mul(cluster)?;
+            (at.checked_add(bytes)? <= part.len).then(|| part.offset + at)
+        };
         let read_rec = |off: u64| -> Option<Vec<u8>> {
             let mut v = read_vec(r, off, rec_size as usize)?;
             apply_fixups(&mut v).then_some(v)
         };
-        let rec0 = read_rec(mft_off).and_then(|v| parse_record(&v)).ok_or_else(bad)?;
-        let Some(Data::NonResident { runs, size: mft_size, .. }) = rec0.data else {
-            return Err(bad());
-        };
         let to_extents = |runs: &Runs| -> Vec<(u64, u64)> {
             runs.iter()
-                .map(|(lcn, len)| match lcn {
-                    Some(l) => (part.offset + l * cluster, len * cluster),
-                    None => (u64::MAX, len * cluster),
+                .map(|(lcn, len)| {
+                    let bytes = len.saturating_mul(cluster);
+                    (lcn.and_then(|l| place(l, bytes)).unwrap_or(u64::MAX), bytes)
                 })
                 .collect()
         };
-        let mft_ext = to_extents(&runs);
+        // The first records are there twice, in case the first place can't be read.
+        let start = [mft_lcn, mirror_lcn].into_iter().filter_map(|lcn| place(lcn, 4 * rec_size));
+        let table = start.filter_map(|at| match parse_record(&read_rec(at)?)?.data? {
+            Data::NonResident { runs, start_vcn: 0, size, .. } => Some((to_extents(&runs), size)),
+            _ => None,
+        });
+        let (mut mft_ext, mft_size) = table.into_iter().next().ok_or_else(bad)?;
         // $Bitmap (record 6) for reuse checks.
-        let bitmap: Vec<u8> = read_rec(mft_off + 6 * rec_size)
-            .and_then(|v| parse_record(&v))
-            .and_then(|rec| match rec.data {
-                Some(Data::NonResident { runs, size, .. }) if size < 512 << 20 => {
-                    let mut v = Vec::with_capacity(size as usize);
+        let first = mft_ext.first().map(|e| e.0).filter(|at| *at != u64::MAX);
+        let bitmap: Vec<u8> = first
+            .and_then(|at| parse_record(&read_rec(at + 6 * rec_size)?)?.data)
+            .and_then(|data| match data {
+                Data::NonResident { runs, size, .. } if size < 512 << 20 => {
+                    let mut v = Vec::new();
                     for (off, len) in to_extents(&runs) {
+                        let len = len.min(size - v.len() as u64) as usize;
                         if off == u64::MAX {
-                            v.resize(v.len() + len as usize, 0);
+                            v.resize(v.len() + len, 0);
                         } else {
-                            v.extend(read_vec(r, off, len as usize)?);
+                            v.extend(read_vec(r, off, len)?);
                         }
                     }
-                    v.truncate(size as usize);
                     Some(v)
                 }
                 _ => None,
@@ -260,45 +307,55 @@ impl QuickScanner for Ntfs {
         let total_recs = mft_size / rec_size;
         let mut dirs: HashMap<u64, DirNode> = HashMap::new();
         let mut deleted: Vec<Deleted> = Vec::new();
-        let mut ext_data: HashMap<u64, Vec<(u64, Runs)>> = HashMap::new();
+        // Parts of deleted files, with the sequence number of the record they belong to.
+        let mut parts: HashMap<u64, Vec<(u16, Part)>> = HashMap::new();
         let mut recno: u64 = 0;
         const BATCH: u64 = 4 << 20;
-        'outer: for (eoff, elen) in mft_ext {
+        // A table in many pieces is itself described by further records in it: the list grows along the way.
+        let mut more: Vec<(u64, Runs)> = Vec::new();
+        let mut next = 0;
+        while let Some(&(eoff, elen)) = mft_ext.get(next) {
+            next += 1;
             if eoff == u64::MAX {
-                recno += elen / rec_size;
+                recno = recno.saturating_add(elen / rec_size);
                 continue;
             }
             let mut done = 0u64;
-            while done < elen {
-                if recno >= total_recs {
-                    break 'outer;
-                }
+            while done < elen && recno < total_recs {
                 if ctl.should_stop() {
                     return Err(CoreError::Cancelled);
                 }
                 ctl.progress(recno as f32 / total_recs.max(1) as f32);
                 let n = (elen - done).min(BATCH);
-                let Some(batch) = read_vec(r, eoff + done, n as usize) else {
+                let Some(mut batch) = read_vec(r, eoff + done, n as usize) else {
                     recno += n / rec_size;
                     done += n;
                     continue;
                 };
-                for (k, chunk) in batch.chunks_exact(rec_size as usize).enumerate() {
+                for (k, rec) in batch.chunks_exact_mut(rec_size as usize).enumerate() {
                     let this = recno;
                     recno += 1;
                     if this >= total_recs {
                         break;
                     }
-                    let mut rec = chunk.to_vec();
-                    if !apply_fixups(&mut rec) {
+                    // Most records are files that are still there.
+                    let flags = u16::from_le_bytes([rec[22], rec[23]]);
+                    if flags & 3 == 1 && rec[32..40] == [0; 8] {
                         continue;
                     }
-                    let Some(p) = parse_record(&rec) else {
+                    if !apply_fixups(rec) {
+                        continue;
+                    }
+                    let Some(p) = parse_record(rec) else {
                         continue;
                     };
-                    if p.base != 0 {
-                        if let Some(Data::NonResident { runs, start_vcn, .. }) = p.data {
-                            ext_data.entry(p.base).or_default().push((start_vcn, runs));
+                    if let Some((base, seq)) = p.base {
+                        if let Some(Data::NonResident { runs, start_vcn, size, flags }) = p.data {
+                            if base == 0 && p.in_use {
+                                more.push((start_vcn, runs));
+                            } else if !p.in_use {
+                                parts.entry(base).or_default().push((seq, Part { start_vcn, runs, size, flags }));
+                            }
                         }
                         continue;
                     }
@@ -306,53 +363,55 @@ impl QuickScanner for Ntfs {
                         continue;
                     };
                     if p.is_dir {
-                        dirs.insert(this, DirNode { parent, parent_seq, seq: p.seq, name });
-                    } else if !p.in_use
-                        && this >= 24
-                        && let Some(data) = p.data
-                    {
+                        dirs.insert(this, DirNode { parent, parent_seq, seq: p.seq, deleted: !p.in_use, name });
+                    } else if !p.in_use && this >= 24 {
                         deleted.push(Deleted {
                             rec: this,
+                            seq: p.seq,
                             rec_disk: eoff + done + k as u64 * rec_size,
                             parent,
                             parent_seq,
                             name,
-                            data,
+                            data: p.data,
                             created: p.created,
                             modified: p.modified,
                         });
                     }
                 }
                 done += n;
+                let known: u64 = mft_ext.iter().map(|e| e.1 / cluster).sum();
+                if let Some(i) = more.iter().position(|m| m.0 == known) {
+                    mft_ext.extend(to_extents(&more.swap_remove(i).1));
+                }
             }
         }
 
-        let mut path_cache: HashMap<u64, String> = HashMap::new();
+        let mut path_cache: HashMap<(u64, u16), String> = HashMap::new();
         let mut path_of = |mut rec: u64, mut seq: u16| -> String {
             let start = (rec, seq);
-            if let Some(p) = path_cache.get(&rec) {
+            if let Some(p) = path_cache.get(&start) {
                 return p.clone();
             }
-            let mut parts: Vec<String> = Vec::new();
+            let mut names: Vec<String> = Vec::new();
             for _ in 0..64 {
                 if rec == ROOT {
                     break;
                 }
                 match dirs.get(&rec) {
-                    Some(d) if d.seq == seq || seq == 0 => {
-                        parts.push(clean_name(&d.name));
+                    Some(d) if is_meant(d.seq, d.deleted, seq) => {
+                        names.push(clean_name(&d.name));
                         rec = d.parent;
                         seq = d.parent_seq;
                     }
                     _ => {
-                        parts.push("$Orphaned".into());
+                        names.push("$Orphaned".into());
                         break;
                     }
                 }
             }
-            parts.reverse();
-            let p = parts.join("/");
-            path_cache.insert(start.0, p.clone());
+            names.reverse();
+            let p = names.join("/");
+            path_cache.insert(start, p.clone());
             p
         };
 
@@ -360,7 +419,7 @@ impl QuickScanner for Ntfs {
             let path = path_of(d.parent, d.parent_seq);
             let name = clean_name(&d.name);
             let file = match d.data {
-                Data::Resident(bytes, vo) => {
+                Some(Data::Resident(bytes, vo)) => {
                     if bytes.is_empty() {
                         continue;
                     }
@@ -375,38 +434,47 @@ impl QuickScanner for Ntfs {
                         confidence: Confidence::High,
                     }
                 }
-                Data::NonResident { runs, start_vcn, size, flags } => {
-                    if size == 0 || start_vcn != 0 {
-                        continue;
+                data => {
+                    let mut all: Vec<Part> = parts
+                        .remove(&d.rec)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|(seq, _)| is_meant(d.seq, true, *seq))
+                        .map(|(_, part)| part)
+                        .collect();
+                    if let Some(Data::NonResident { runs, start_vcn, size, flags }) = data {
+                        all.push(Part { start_vcn, runs, size, flags });
                     }
-                    let mut all = vec![(0u64, runs)];
-                    if let Some(more) = ext_data.remove(&d.rec) {
-                        all.extend(more);
-                        all.sort_by_key(|(v, _)| *v);
-                    }
+                    all.sort_by_key(|p| p.start_vcn);
+                    let Some((size, flags)) = all.first().map(|p| (p.size, p.flags)) else { continue };
                     let mut reused = false;
                     let mut extents: Vec<(u64, u64)> = Vec::new();
-                    let mut left = size;
-                    for (_, runs) in &all {
-                        for (lcn, len) in runs {
+                    let (mut left, mut vcn) = (size, 0u64);
+                    'parts: for part in &all {
+                        if part.start_vcn != vcn {
+                            break; // a piece is missing: what follows would be in the wrong place
+                        }
+                        for (lcn, len) in &part.runs {
                             if left == 0 {
-                                break;
+                                break 'parts;
                             }
-                            let bytes = (len * cluster).min(left);
+                            let bytes = len.saturating_mul(cluster).min(left);
                             left -= bytes;
+                            vcn = vcn.saturating_add(*len);
                             match lcn {
                                 Some(l) => {
-                                    let clusters = bytes.div_ceil(cluster);
-                                    if !bitmap.is_empty() && (0..clusters.min(4096)).any(|c| bit_set(&bitmap, l + c)) {
-                                        reused = true;
-                                    }
-                                    extents.push((part.offset + l * cluster, bytes));
+                                    let Some(at) = place(*l, bytes) else {
+                                        left = u64::MAX;
+                                        break 'parts;
+                                    };
+                                    reused |= any_used(&bitmap, *l, bytes.div_ceil(cluster));
+                                    extents.push((at, bytes));
                                 }
                                 None => extents.push((u64::MAX, bytes)),
                             }
                         }
                     }
-                    if left > 0 || extents.iter().all(|e| e.0 == u64::MAX) {
+                    if size == 0 || left > 0 || extents.iter().all(|e| e.0 == u64::MAX) {
                         continue;
                     }
                     let confidence = if reused || flags & 0x4001 != 0 { Confidence::Low } else { Confidence::High };

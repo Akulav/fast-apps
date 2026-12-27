@@ -15,6 +15,7 @@ const LARGEST_FOLDER: usize = 256 << 20;
 
 struct Geo {
     part_off: u64,
+    part_len: u64,
     cluster_bytes: u64,
     heap_off: u64,
     clusters: u32,
@@ -40,11 +41,19 @@ impl Geo {
         let clusters = le32(&b, 92)?;
         let root = le32(&b, 96)?;
         let fat = read_vec(r, part.offset + fat_off, fat_len.min(512 << 20) as usize)?;
-        Some(Geo { part_off: part.offset, cluster_bytes: bps << spc_shift, heap_off: heap, clusters, root, fat })
+        Some(Geo {
+            part_off: part.offset,
+            part_len: part.len,
+            cluster_bytes: bps << spc_shift,
+            heap_off: heap,
+            clusters,
+            root,
+            fat,
+        })
     }
 
     fn valid(&self, c: u32) -> bool {
-        c >= 2 && c < self.clusters + 2
+        c >= 2 && c - 2 < self.clusters
     }
 
     fn off(&self, c: u32) -> u64 {
@@ -65,9 +74,13 @@ impl Geo {
         v
     }
 
-    /// Extents for a file of `len` bytes starting at `first`.
-    fn extents(&self, first: u32, len: u64, no_chain: bool) -> Vec<(u64, u64)> {
-        let need = len.div_ceil(self.cluster_bytes) as usize;
+    /// Extents for a file of `len` bytes starting at `first`. None if there is no room for that many.
+    fn extents(&self, first: u32, len: u64, no_chain: bool) -> Option<Vec<(u64, u64)>> {
+        let need = len.div_ceil(self.cluster_bytes);
+        if need > self.clusters as u64 {
+            return None;
+        }
+        let need = need as usize;
         if !no_chain {
             let ch = self.chain(first, need + 1);
             if ch.len() >= need && need > 0 {
@@ -82,10 +95,19 @@ impl Geo {
                     }
                     left -= n;
                 }
-                return ext;
+                return self.fits(ext);
             }
         }
-        vec![(self.off(first), len)]
+        // in one piece, which has to end before the disk does
+        (first as u64 - 2 + need as u64 <= self.clusters as u64)
+            .then(|| vec![(self.off(first), len)])
+            .and_then(|e| self.fits(e))
+    }
+
+    /// Only if all of it is inside the partition.
+    fn fits(&self, extents: Vec<(u64, u64)>) -> Option<Vec<(u64, u64)>> {
+        let end = self.part_off.saturating_add(self.part_len);
+        extents.iter().all(|(at, len)| at.saturating_add(*len) <= end).then_some(extents)
     }
 }
 
@@ -116,7 +138,8 @@ impl QuickScanner for ExFat {
                 continue;
             }
             let data: Vec<u8> = if contiguous {
-                let l = len.clamp(32, 4 << 20) as usize;
+                let most = if parent_deleted { 4 << 20 } else { LARGEST_FOLDER as u64 };
+                let l = len.clamp(32, most) as usize;
                 read_vec(r, g.off(first), l).unwrap_or_default()
             } else {
                 let mut v = Vec::new();
@@ -178,7 +201,10 @@ impl QuickScanner for ExFat {
                         queue.push((first_c, size, no_chain || deleted, child, deleted, depth + 1));
                     }
                 } else if deleted && size > 0 && g.valid(first_c) {
-                    let extents = g.extents(first_c, size, no_chain);
+                    let Some(extents) = g.extents(first_c, size, no_chain) else {
+                        i += 32 * (secondary + 1);
+                        continue;
+                    };
                     out(QuickFile {
                         name,
                         path: path.clone(),

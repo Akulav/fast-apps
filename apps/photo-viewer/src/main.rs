@@ -187,6 +187,8 @@ struct App {
     notice: Option<Notice>,
     crop: Option<Crop>,
     saving: bool,
+    /// The graphics card has forgotten this window, and another one takes its place.
+    broken: bool,
     /// The window was closed, but a picture is still being saved.
     closing: bool,
     started: Instant,
@@ -560,21 +562,30 @@ impl App {
         self.loader.device.wait().set_window(self.hwnd, self.preferences.hdr);
     }
 
+    /// The graphics driver was updated or crashed: everything on the card is gone, so start over. This window closes as
+    /// always, after a photo that is still being saved.
+    fn broke(&mut self, e: &windows::core::Error) {
+        let restart = self.started.elapsed() > Duration::from_secs(5);
+        let (true, Ok(exe)) = (restart, std::env::current_exe()) else {
+            fail(e);
+            std::process::exit(1);
+        };
+        self.broken = true;
+        let _ = std::process::Command::new(exe).args(self.current()).spawn();
+        let _ = unsafe { PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+
     fn paint(&mut self) {
+        if self.broken {
+            return;
+        }
         let texture = self.frame.as_ref().or(self.picture().map(|p| &p.texture));
         let white = texture.is_some_and(|t| t.wide).then(|| self.loader.device.wait().screen().white);
         let drawn = self.canvas.compose_hdr(white).and_then(|_| self.draw());
         if let Ok(spots) = drawn {
             self.spots = spots;
         } else if let Err(e) = drawn {
-            // The graphics driver was updated or crashed: everything on the card is gone, so start over.
-            let restart = self.started.elapsed() > Duration::from_secs(5);
-            if let (true, Ok(exe)) = (restart, std::env::current_exe()) {
-                let _ = std::process::Command::new(exe).args(self.current()).spawn();
-            } else {
-                fail(&e);
-            }
-            std::process::exit(1);
+            return self.broke(&e);
         }
         if self.report_time && self.shown.is_some() {
             self.print_time();
@@ -1099,9 +1110,11 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         WM_SIZE if wparam.0 != SIZE_MINIMIZED as usize => {
             with(|a| {
                 let (width, height) = (lparam.0 as u32 & 0xffff, lparam.0 as u32 >> 16);
+                if a.broken {
+                    return;
+                }
                 if let Err(e) = a.canvas.resize(width, height) {
-                    fail(&e);
-                    std::process::exit(1);
+                    return a.broke(&e);
                 }
                 a.clamp();
                 a.set_arrow(None);
@@ -1427,6 +1440,7 @@ fn start() -> windows::core::Result<()> {
         notice: None,
         crop: None,
         saving: false,
+        broken: false,
         closing: false,
         started,
         report_time,

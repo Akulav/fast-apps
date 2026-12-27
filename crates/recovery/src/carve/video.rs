@@ -284,7 +284,7 @@ pub fn mkv(r: &mut Reader, start: u64) -> Option<Carved> {
     let (seg, sl) = ebml_size(r, hdr_end + il)?;
     let data = hdr_end + il + sl;
     if let Some(seg) = seg {
-        return Some(Carved::new(data + seg - start, Confidence::High).ext(ext));
+        return Some(Carved::new(data.checked_add(seg)? - start, Confidence::High).ext(ext));
     }
     // Unknown-size segment (live recording): walk level-1 children.
     let mut pos = data;
@@ -363,23 +363,47 @@ pub fn mpeg_ts(r: &mut Reader, start: u64) -> Option<Carved> {
     if pid != 0 || h[1] & 0x40 == 0 || h[1] & 0x80 != 0 {
         return None;
     }
+    // Recordings have many gigabytes, and this is asked again wherever a part of one looks like a start: the first few
+    // MB are read, then only some packets every so often, and all of them again near the end.
+    const STRETCH: u64 = 188 * 22_000;
+    const LONGEST_STEP: u64 = STRETCH * 16;
+    let mut len = ts_packets(r, start, STRETCH) * 188;
+    if len == STRETCH {
+        let mut step = STRETCH;
+        while ts_goes_on(r, start + len + step) {
+            len += step;
+            step = (step * 2).min(LONGEST_STEP);
+        }
+        while step > STRETCH {
+            step /= 2;
+            if ts_goes_on(r, start + len + step) {
+                len += step;
+            }
+        }
+        len += ts_packets(r, start + len, STRETCH * 2) * 188;
+    }
+    (len >= 8 * 188).then(|| Carved::new(len, Confidence::Medium))
+}
+
+/// How many packets follow each other from here.
+fn ts_packets(r: &mut Reader, from: u64, limit: u64) -> u64 {
     let mut packets = 0u64;
-    let mut ok = true;
-    r.scan(start, u64::MAX, 0, |at, piece| {
-        let base = (at - start) % 188;
-        let mut i = if base == 0 { 0 } else { (188 - base) as usize };
-        while i < piece.len() {
-            if piece[i] != 0x47 {
-                ok = false;
+    r.scan(from, limit, 0, |at, piece| {
+        let begin = (188 - (at - from) % 188) % 188;
+        for b in piece.iter().skip(begin as usize).step_by(188) {
+            if *b != 0x47 {
                 return false;
             }
             packets += 1;
-            i += 188;
         }
         true
     });
-    let _ = ok;
-    (packets >= 8).then(|| Carved::new(packets * 188, Confidence::Medium))
+    packets
+}
+
+fn ts_goes_on(r: &mut Reader, at: u64) -> bool {
+    let mut some = [0u8; 188 * 8];
+    r.peek(at, &mut some) && some.iter().step_by(188).all(|b| *b == 0x47)
 }
 
 // ---------------------------------------------------------------- ASF / WMV / WMA
@@ -423,7 +447,7 @@ pub fn asf(r: &mut Reader, start: u64) -> Option<Carved> {
         return None;
     }
     let data_size = r.u64le(start + hsize + 16)?;
-    let min = hsize + data_size;
+    let min = hsize.checked_add(data_size)?;
     let len = match file_size {
         Some(fs) if fs >= min => fs,
         _ => min,

@@ -1140,10 +1140,12 @@ impl Files {
                     self.transfers.push(shown.clone());
                     let busy = window::Busy::start();
                     cx.poster.run(move || {
-                        let result = ops::undo(&undo, &shown).map(|_| None);
+                        let result = ops::undo(&undo, &shown);
                         shown.finish();
                         drop(busy);
-                        Message::Done { result, select, rename: None, words: None }
+                        // what is left can be undone once nothing is in the way
+                        let (words, left) = result.err().unzip();
+                        Message::Done { result: Ok(left), select, rename: None, words }
                     });
                 } else {
                     self.notify(cx, "Nothing to undo. Deleted files are in the recycle bin.".into());
@@ -2564,7 +2566,9 @@ impl Files {
 }
 
 fn at_the_end() {
-    dialogs::cancel();
+    if !window::is_broken() {
+        dialogs::cancel(); // else Windows' own window comes back
+    }
     ops::leave_on_clipboard();
 }
 
@@ -2589,6 +2593,7 @@ fn main() {
         asked = dialogs::ask(dialog);
         let Some(asked) = &asked else { return dialogs::reveal(dialog) };
         dialogs::answers_for(dialog);
+        window::only_once();
         arguments = asked.folder.clone().or_else(dialogs::last_folder).map(Into::into).into_iter().collect();
     }
     // from the Start menu: with the words that are looked for

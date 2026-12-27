@@ -137,6 +137,8 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 - What the engine finds goes into a session that the window only reads. The list is made on another thread, in pieces, so that neither waits.
 - Once a minute a search writes down how far it is, and always when it pauses or ends. The notes are written as a whole and grow with what is found, so large ones are written less often: never more than some 5 GB in a day. The last five are kept.
 - Try it without a disk: `cargo run -p fast-recovery --example disk -- D:\test.img`, and open that image.
+- How fast a search is: `cargo run --release -p fast-recovery --example scan -- D:\test.img deep`.
+- `tests/hostile.rs` damages files and disks in thousands of ways: nothing may crash, hang or fill the memory.
 
 ## Fast Disk Eraser
 

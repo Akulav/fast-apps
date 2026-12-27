@@ -78,6 +78,25 @@ pub fn device(video: bool) -> Result<ID3D11Device> {
     Ok(device)
 }
 
+/// Has DirectWrite find the fonts, which it then remembers for the canvas.
+pub fn load_fonts() -> Result<IDWriteFactory> {
+    let (style, stretch) = (DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL);
+    unsafe {
+        let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        for (family, weight, text) in [
+            (w!("Segoe UI"), DWRITE_FONT_WEIGHT_NORMAL, "Fast"),
+            (w!("Segoe UI"), DWRITE_FONT_WEIGHT_SEMI_BOLD, "Fast"),
+            (w!("Segoe MDL2 Assets"), DWRITE_FONT_WEIGHT_NORMAL, "\u{E8BB}"),
+        ] {
+            let format = write.CreateTextFormat(family, None, weight, style, stretch, 12.0, w!("en-us"))?;
+            let text: Vec<u16> = text.encode_utf16().collect();
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            write.CreateTextLayout(&text, &format, 1000.0, 100.0)?.GetMetrics(&mut metrics)?;
+        }
+        Ok(write)
+    }
+}
+
 /// How a text is written.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Font {

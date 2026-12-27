@@ -102,13 +102,17 @@ pub fn elf(r: &mut Reader, start: u64) -> Option<Carved> {
     if phnum > 4096 || shnum > 65_535 {
         return None;
     }
+    // None of it can start behind the end of the disk.
+    if phoff.max(shoff) > r.size() {
+        return None;
+    }
     let mut end = shoff + shnum * shentsize;
     end = end.max(phoff + phnum * phentsize);
     for i in 0..phnum {
         let p = start + phoff + i * phentsize;
         let (off, filesz) =
             if class == 2 { (word(r, p + 8)?, word(r, p + 32)?) } else { (word(r, p + 4)?, word(r, p + 16)?) };
-        end = end.max(off + filesz);
+        end = end.max(off.saturating_add(filesz));
     }
     for i in 0..shnum.min(4096) {
         let s = start + shoff + i * shentsize;
@@ -118,7 +122,7 @@ pub fn elf(r: &mut Reader, start: u64) -> Option<Carved> {
         }
         let (off, size) =
             if class == 2 { (word(r, s + 24)?, word(r, s + 32)?) } else { (word(r, s + 16)?, word(r, s + 20)?) };
-        end = end.max(off + size);
+        end = end.max(off.saturating_add(size));
     }
     (end > 52).then(|| Carved::new(end, Confidence::Medium))
 }
@@ -138,7 +142,7 @@ pub fn macho(r: &mut Reader, start: u64) -> Option<Carved> {
             if off < end {
                 return None;
             }
-            end = end.max(off + size);
+            end = end.max(off.saturating_add(size));
         }
         return Some(Carved::new(end, Confidence::Medium));
     }
@@ -169,17 +173,17 @@ pub fn macho(r: &mut Reader, start: u64) -> Option<Carved> {
             0x1 => {
                 let off = u32_(r, p + 32)? as u64;
                 let sz = u32_(r, p + 36)? as u64;
-                end = end.max(off + sz);
+                end = end.max(off.saturating_add(sz));
             }
             0x19 => {
                 let off = u64_(r, p + 40)?;
                 let sz = u64_(r, p + 48)?;
-                end = end.max(off + sz);
+                end = end.max(off.saturating_add(sz));
             }
             0x1D => {
                 let off = u32_(r, p + 8)? as u64;
                 let sz = u32_(r, p + 12)? as u64;
-                end = end.max(off + sz);
+                end = end.max(off.saturating_add(sz));
             }
             _ => {}
         }
@@ -239,13 +243,13 @@ pub fn vhd(r: &mut Reader, start: u64) -> Option<Carved> {
         return None; // fixed disks only have a footer at the end
     }
     let dyn_off = r.u64be(start + 16)?;
-    if r.bytes::<8>(start + dyn_off)? != *b"cxsparse" {
+    if dyn_off > r.size() || r.bytes::<8>(start + dyn_off)? != *b"cxsparse" {
         return None;
     }
     let bat = r.u64be(start + dyn_off + 16)?;
     let entries = r.u32be(start + dyn_off + 28)? as u64;
     let block = r.u32be(start + dyn_off + 32)? as u64;
-    if entries > 1 << 22 || block == 0 {
+    if entries > 1 << 22 || block == 0 || bat > r.size() {
         return None;
     }
     let table = r.vec(start + bat, (entries * 4) as usize)?;

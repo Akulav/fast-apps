@@ -288,7 +288,10 @@ fn write_one(
                 if off == u64::MAX {
                     buf[..n].fill(0);
                 } else {
-                    let got = read_with_retry(src, off + done, &mut buf[..n], policy, &mut bad);
+                    let got = read_with_retry(src, off + done, &mut buf[..n], policy, &mut bad, &|| h.is_cancelled());
+                    if h.is_cancelled() {
+                        continue; // not all of it was read
+                    }
                     if got < n {
                         buf[got..n].fill(0);
                         bad.push(off + done + got as u64..off + done + n as u64);

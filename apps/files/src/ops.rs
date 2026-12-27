@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use fast_common::shell;
 use windows::Win32::Foundation::*;
-use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, MOVE_FILE_FLAGS, MoveFileExW};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::{GetClipboardSequenceNumber, RegisterClipboardFormatW};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
@@ -169,21 +169,39 @@ pub fn run(owner: HWND, op: &Op, shown: Option<&Arc<Transfer>>) -> std::result::
     })
 }
 
-/// Moves files back to where they were. Never over another file.
-pub fn undo(undo: &Undo, shown: &Arc<Transfer>) -> std::result::Result<(), String> {
-    for (from, to) in &undo.0 {
+/// Moves files back to where they were, never over another file. Those that can't go back don't hold up the others:
+/// they are returned with the reason, so that it can be tried again.
+pub fn undo(undo: &Undo, shown: &Arc<Transfer>) -> std::result::Result<(), (String, Undo)> {
+    let back = |from: &Path, to: &Path| {
         if from.exists() {
             return Err(format!("{} exists again, so nothing was moved over it.", from.display()));
         }
-        let home = from.parent().unwrap_or(from);
         if from.components().next() == to.components().next() {
-            std::fs::rename(to, from).map_err(|e| e.to_string())?;
-        } else {
-            // from another drive it is a copy, which can take a while
-            run(HWND::default(), &Op::Move { files: vec![to.clone()], to: home.into() }, Some(shown))?;
+            return rename(to, from);
+        }
+        // from another drive it is a copy, which can take a while
+        let home = from.parent().unwrap_or(from);
+        run(HWND::default(), &Op::Move { files: vec![to.into()], to: home.into() }, Some(shown)).map(drop)
+    };
+    let (mut why, mut left) = (None, Vec::new());
+    for (from, to) in &undo.0 {
+        if let Err(e) = back(from, to) {
+            why.get_or_insert(e);
+            left.push((from.clone(), to.clone()));
         }
     }
-    Ok(())
+    why.map_or(Ok(()), |why| Err((why, Undo(left))))
+}
+
+/// Unlike `std::fs::rename` never over a file that is there.
+fn rename(from: &Path, to: &Path) -> std::result::Result<(), String> {
+    let name = |path: &Path| {
+        let text = path.to_string_lossy();
+        // so that long ones work
+        let drive = text.as_bytes().get(1..3) == Some(b":\\") && !text.contains('/');
+        if drive { HSTRING::from(format!(r"\\?\{text}")) } else { HSTRING::from(path) }
+    };
+    unsafe { MoveFileExW(&name(from), &name(to), MOVE_FILE_FLAGS(0)) }.map_err(|e| e.message())
 }
 
 /// Letters Windows does not allow in names, and names it does not allow at all.
@@ -809,6 +827,18 @@ mod tests {
         assert!(folder.join("Trip (1).txt").exists() && folder.join("Trip (2).md").exists());
         undo(&both.unwrap()).unwrap();
         assert!(folder.join("a.txt").exists() && folder.join("c.md").exists());
+        // one that can't go back holds up only itself, and nothing is overwritten
+        std::fs::write(folder.join("d.md"), "d").unwrap();
+        let both = Op::Move { files: vec![folder.join("c.md"), folder.join("d.md")], to: top.clone() };
+        let both = go(both).unwrap();
+        std::fs::write(folder.join("c.md"), "new").unwrap();
+        let left = undo(&both).unwrap_err().1;
+        assert_eq!(left.0, [(folder.join("c.md"), top.join("c.md"))]);
+        assert_eq!(std::fs::read_to_string(folder.join("c.md")).unwrap(), "new");
+        assert!(folder.join("d.md").exists() && rename(&top.join("c.md"), &folder.join("c.md")).is_err());
+        std::fs::remove_file(folder.join("c.md")).unwrap();
+        undo(&left).unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join("c.md")).unwrap(), "c");
         go(Op::NewFile { inside: top.clone(), name: "n.txt".into() });
         assert!(run(HWND::default(), &Op::NewFile { inside: top.clone(), name: "n.txt".into() }, None).is_err());
         go(Op::Delete { files: vec![], forever: false });

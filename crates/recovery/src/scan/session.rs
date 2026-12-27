@@ -4,6 +4,7 @@
 use super::Session;
 use crate::error::{CoreError, Result};
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::Path;
 
 const MAGIC: [u8; 8] = *b"FFRSCAN\0";
@@ -36,7 +37,11 @@ pub fn save_session(path: &Path, session: &Session) -> Result<()> {
     let mut data = Vec::with_capacity(packed.len() + 8);
     data.extend_from_slice(&MAGIC);
     data.extend_from_slice(&packed);
-    std::fs::write(&tmp, data)?;
+    // on the disk before it takes the place of the last one, or a power cut leaves neither
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(&data)?;
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&tmp, path)?;
     Ok(())
 }

@@ -194,6 +194,7 @@ pub fn daily() -> State {
     }
     let last = registry::read_number(SUITE, LAST_CHECK).unwrap_or(0);
     if now().abs_diff(last) > DAY {
+        clean_downloads();
         return check();
     }
     registry::read_text(SUITE, LATEST).map_or(State::Unknown, |v| known(&v))
@@ -224,6 +225,25 @@ pub fn download(version: &str, progress: impl FnMut(u32)) -> Res<PathBuf> {
     let path = std::env::temp_dir().join(name);
     std::fs::write(&path, setup).map_err(|e| e.to_string())?;
     Ok(path)
+}
+
+/// Setups that updates left behind, by their exact names. One that is still running can't be deleted, but the next time.
+/// A newer one is about to be used.
+fn clean_downloads() {
+    clean_downloads_in(&std::env::temp_dir());
+}
+
+fn clean_downloads_in(folder: &Path) {
+    for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if file.file_name().to_str().is_some_and(is_used_setup) && file.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+
+fn is_used_setup(name: &str) -> bool {
+    let version = name.strip_prefix("fast-apps-").and_then(|n| n.strip_suffix("-windows-x64-setup.exe"));
+    version.and_then(numbers).is_some_and(|v| Some(v) <= numbers(VERSION))
 }
 
 /// Starts the setup over the installed copy. It closes the apps and opens the launcher again when it is done.
@@ -278,6 +298,28 @@ mod tests {
         assert_eq!(moved_to(renamed), Some("/Akulav/other-name/releases/latest"));
         assert_eq!(moved_to("https://example.com/releases/latest"), None);
         assert_eq!(moved_to("https://github.com.example.com/releases/latest"), None);
+    }
+
+    #[test]
+    fn old_setups_are_cleaned_up() {
+        let folder = std::env::temp_dir().join(format!("fast-apps-update-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let setup = format!("fast-apps-{VERSION}-windows-x64-setup.exe");
+        let others = [
+            "fast-apps-999.0.0-windows-x64-setup.exe",
+            "fast-apps-new-windows-x64-setup.exe",
+            "fast-apps-1.2.3-windows-x64-setup.exe.txt",
+            "other.exe",
+        ];
+        for name in others.iter().copied().chain([&*setup]) {
+            std::fs::write(folder.join(name), "x").unwrap();
+        }
+        clean_downloads_in(&folder);
+        assert!(!folder.join(setup).exists());
+        for name in others {
+            std::fs::remove_file(folder.join(name)).unwrap();
+        }
+        std::fs::remove_dir(&folder).unwrap();
     }
 
     #[test]

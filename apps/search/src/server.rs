@@ -98,6 +98,10 @@ impl Seen {
     }
 
     fn try_list(&self, folder: &str) -> bool {
+        // only what the index knows: drives, never an address on the network
+        if !on_a_drive(folder) {
+            return false;
+        }
         // "\\?\": no limit of 260 characters
         let path = HSTRING::from(format!(r"\\?\{folder}{}", if folder.ends_with(':') { "\\" } else { "" }));
         unsafe {
@@ -118,6 +122,11 @@ impl Seen {
     fn may_see(&mut self, path: &str) -> bool {
         path.trim_end_matches('\\').rsplit_once('\\').is_none_or(|(folder, _)| self.may_list(folder))
     }
+}
+
+/// "C:" or "C:\\folder"
+fn on_a_drive(folder: &str) -> bool {
+    matches!(folder.as_bytes(), [letter, b':'] | [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic())
 }
 
 fn answer(request: Request, drives: &Drives, seen: &mut Seen) -> Reply {
@@ -244,4 +253,17 @@ pub fn show(items: &[search::Item], total: u64) -> String {
         out += &format!("… and {} more\n", text::count(total - items.len() as u64));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_drives() {
+        assert!(on_a_drive("C:") && on_a_drive("d:\\folder"));
+        for other in ["", "C", "C:folder", "\\\\server\\share", "UNC\\server\\share", "GLOBALROOT\\Device", "1:\\x"] {
+            assert!(!on_a_drive(other), "{other}");
+        }
+    }
 }

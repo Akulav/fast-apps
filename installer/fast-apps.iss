@@ -11,7 +11,7 @@
 
 #ifndef AppVersion
   ; scripts\bump-version.ps1 keeps this in sync with Cargo.toml
-  #define AppVersion "2.5.0"
+  #define AppVersion "2.5.1"
 #endif
 #ifndef Built
   ; where cargo put the programs
@@ -142,8 +142,9 @@ Name: "{autodesktop}\{#Name}"; Filename: "{app}\fast-apps.exe"; Tasks: desktopic
 [UninstallRun]
 Filename: "{app}\fast-disk-eraser.exe"; Parameters: "--clean"; Components: eraser; Flags: runhidden skipifdoesntexist; RunOnceId: "CleanEraser"
 
-; searches that Fast File Recovery kept
+; searches that Fast File Recovery kept, and setups that updates left behind
 [UninstallDelete]
+Type: files; Name: "{%TEMP}\fast-apps-*-windows-x64-setup.exe"
 Type: files; Name: "{localappdata}\Akulav\Fast File Recovery\*.ffrscan"
 Type: files; Name: "{localappdata}\Akulav\Fast File Recovery\*.ffrscan.tmp"
 Type: dirifempty; Name: "{localappdata}\Akulav\Fast File Recovery"

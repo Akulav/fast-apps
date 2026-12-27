@@ -63,7 +63,7 @@ pub fn rar5(r: &mut Reader, start: u64) -> Option<Carved> {
             p += l;
         }
         let data = if flags & 2 != 0 { vint(r, p)?.0 } else { 0 };
-        pos += 4 + hl + hsize + data;
+        pos = data.checked_add(pos + 4 + hl + hsize)?;
         if ty == 5 {
             return Some(Carved::new(pos - start, Confidence::High).ext("rar"));
         }
@@ -264,6 +264,9 @@ pub fn tar(r: &mut Reader, start: u64) -> Option<Carved> {
             break;
         }
         let size = octal(&h[124..136])?;
+        if size > r.size() {
+            break;
+        }
         let ty = h[156];
         let data = if matches!(ty, b'1'..=b'6') { 0 } else { size };
         pos += 512 + data.div_ceil(512) * 512;

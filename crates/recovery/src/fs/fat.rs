@@ -11,6 +11,9 @@ use std::collections::HashSet;
 
 pub struct Fat;
 
+/// A folder has at most 65,536 entries of 32 bytes.
+const LARGEST_FOLDER: u64 = 2 << 20;
+
 struct Geo {
     part_off: u64,
     cluster_bytes: u64,
@@ -74,7 +77,7 @@ impl Geo {
     }
 
     fn valid(&self, cl: u32) -> bool {
-        cl >= 2 && cl < self.clusters + 2
+        cl >= 2 && cl - 2 < self.clusters
     }
 
     fn entry(&self, cl: u32) -> u32 {
@@ -214,6 +217,13 @@ fn parse_dir(data: &[u8]) -> Vec<Entry> {
     out
 }
 
+/// Whether this is still the start of a folder: the first entry of each is the folder itself, with the name ".".
+fn starts_a_folder(data: &[u8]) -> bool {
+    // some programs give even that one a long name, which comes before it
+    let first = data.as_chunks::<32>().0.iter().take(3).find(|e| e[11] != 0x0F);
+    first.is_some_and(|e| matches!(e[0], b'.' | 0xE5) && e[1..11] == [b' '; 10] && e[11] & 0x18 == 0x10)
+}
+
 impl QuickScanner for Fat {
     fn scan(
         &self,
@@ -238,7 +248,7 @@ impl QuickScanner for Fat {
                 DirLoc::Chain(c) | DirLoc::Contiguous(c) if !visited.insert(c) => continue,
                 DirLoc::Chain(c) => {
                     let mut v = Vec::new();
-                    for cl in g.chain(c, 4096) {
+                    for cl in g.chain(c, LARGEST_FOLDER.div_ceil(g.cluster_bytes) as usize) {
                         if let Some(d) = read_vec(r, g.cluster_off(cl), g.cluster_bytes as usize) {
                             v.extend(d);
                         }
@@ -246,8 +256,10 @@ impl QuickScanner for Fat {
                     Some(v)
                 }
                 DirLoc::Contiguous(c) => {
-                    let n = (64u64).min((g.clusters + 2 - c) as u64);
-                    read_vec(r, g.cluster_off(c), (n * g.cluster_bytes) as usize)
+                    let most = LARGEST_FOLDER.div_ceil(g.cluster_bytes).min(64);
+                    let n = most.min(g.clusters as u64 + 2 - c as u64);
+                    // something else may have been written there since
+                    read_vec(r, g.cluster_off(c), (n * g.cluster_bytes) as usize).filter(|d| starts_a_folder(d))
                 }
             };
             let Some(data) = data else { continue };

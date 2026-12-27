@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, TerminateProcess};
@@ -22,7 +22,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, Result};
+use windows::core::{BOOL, HSTRING, PCWSTR, Result};
 
 use crate::canvas::{Canvas, Rect, inside, rect};
 pub use crate::menu::{Item, menu};
@@ -30,6 +30,8 @@ use crate::theme::{self, Theme};
 use crate::{menu, registry};
 
 const WM_WAKE: u32 = WM_APP;
+/// Drawing is over for this window.
+const WM_BROKEN: u32 = WM_APP + 0x3FF;
 /// How high the strip with the window's buttons is, at 96 dpi.
 pub const TITLE: f32 = 40.0;
 const BUTTON: f32 = 46.0;
@@ -220,6 +222,7 @@ impl<M: Send + 'static> Cx<M> {
 /// The app with its message type forgotten, for the window procedure.
 trait Running {
     fn paint(&mut self);
+    fn resize(&mut self, width: u32, height: u32);
     fn canvas(&mut self) -> &mut Canvas;
     fn handle(&mut self, event: Event<()>) -> Vec<Later>;
     fn messages(&mut self) -> Vec<Later>;
@@ -252,6 +255,12 @@ thread_local! {
     /// It has no frame, isn't in the taskbar and is only shown when the app says so.
     static POPUP: Cell<bool> = const { Cell::new(false) };
     static SMALLEST: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+    /// The graphics card has forgotten this window, which only waits for its work to be done.
+    static BROKEN: Cell<bool> = const { Cell::new(false) };
+    /// It must not be opened again.
+    static ONCE: Cell<bool> = const { Cell::new(false) };
+    /// Open again once this one is gone.
+    static AGAIN: Cell<bool> = const { Cell::new(false) };
 }
 
 fn full_screen(hwnd: HWND, on: bool) {
@@ -334,20 +343,69 @@ impl<A: App> Window<A> {
         }
         c.end()
     }
+
+    /// The graphics driver was updated or crashed: everything on the card is gone, so start over.
+    fn broke(&self, e: &windows::core::Error) {
+        if self.started.elapsed() < Duration::from_secs(5) {
+            fail(e); // it would only happen again
+            std::process::exit(1);
+        }
+        BROKEN.set(true);
+        // once the app isn't busy anymore
+        let _ = unsafe { PostMessageW(Some(self.cx.hwnd), WM_BROKEN, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// Opens the program anew in the place of a window that can't be drawn anymore. Files that are being copied are still
+/// copied to the end.
+fn start_over(hwnd: HWND) {
+    if !POPUP.get() {
+        save_placement(hwnd, KEY.get());
+    }
+    if Busy::nobody() {
+        AGAIN.set(true);
+        let _ = unsafe { DestroyWindow(hwnd) };
+        return;
+    }
+    open_again();
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        SetTimer(Some(hwnd), WAIT, 200, None);
+    }
+}
+
+/// Did the graphics card forget this window?
+pub fn is_broken() -> bool {
+    BROKEN.get()
+}
+
+/// For a window that is of no use when it is opened again after the graphics card forgot it.
+pub fn only_once() {
+    ONCE.set(true);
+}
+
+fn open_again() {
+    if !ONCE.get()
+        && let Ok(exe) = std::env::current_exe()
+    {
+        let _ = std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn();
+    }
 }
 
 impl<A: App> Running for Window<A> {
     fn paint(&mut self) {
-        if let Err(e) = self.draw() {
-            // The graphics driver was updated or crashed: everything on the card is gone, so start over.
-            if self.started.elapsed() > Duration::from_secs(5)
-                && let Ok(exe) = std::env::current_exe()
-            {
-                let _ = std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn();
-            } else {
-                fail(&e);
-            }
-            std::process::exit(1);
+        if !BROKEN.get()
+            && let Err(e) = self.draw()
+        {
+            self.broke(&e);
+        }
+    }
+
+    fn resize(&mut self, width: u32, height: u32) {
+        if !BROKEN.get()
+            && let Err(e) = self.canvas.resize(width, height)
+        {
+            self.broke(&e);
         }
     }
 
@@ -464,6 +522,7 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
                 work(hwnd);
             }
         }
+        WM_BROKEN => start_over(hwnd),
         WM_NCCALCSIZE if wparam.0 != 0 => unsafe {
             // everything Windows would take at the top belongs to us; the invisible borders at the sides stay
             let area = lparam.0 as *mut RECT;
@@ -533,10 +592,7 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             ZOOMED.set(wparam.0 == SIZE_MAXIMIZED as usize);
             with(|r| {
                 let (width, height) = (lparam.0 as u32 & 0xffff, lparam.0 as u32 >> 16);
-                if let Err(e) = r.canvas().resize(width, height) {
-                    fail(&e);
-                    std::process::exit(1);
-                }
+                r.resize(width, height);
                 r.paint(); // now, so the content follows the window's edge
             });
         }
@@ -782,6 +838,9 @@ pub fn run<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) 
     match open(options, new) {
         Ok(()) => {
             LAST.get()();
+            if AGAIN.get() {
+                open_again();
+            }
             leave()
         }
         Err(e) => {
@@ -789,6 +848,12 @@ pub fn run<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) 
             std::process::exit(1)
         }
     }
+}
+
+/// A window that is there, but can't be seen.
+fn cloak(hwnd: HWND, on: bool) {
+    let on = BOOL::from(on);
+    let _ = unsafe { DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, (&raw const on).cast(), size_of::<BOOL>() as u32) };
 }
 
 fn open<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) -> A) -> Result<()> {
@@ -836,6 +901,13 @@ fn open<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) -> 
         let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | keep;
         let (w, h) = (w * dpi as i32 / 96, h * dpi as i32 / 96);
         SetWindowPos(hwnd, None, 0, 0, w, h, flags)?;
+        if !popup {
+            // The graphics card takes longest. Meanwhile Windows opens the window, which nobody sees before it is drawn.
+            cloak(hwnd, true);
+            let maximized = place.is_some_and(|p| p.showCmd == SW_SHOWMAXIMIZED.0 as u32);
+            let _ = ShowWindow(hwnd, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL });
+        }
+        let _fonts = crate::canvas::load_fonts();
 
         let mut client = RECT::default();
         GetClientRect(hwnd, &mut client)?;
@@ -858,8 +930,12 @@ fn open<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) -> 
         let _ = PostMessageW(Some(hwnd), WM_WAKE, WPARAM(0), LPARAM(0));
 
         if !popup {
-            let maximized = place.is_some_and(|p| p.showCmd == SW_SHOWMAXIMIZED.0 as u32);
-            let _ = ShowWindow(hwnd, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL });
+            // Windows said this before there was an app to hear it
+            if GetForegroundWindow() == hwnd {
+                dispatch(hwnd, Event::Active(true));
+            }
+            with(|r| r.paint());
+            cloak(hwnd, false);
             let _ = SetForegroundWindow(hwnd);
         }
         let mut message = MSG::default();

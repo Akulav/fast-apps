@@ -103,7 +103,10 @@ fn run(
             break;
         }
         let n = ((range.end - pos) as usize).min(chunk);
-        let got = read_with_retry(&src, pos, &mut buf[..n], policy, &mut bad);
+        let got = read_with_retry(&src, pos, &mut buf[..n], policy, &mut bad, &|| h.is_cancelled());
+        if h.is_cancelled() {
+            break; // not all of it was read
+        }
         if got < n {
             buf[got..n].fill(0);
         }
