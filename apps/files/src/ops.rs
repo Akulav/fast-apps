@@ -735,7 +735,9 @@ mod tests {
             let files: Vec<PathBuf> = names.iter().map(|n| top.join(n).components().collect()).collect();
             let data = to_drag(&files).unwrap();
             let got = dragged(Some(&data));
-            assert_eq!(got, files);
+            // Windows writes short names such as RUNNER~1 out
+            let real = |files: &[PathBuf]| files.iter().map(|f| f.canonicalize().unwrap()).collect::<Vec<_>>();
+            assert_eq!(real(&got), real(&files));
             assert!(sensible(&got, &top.join("two"), copies(&got, &top.join("two"), MODIFIERKEYS_FLAGS(0))));
         }
         std::fs::remove_dir_all(&top).unwrap();
