@@ -4,7 +4,7 @@ Notes for AI coding assistants working on Fast Apps (made by Akulav).
 
 ## What this is
 
-Small, fast apps for Windows x64: Rust, Win32, Direct3D 11 / Direct2D, no UI framework. A workspace with one shared library (`crates/common`), the recovery engine (`crates/recovery`) and seven programs (`apps/`): the launcher (with the tray icon), Fast Photo Viewer, Fast Video Viewer, Fast Files, Fast Disk Space, Fast File Recovery and Fast Search (index, Windows service, command line). See `docs/ARCHITECTURE.md` and `docs/SEARCH.md`.
+Small, fast apps for Windows x64: Rust, Win32, Direct3D 11 / Direct2D, no UI framework. A workspace with one shared library (`crates/common`), the recovery engine (`crates/recovery`) and eight programs (`apps/`): the launcher (with the tray icon), Fast Photo Viewer, Fast Video Viewer, Fast Files, Fast Disk Space, Fast File Recovery, Fast Disk Eraser and Fast Search (index, Windows service, command line). See `docs/ARCHITECTURE.md` and `docs/SEARCH.md`.
 
 ## Rules
 
@@ -12,6 +12,7 @@ Small, fast apps for Windows x64: Rust, Win32, Direct3D 11 / Direct2D, no UI fra
 - **Basic features only.** No library, tags, accounts or telemetry. The only network access is the update check in `crates/common/src/update.rs`.
 - **Never lose a file.** Photos: turning and cropping are the only edits, always saved as a new file (`edit.rs`). Files: everything goes through Windows' `IFileOperation`; deleting means the recycle bin unless the user holds `Shift`; undo never overwrites.
 - **Fast File Recovery never writes to the disk it searches**: read-only handles, files and notes only to another disk, no override. Its handle must stay without a way to write.
+- **Fast Disk Eraser destroys data.** Never run it in tests or by hand on anything but scratch files made for it, never on a real drive. It fails loudly: nothing is called erased that wasn't. Links are never followed, `Guard` in `erase.rs` is never weakened, and nothing is erased without confirming it in the window.
 - **The search service** opens no files, writes nothing to the disk, has no network code, and shows users only what they may list themselves (`server.rs`). It must stay easy to stop and to remove. Its program runs from `Program Files`, never from a folder users can write to. The installed service can be older than the apps: new fields go at the end of a message and may be missing.
 - **Easy on the disk.** Nothing is written while an app is idle. Files in an archive become copies on the disk only when a program needs one (`archive::copies`), and those are cleaned up.
 - **Archives:** only ZIP can be changed. A changed one is written as a new file first, which then takes the old one's place (`pack.rs`). Names in an archive are never trusted (`archive::clean`).

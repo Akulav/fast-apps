@@ -4,6 +4,21 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-27
+
+### Added
+
+- **Fast Disk Eraser** is part of Fast Apps. It overwrites files and folders before it deletes them, and cleans the free space of a drive, where deleted files still are. Nothing starts until you hold the button, and Windows, your programs and whole drives are refused. What could not be erased is listed with the reason.
+- **Erase for good…** in the right-click menu of Fast Files puts the chosen files on its list.
+
+### Changed
+
+- The launcher and the settings of every app stand in the middle of a large window instead of at its left edge.
+
+### Fixed
+
+- A ZIP that was changed twice in a moment could still show what was in it before the second change.
+
 ## [2.2.0] - 2026-12-27
 
 ### Added

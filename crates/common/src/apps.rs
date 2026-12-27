@@ -36,6 +36,11 @@ pub const RECOVERY: App = App {
     exe: "fast-file-recovery.exe",
     what: "Finds deleted files on a disk, a card or a stick, and brings them back.",
 };
+pub const ERASER: App = App {
+    name: "Fast Disk Eraser",
+    exe: "fast-disk-eraser.exe",
+    what: "Overwrites files and free space, so that recovery finds nothing.",
+};
 pub const SEARCH: App =
     App { name: "Fast Search", exe: "fast-search.exe", what: "The index behind the search, as a Windows service." };
 

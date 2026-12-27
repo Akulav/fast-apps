@@ -38,6 +38,10 @@ pub fn remove(component: &str) -> Result<(), String> {
         tray::quit();
     }
     close(&program, app.name)?;
+    if app.exe == apps::ERASER.exe {
+        // what a power cut left behind while it filled the free space
+        let _ = std::process::Command::new(&program).arg("--clean").status();
+    }
     // the program first: if that fails, the app is still whole
     delete(&program).map_err(|e| format!("{} could not be deleted: {e}", app.exe))?;
     if app.exe == apps::FILES.exe {

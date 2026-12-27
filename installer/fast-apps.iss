@@ -11,7 +11,7 @@
 
 #ifndef AppVersion
   ; scripts\bump-version.ps1 keeps this in sync with Cargo.toml
-  #define AppVersion "2.2.0"
+  #define AppVersion "2.3.0"
 #endif
 #ifndef Built
   ; where cargo put the programs
@@ -83,6 +83,7 @@ Name: "videos"; Description: "Fast Video Viewer"; Types: all
 Name: "files"; Description: "Fast Files: a file explorer"; Types: all
 Name: "diskspace"; Description: "Fast Disk Space: what fills a disk"; Types: all
 Name: "recovery"; Description: "Fast File Recovery: brings deleted files back"; Types: all
+Name: "eraser"; Description: "Fast Disk Eraser: erases files for good"; Types: all
 Name: "search"; Description: "Fast Search: instant search (you turn it on later)"; Types: all
 
 [Tasks]
@@ -100,6 +101,8 @@ Type: files; Name: "{app}\fast-disk-space.exe"; Components: not diskspace
 Type: files; Name: "{autoprograms}\Fast Disk Space.lnk"; Components: not diskspace
 Type: files; Name: "{app}\fast-file-recovery.exe"; Components: not recovery
 Type: files; Name: "{autoprograms}\Fast File Recovery.lnk"; Components: not recovery
+Type: files; Name: "{app}\fast-disk-eraser.exe"; Components: not eraser
+Type: files; Name: "{autoprograms}\Fast Disk Eraser.lnk"; Components: not eraser
 Type: files; Name: "{app}\fast-search.exe"; Components: not search
 Type: files; Name: "{autoprograms}\Fast Search.lnk"; Components: not (files and search)
 
@@ -110,6 +113,7 @@ Source: "{#Built}\fast-video-viewer.exe"; DestDir: "{app}"; Components: videos; 
 Source: "{#Built}\fast-files.exe"; DestDir: "{app}"; Components: files; Flags: ignoreversion
 Source: "{#Built}\fast-disk-space.exe"; DestDir: "{app}"; Components: diskspace; Flags: ignoreversion
 Source: "{#Built}\fast-file-recovery.exe"; DestDir: "{app}"; Components: recovery; Flags: ignoreversion
+Source: "{#Built}\fast-disk-eraser.exe"; DestDir: "{app}"; Components: eraser; Flags: ignoreversion
 Source: "{#Built}\fast-search.exe"; DestDir: "{app}"; Components: search; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
@@ -121,7 +125,12 @@ Name: "{autoprograms}\Fast Files"; Filename: "{app}\fast-files.exe"; Components:
 Name: "{autoprograms}\Fast Search"; Filename: "{app}\fast-files.exe"; Parameters: "--search"; IconFilename: "{app}\fast-search.exe"; Components: files and search
 Name: "{autoprograms}\Fast Disk Space"; Filename: "{app}\fast-disk-space.exe"; Components: diskspace
 Name: "{autoprograms}\Fast File Recovery"; Filename: "{app}\fast-file-recovery.exe"; Components: recovery
+Name: "{autoprograms}\Fast Disk Eraser"; Filename: "{app}\fast-disk-eraser.exe"; Components: eraser
 Name: "{autodesktop}\{#Name}"; Filename: "{app}\fast-apps.exe"; Tasks: desktopicon
+
+; what a power cut left behind while Fast Disk Eraser filled the free space
+[UninstallRun]
+Filename: "{app}\fast-disk-eraser.exe"; Parameters: "--clean"; Components: eraser; Flags: runhidden skipifdoesntexist; RunOnceId: "CleanEraser"
 
 ; searches that Fast File Recovery kept
 [UninstallDelete]
@@ -137,6 +146,7 @@ Root: HKCU; Subkey: "Software\Akulav\Fast Apps"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Files"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Disk Space"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast File Recovery"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Akulav\Fast Disk Eraser"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "{#PhotoKey}"; Flags: uninsdeletekey; Components: photos
 Root: HKCU; Subkey: "{#PhotoKey}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#Photo}"; Components: photos
 Root: HKCU; Subkey: "{#PhotoKey}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "A fast photo viewer, made by Akulav"; Components: photos

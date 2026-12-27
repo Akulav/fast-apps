@@ -441,6 +441,7 @@ pub fn change(path: &Path, change: &Change, job: &Arc<Job>) -> Res<Vec<String>> 
         unsafe { ReplaceFileW(&old, &new, None, REPLACE_FILE_FLAGS(0), None, None) }.map_err(|e| say(path)(e.message()))
     };
     let result = work().and_then(|_| swap());
+    archive::changed(path);
     if let Err(e) = result {
         if path.exists() {
             let _ = std::fs::remove_file(&new);

@@ -20,12 +20,13 @@ const SERVICE: usize = 1;
 const NOTICE: usize = 2;
 
 /// The apps with a window, and their component's name in the setup.
-const APPS: [(apps::App, &str, &[u8]); 5] = [
+const APPS: [(apps::App, &str, &[u8]); 6] = [
     (apps::PHOTOS, "photos", include_bytes!("../../../assets/icons/fast-photo-viewer.ico")),
     (apps::VIDEOS, "videos", include_bytes!("../../../assets/icons/fast-video-viewer.ico")),
     (apps::FILES, "files", include_bytes!("../../../assets/icons/fast-files.ico")),
     (apps::DISK_SPACE, "diskspace", include_bytes!("../../../assets/icons/fast-disk-space.ico")),
     (apps::RECOVERY, "recovery", include_bytes!("../../../assets/icons/fast-file-recovery.ico")),
+    (apps::ERASER, "eraser", include_bytes!("../../../assets/icons/fast-disk-eraser.ico")),
 ];
 /// Where Fast Photo Viewer and Fast Files stand in that list.
 const PHOTOS: usize = 0;
@@ -356,7 +357,13 @@ impl Launcher {
         let mut start = (area.right - 6.0 * d).round() - buttons.len() as f32 * (width + 10.0 * d);
         let line = rect(area.left + 88.0 * d, middle - 26.0 * d, start - 12.0 * d, middle - 4.0 * d);
         c.line_in(app.name, line, 16.0, true, Align::Left, t.text)?;
-        c.text(what, line.left, line.bottom + 2.0 * d, line.right - line.left, 13.0, false, t.dim)?;
+        if height < 70.0 * d && what == app.what {
+            // no room for a second line
+            let below = rect(line.left, line.bottom + 1.0 * d, line.right, line.bottom + 21.0 * d);
+            c.line_in(what, below, 13.0, false, Align::Left, t.dim)?;
+        } else {
+            c.text(what, line.left, line.bottom + 2.0 * d, line.right - line.left, 13.0, false, t.dim)?;
+        }
         for (name, accent, action) in buttons {
             start = p.button_of(width, name, start, middle - 17.0 * d, accent, action)?;
         }

@@ -1,6 +1,6 @@
 # How it works
 
-One Rust workspace: a shared library and seven programs. No UI framework, no web view, no runtime to install.
+One Rust workspace: a shared library and eight programs. No UI framework, no web view, no runtime to install.
 
 | Folder | Program | What it is |
 | --- | --- | --- |
@@ -12,6 +12,7 @@ One Rust workspace: a shared library and seven programs. No UI framework, no web
 | [`apps/disk-space`](../apps/disk-space/src) | `fast-disk-space.exe` | Fast Disk Space |
 | [`apps/recovery`](../apps/recovery/src) | `fast-file-recovery.exe` | Fast File Recovery |
 | [`crates/recovery`](../crates/recovery/src) | | Its engine: reading disks, finding files, copying them |
+| [`apps/eraser`](../apps/eraser/src) | `fast-disk-eraser.exe` | Fast Disk Eraser |
 | [`apps/search`](../apps/search/src) | `fast-search.exe` | The index, its service and a command line: [SEARCH.md](SEARCH.md) |
 
 The programs sit next to each other in one folder and find each other there. Each works without the others.
@@ -49,7 +50,7 @@ System, Light or Dark, one choice for all apps (`Theme` in the registry). A chan
 
 ### Settings
 
-In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Video Viewer`, `Fast Files`, `Fast Disk Space`, `Fast File Recovery`. The uninstaller removes them, and the searches in `%LOCALAPPDATA%\Akulav\Fast File Recovery`.
+In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Video Viewer`, `Fast Files`, `Fast Disk Space`, `Fast File Recovery`, `Fast Disk Eraser`. The uninstaller removes them, and the searches in `%LOCALAPPDATA%\Akulav\Fast File Recovery`.
 
 ### Updates
 
@@ -128,6 +129,25 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 - What the engine finds goes into a session that the window only reads. The list is made on another thread, in pieces, so that neither waits.
 - Every 30 seconds a search writes down how far it is. The last five are kept.
 - Try it without a disk: `cargo run -p fast-recovery --example disk -- D:\test.img`, and open that image.
+
+## Fast Disk Eraser
+
+| File | What it does |
+| --- | --- |
+| `main.rs` | The window: the list, the drives, holding the button |
+| `view.rs` | Drawing |
+| `work.rs` | Running the work beside the window, and saying how it went |
+| `erase.rs` | Files and folders: finding them, what must stay, overwriting and deleting |
+| `space.rs` | Free space: filling it, and cleaning up |
+| `write.rs`, `disk.rs` | The data that is written, and how; what kind of drive it is |
+
+- **Nothing is erased before it is confirmed in the window.** Files given to the program only go on its list. No command line switch erases anything.
+- **What must stay is refused in one place** (`Guard`), with where a path really leads: whole drives, networks, everything in Windows' folder, the folders of programs and accounts and all above them, Fast Apps' own, and what Windows marks as its own at the top of a drive.
+- A link is deleted, what it points to is not touched. A file with a second name elsewhere is refused, because both names are the same data. So is one that is only in the cloud.
+- A file is opened so that nobody else can have it open, and overwritten to the end of its last block, past Windows' memory from 64 KB on. Data hidden next to it (streams) goes too. Then it is made empty, renamed and deleted. If anything fails, it is listed and never counted as erased.
+- Free space is filled with files in a hidden folder. On NTFS some 100,000 tiny ones then take the places of small deleted files in the drive's own list. The folder is deleted however it ends. While it is there, its name is in the registry (`Filling`), so that after a power cut the next start deletes it; `--clean` does only that, for the uninstaller.
+- A window that is closed stops the work. The program ends once the free space is given back.
+- Its tests erase only in folders they made in `%TEMP%`. Never try it with anything else than files made for it.
 
 ## Fast Video Viewer
 

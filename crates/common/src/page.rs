@@ -23,6 +23,15 @@ pub fn next_spot<A: Clone + PartialEq>(spots: &[Spot<A>], hot: Option<&A>, back:
     spots.get(next).map(|s| s.1.clone())
 }
 
+/// The edges of a page right of a side bar: in the middle of the room, and no wider than is good to read.
+pub fn middle(canvas: &Canvas, side: f32, widest: f32) -> (f32, f32) {
+    let d = canvas.dpi;
+    let room = canvas.width - side - 56.0 * d;
+    let width = room.min(widest * d);
+    let left = (side + 28.0 * d + (room - width) / 2.0).round();
+    (left, left + width)
+}
+
 pub struct TabItem<'a, A> {
     pub symbol: &'a str,
     pub name: &'a str,
@@ -55,8 +64,7 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
         canvas.fill(rect(0.0, 0.0, canvas.width, canvas.height), t.background, 1.0);
         let side = 196.0 * d;
         canvas.fill(rect(0.0, 0.0, side, canvas.height), t.surface, 1.0);
-        let left = side + 28.0 * d;
-        let right = (canvas.width - 28.0 * d).min(left + 620.0 * d);
+        let (left, right) = middle(canvas, side, 720.0);
         let mut p = Page { canvas, hot, spots: Vec::new(), left, right, y: top + 24.0 * d };
 
         canvas.text(title, 20.0 * d, top + 20.0 * d, side, 20.0, true, t.text)?;

@@ -29,7 +29,7 @@ $cargo = ([regex]'(?m)^(version\s*=\s*")[^"]+(")').Replace($cargo, "`${1}$new`${
 $lockPath = Join-Path $root "Cargo.lock"
 if (Test-Path $lockPath) {
     $lock = [IO.File]::ReadAllText($lockPath)
-    $lock = ([regex]'(name = "fast-(?:common|apps|photo-viewer|video-viewer|files|search|disk-space|recovery|file-recovery)"\r?\nversion = ")[^"]+(")').Replace($lock, "`${1}$new`${2}")
+    $lock = ([regex]'(name = "fast-(?:common|apps|photo-viewer|video-viewer|files|search|disk-space|recovery|file-recovery|disk-eraser)"\r?\nversion = ")[^"]+(")').Replace($lock, "`${1}$new`${2}")
     [IO.File]::WriteAllText($lockPath, $lock, $utf8)
 }
 

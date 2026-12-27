@@ -17,7 +17,7 @@ No bloat. No telemetry. No ads. No account.
 ![Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/license-source--available-5c6270?style=flat-square)
 
-[Download](#%EF%B8%8F-download) · [Fast Files](#fast-files) · [Fast Search](#fast-search) · [Fast Disk Space](#fast-disk-space) · [Fast File Recovery](#fast-file-recovery) · [Fast Photo Viewer](#fast-photo-viewer) · [Fast Video Viewer](#fast-video-viewer) · [Updates](#-updates-and-privacy) · [Build](#%EF%B8%8F-building-from-source) · [Docs](#-documentation)
+[Download](#%EF%B8%8F-download) · [Fast Files](#fast-files) · [Fast Search](#fast-search) · [Fast Disk Space](#fast-disk-space) · [Fast File Recovery](#fast-file-recovery) · [Fast Disk Eraser](#fast-disk-eraser) · [Fast Photo Viewer](#fast-photo-viewer) · [Fast Video Viewer](#fast-video-viewer) · [Updates](#-updates-and-privacy) · [Build](#%EF%B8%8F-building-from-source) · [Docs](#-documentation)
 
 ### [⬇ Download the latest release](https://github.com/Akulav/fast-apps/releases/latest)
 
@@ -31,6 +31,7 @@ No bloat. No telemetry. No ads. No account.
 | <img src="assets/icons/fast-search.png" width="40" alt=""> | [**Fast Search**](#fast-search) | Finds any file while you type. A Windows service you can stop and remove with one click |
 | <img src="assets/icons/fast-disk-space.png" width="40" alt=""> | [**Fast Disk Space**](#fast-disk-space) | A map of what fills your disk |
 | <img src="assets/icons/fast-file-recovery.png" width="40" alt=""> | [**Fast File Recovery**](#fast-file-recovery) | Finds deleted files and brings them back |
+| <img src="assets/icons/fast-disk-eraser.png" width="40" alt=""> | [**Fast Disk Eraser**](#fast-disk-eraser) | Erases files, folders and free space, so that recovery programs find nothing |
 | <img src="assets/icons/fast-photo-viewer.png" width="40" alt=""> | [**Fast Photo Viewer**](#fast-photo-viewer) | Open a photo and see it. HDR, camera RAW, forty more formats |
 | <img src="assets/icons/fast-video-viewer.png" width="40" alt=""> | [**Fast Video Viewer**](#fast-video-viewer) | Plays videos on the graphics card. HEVC and Dolby Digital built in |
 | <img src="assets/icons/fast-apps.png" width="40" alt=""> | **Fast Apps** | The launcher: starts them, updates them together, removes the ones you don't want. With an icon next to the clock |
@@ -136,6 +137,20 @@ Deleting a file only frees its place: until something else is written there, it 
 | **Failing disks** | **Copy the disk first** makes an image file, and the search runs in that. |
 
 On an SSD that Windows has already cleaned up (TRIM), deleted files are often gone within minutes: nothing can bring those back. Searching a disk needs an administrator, an image file doesn't.
+
+## Fast Disk Eraser
+
+The other way around: what it erases, Fast File Recovery can't bring back.
+
+| | |
+| --- | --- |
+| **Files and folders** | Drop them in, or choose **Erase for good…** in Fast Files. They are overwritten, get another name and are deleted. |
+| **Free space** | Overwrites what you deleted earlier. Your files stay. The drive is completely full while this runs. |
+| **Once is enough** | Random data, once. Three and seven times are there for those who have to. |
+| **Hard to do by accident** | Nothing starts until you hold the button. Drives, Windows, your programs and folders such as Documents are refused, links are never followed. |
+| **Honest** | What could not be erased is listed with the reason, and can be tried again. **Check afterwards** reads everything back from the disk. |
+
+SSDs and USB sticks decide themselves where they write, so an old copy can stay in a place no program can reach. To be sure with a whole SSD, encrypt it from the start. Backups, the cloud and earlier versions Windows kept are not touched either.
 
 ## Fast Photo Viewer
 

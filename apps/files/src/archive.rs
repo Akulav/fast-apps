@@ -569,6 +569,11 @@ pub fn open(path: &Path) -> Res<Arc<Archive>> {
     Ok(archive)
 }
 
+/// The archive was written anew. Its size and time alone don't always tell: two quick changes can leave the same ones.
+pub fn changed(path: &Path) {
+    OPEN.lock().unwrap().retain(|a| a.path != path);
+}
+
 /// Is something in it locked, with no password known yet?
 pub fn needs_password(path: &Path) -> bool {
     password(path).is_none()

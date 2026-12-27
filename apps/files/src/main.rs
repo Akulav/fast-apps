@@ -61,6 +61,7 @@ fn symbol(command: Command) -> &'static str {
         Command::OpenWith => "\u{E7AC}",
         Command::Terminal => "\u{E756}",
         Command::DiskSpace => "\u{EB05}",
+        Command::Erase => "\u{ED60}",
         Command::Pin => "\u{E718}",
         Command::Admin => "\u{E7EF}",
         Command::ShowFolder => "\u{E838}",
@@ -217,6 +218,7 @@ enum Command {
     Descending(bool),
     Terminal,
     DiskSpace,
+    Erase,
     Pin,
     ShowFolder,
     Properties,
@@ -1039,6 +1041,13 @@ impl Files {
                 let target = first.filter(|i| i.folder).map(|i| i.path()).or(folder);
                 apps::DISK_SPACE.start(target);
             }
+            Command::Erase => {
+                // only puts them on its list
+                let paths: Vec<_> = self.tab().chosen().map(|i| i.path()).collect();
+                if !apps::ERASER.start(paths) {
+                    self.notify(cx, "Too many files at once. Choose the folder they are in".into());
+                }
+            }
             Command::Pin => {
                 let target = first.filter(|i| i.folder).map(|i| i.path()).or(folder);
                 target.into_iter().for_each(|t| self.pin(t));
@@ -1199,9 +1208,11 @@ impl Files {
                 i(if one { "Rename\tF2" } else { "Rename all\tF2" }, Command::Rename)
                     .when(changes && (one || !searching)),
                 i("Delete\tDel", Command::Delete).when(changes),
-                line(),
-                i("Properties\tAlt+Enter", Command::Properties),
             ]);
+            if !inside && apps::ERASER.path().is_some() {
+                items.push(i("Erase for good…", Command::Erase));
+            }
+            items.extend([line(), i("Properties\tAlt+Enter", Command::Properties)]);
             if !inside {
                 // Explorer's menu is for the files of one folder
                 items.push(i("More from other programs…", Command::FullMenu).when(!searching || one));
