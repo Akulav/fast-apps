@@ -23,6 +23,7 @@ The programs sit next to each other in one folder and find each other there. Eac
 | --- | --- |
 | `window.rs` | A window with its own title bar, events, and messages from other threads |
 | `canvas.rs` | Boxes, text, symbols and pictures on Direct3D 11 / Direct2D |
+| `glow.rs` | Highlights on springs: `Canvas::glow` glides between things, `Canvas::fade` turns one on and off |
 | `page.rs` | Settings pages: cards, switches, choices, buttons, About |
 | `menu.rs` | Right-click menus in the colours of the theme |
 | `theme.rs` | The colours of the dark and the light theme |

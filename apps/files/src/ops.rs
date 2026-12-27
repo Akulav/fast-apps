@@ -338,13 +338,16 @@ impl Drop for Ids {
 
 /// Lets the user drag files out of the window. Returns when they let go.
 pub fn drag(hwnd: HWND, files: &[PathBuf]) -> Result<()> {
+    let data = to_drag(files)?;
+    unsafe { SHDoDragDrop(Some(hwnd), &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)? };
+    Ok(())
+}
+
+/// Files as Windows drags them. They can be in different folders: `SHCreateDataObject` would leave out their paths then.
+fn to_drag(files: &[PathBuf]) -> Result<IDataObject> {
     let ids = Ids::new(files)?;
     let list: Vec<_> = ids.0.iter().map(|i| i.cast_const()).collect();
-    unsafe {
-        let data: IDataObject = SHCreateDataObject(None, Some(&list), None)?;
-        SHDoDragDrop(Some(hwnd), &data, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)?;
-    }
-    Ok(())
+    unsafe { SHCreateShellItemArrayFromIDLists(&list)?.BindToHandler(None, &BHID_DataObject) }
 }
 
 /// Files in an archive on their way to another program. That one gets copies on the disk, made when it asks for them.
@@ -516,11 +519,13 @@ pub fn drag_lent(files: &[PathBuf], tell: Tell) {
     let _ = unsafe { DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect) };
 }
 
-/// Files dragged over the window. `over` says into which folder they would go at a point of the screen; `dropped` gets
-/// the files, the folder, and whether to copy.
+/// Into which folder files would go at a point of the screen, if that folder may have them.
+type Over = dyn Fn(i32, i32, &dyn Fn(&Path) -> bool) -> Option<PathBuf> + Send + Sync;
+
+/// Files dragged over the window. `dropped` gets the files, the folder, and whether to copy.
 #[implement(IDropTarget, Agile = false)]
 pub struct DropTarget {
-    over: Box<dyn Fn(i32, i32) -> Option<PathBuf> + Send + Sync>,
+    over: Box<Over>,
     dropped: Box<dyn Fn(Vec<PathBuf>, PathBuf, bool) + Send + Sync>,
     files: std::sync::Mutex<Vec<PathBuf>>,
 }
@@ -528,7 +533,7 @@ pub struct DropTarget {
 /// Where dragged files would go, for the window to ask while they are over it.
 pub fn accept_drops(
     hwnd: HWND,
-    over: impl Fn(i32, i32) -> Option<PathBuf> + Send + Sync + 'static,
+    over: impl Fn(i32, i32, &dyn Fn(&Path) -> bool) -> Option<PathBuf> + Send + Sync + 'static,
     dropped: impl Fn(Vec<PathBuf>, PathBuf, bool) + Send + Sync + 'static,
 ) {
     let target: IDropTarget =
@@ -536,8 +541,8 @@ pub fn accept_drops(
     let _ = unsafe { RegisterDragDrop(hwnd, &target) };
 }
 
-fn dragged(data: Ref<IDataObject>) -> Vec<PathBuf> {
-    let Some(data) = data.as_ref() else { return Vec::new() };
+fn dragged(data: Option<&IDataObject>) -> Vec<PathBuf> {
+    let Some(data) = data else { return Vec::new() };
     let inside = dragged_as(data, inside_format() as u16);
     if inside.is_empty() { dragged_as(data, CF_HDROP.0) } else { inside }
 }
@@ -590,7 +595,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
         at: &windows::Win32::Foundation::POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
-        *self.files.lock().unwrap() = dragged(data);
+        *self.files.lock().unwrap() = dragged(data.as_ref());
         self.DragOver(keys, at, effect)
     }
 
@@ -601,17 +606,15 @@ impl IDropTarget_Impl for DropTarget_Impl {
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
         let files = self.files.lock().unwrap();
-        let wanted = (self.over)(at.x, at.y).and_then(|to| {
-            let copy = copies(&files, &to, keys);
-            sensible(&files, &to, copy).then_some(if copy { DROPEFFECT_COPY } else { DROPEFFECT_MOVE })
-        });
+        let to = (self.over)(at.x, at.y, &|to| sensible(&files, to, copies(&files, to, keys)));
+        let wanted = to.map(|to| if copies(&files, &to, keys) { DROPEFFECT_COPY } else { DROPEFFECT_MOVE });
         unsafe { *effect &= wanted.unwrap_or(DROPEFFECT_NONE) };
         Ok(())
     }
 
     fn DragLeave(&self) -> Result<()> {
         self.files.lock().unwrap().clear();
-        (self.over)(i32::MIN, i32::MIN);
+        (self.over)(i32::MIN, i32::MIN, &|_| false);
         Ok(())
     }
 
@@ -622,16 +625,14 @@ impl IDropTarget_Impl for DropTarget_Impl {
         at: &windows::Win32::Foundation::POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
-        let files = dragged(data);
-        let to = (self.over)(at.x, at.y);
-        (self.over)(i32::MIN, i32::MIN);
+        let files = dragged(data.as_ref());
+        let to = (self.over)(at.x, at.y, &|to| sensible(&files, to, copies(&files, to, keys)));
+        (self.over)(i32::MIN, i32::MIN, &|_| false);
         // we move the files ourselves: the program they come from must not delete them
         unsafe { *effect = DROPEFFECT_NONE };
         if let Some(to) = to {
             let copy = copies(&files, &to, keys);
-            if sensible(&files, &to, copy) {
-                (self.dropped)(files, to, copy);
-            }
+            (self.dropped)(files, to, copy);
         }
         Ok(())
     }
@@ -716,6 +717,27 @@ mod tests {
         };
         unlock(&copy);
         std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    /// What is dragged out of the window must be understood when it is dropped on it.
+    #[test]
+    fn dragging_into_a_folder() {
+        let _ = unsafe { OleInitialize(None) };
+        let top = std::env::temp_dir().join(format!("fast-files-drag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top); // of a run that was cut off
+        std::fs::create_dir_all(top.join("one")).unwrap();
+        std::fs::create_dir_all(top.join("two")).unwrap();
+        std::fs::write(top.join("a.txt"), "hello").unwrap();
+        std::fs::write(top.join("one/b.txt"), "hello").unwrap();
+        // a file, a folder, both, and files of different folders as in a search
+        for names in [&["a.txt"][..], &["one"], &["a.txt", "one"], &["a.txt", "one/b.txt"]] {
+            let files: Vec<PathBuf> = names.iter().map(|n| top.join(n).components().collect()).collect();
+            let data = to_drag(&files).unwrap();
+            let got = dragged(Some(&data));
+            assert_eq!(got, files);
+            assert!(sensible(&got, &top.join("two"), copies(&got, &top.join("two"), MODIFIERKEYS_FLAGS(0))));
+        }
         std::fs::remove_dir_all(&top).unwrap();
     }
 

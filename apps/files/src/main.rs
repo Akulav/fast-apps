@@ -276,9 +276,10 @@ enum Message {
 /// Shared with the code that gets files dropped on the window.
 #[derive(Default)]
 struct Drops {
-    areas: Mutex<Vec<(Rect, PathBuf)>>,
+    /// Boxes, how round they are, and their folders.
+    areas: Mutex<Vec<(Rect, f32, PathBuf)>>,
     /// Where files are being held over now.
-    hot: Mutex<Option<PathBuf>>,
+    hot: Mutex<Option<(f32, f32, PathBuf)>>,
 }
 
 /// The card that asks for an archive's password, and what goes on once it is there.
@@ -365,13 +366,16 @@ impl Files {
         });
         let drops = Arc::new(Drops::default());
         let (handle, shared, poster) = (cx.hwnd.0 as isize, drops.clone(), cx.poster.clone());
-        let over = move |x, y| {
+        let over = move |x, y, may: &dyn Fn(&Path) -> bool| {
             let hwnd = HWND(handle as _);
             let mut at = POINT { x, y };
             let _ = unsafe { ScreenToClient(hwnd, &mut at) };
+            let (x, y) = (at.x as f32, at.y as f32);
             let areas = shared.areas.lock().unwrap();
-            let found = areas.iter().rev().find(|a| inside(&a.0, at.x as f32, at.y as f32)).map(|a| a.1.clone());
-            if std::mem::replace(&mut *shared.hot.lock().unwrap(), found.clone()) != found {
+            let found = areas.iter().rev().find(|a| inside(&a.0, x, y)).map(|a| a.2.clone()).filter(|f| may(f));
+            let now = found.clone().map(|f| (x, y, f));
+            // another place can have the same folder
+            if std::mem::replace(&mut *shared.hot.lock().unwrap(), now.clone()) != now {
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
             found

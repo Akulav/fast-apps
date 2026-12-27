@@ -346,6 +346,7 @@ impl Recovery {
 
     fn paint_kinds(&mut self, c: &Canvas, area: Rect) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
+        fast_common::page::side_glow(c);
         let mut p = Page {
             canvas: c,
             hot: self.hot.clone(),

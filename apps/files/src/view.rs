@@ -1,10 +1,12 @@
 //! Drawing the window. Everything that can be pressed is collected in `spots`, and every folder that files can be
 //! dropped on in `drops`.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-use fast_common::canvas::{Align, Canvas, Rect, inset, rect};
-use fast_common::page::{Page, TabItem};
+use fast_common::canvas::{Align, Canvas, Rect, inset, inside, rect};
+use fast_common::glow::Look;
+use fast_common::page::{Page, TabItem, side_glow};
 use fast_common::window::{BUTTONS, TITLE};
 use fast_common::{service, text};
 use windows::core::Result;
@@ -113,7 +115,7 @@ impl Files {
         self.tab_strip(c)?;
         self.toolbar(c)?;
         if let Some(folder) = self.tab().place.folder().filter(|_| !self.tab().searching()) {
-            self.drops.areas.lock().unwrap().insert(0, (content, folder.into()));
+            self.drops.areas.lock().unwrap().insert(0, (inset(content, d), 12.0, folder.into()));
         }
         if self.tab().place == Place::Home && !self.tab().searching() {
             self.home(c, content)?;
@@ -126,6 +128,7 @@ impl Files {
             }
             self.list(c, content)?;
         }
+        self.drop_glow(c);
         if self.keys {
             c.list(KEYS, 190.0)?;
         }
@@ -144,6 +147,17 @@ impl Files {
         }
         self.icons.forget_unseen();
         Ok(())
+    }
+
+    /// Around the folder that files are held over: one light that goes from place to place.
+    fn drop_glow(&self, c: &Canvas) {
+        c.glow("drop", (0.0, 0.0), Look { rgb: c.theme.accent, alpha: 0.14, line: true, bouncy: true });
+        if let Some((x, y, folder)) = &*self.drops.hot.lock().unwrap() {
+            let areas = self.drops.areas.lock().unwrap();
+            if let Some(a) = areas.iter().rev().find(|a| a.2 == *folder && inside(&a.0, *x, *y)) {
+                c.light("drop", (0.0, 0.0), a.0, a.1);
+            }
+        }
     }
 
     /// What is being copied, moved or deleted: a card for each in the corner, the newest at the bottom.
@@ -175,9 +189,7 @@ impl Files {
             {
                 let button = rect(edge - 28.0 * d, card.top + 10.0 * d, edge, card.top + 38.0 * d);
                 let hot = self.hot.as_ref() == Some(&hit);
-                if hot {
-                    c.round_box(button, 7.0, t.surface, 1.0);
-                }
+                c.round_box(button, 7.0, t.surface, c.fade("transfer", button, hot));
                 c.symbol(symbol, button, 11.0, if hot { t.text } else { t.dim })?;
                 self.spots.push((button, hit));
                 edge = button.left - 2.0 * d;
@@ -226,10 +238,9 @@ impl Files {
         let area = rect(right - width, top, right, top + 34.0 * d);
         let hot = self.hot.as_ref() == Some(&hit);
         let (fill, ink) = if main { (t.accent, t.on_accent) } else { (t.raised, t.text) };
-        c.round_box(area, 9.0, fill, if hot { 0.85 } else { 1.0 });
-        if hot {
-            c.outline(area, 9.0, t.dim);
-        }
+        let shown = c.fade("word", area, hot);
+        c.round_box(area, 9.0, fill, 1.0 - 0.15 * shown);
+        c.ring(area, 9.0, t.dim, shown);
         c.line_in(words, area, 13.0, true, Align::Centre, ink)?;
         self.spots.push((area, hit));
         Ok(area.left)
@@ -419,9 +430,9 @@ impl Files {
     /// A round button with a symbol.
     fn button(&mut self, c: &Canvas, area: Rect, symbol: &str, enabled: bool, hit: Hit) -> Result<()> {
         let t = c.theme;
-        if enabled && self.hot.as_ref() == Some(&hit) {
-            c.round_box(area, 8.0, t.raised, 1.0);
-        }
+        // it grows from the middle
+        let shown = c.fade("button", area, enabled && self.hot.as_ref() == Some(&hit));
+        c.round_box(inset(area, 4.0 * (1.0 - shown) * c.dpi), 8.0, t.raised, shown);
         c.symbol(symbol, area, 14.0, if enabled { t.text } else { t.raised })?;
         if enabled {
             self.spots.push((area, hit));
@@ -434,13 +445,15 @@ impl Files {
         let room = c.width - (BUTTONS + 60.0) * d;
         let width = (room / self.tabs.len() as f32).min(220.0 * d).max(44.0 * d);
         let mut x = 8.0 * d;
+        c.glow("tabs", (0.0, 0.0), Look { rgb: t.raised, alpha: 0.6, line: false, bouncy: false });
         for i in 0..self.tabs.len() {
             let area = rect(x, 6.0 * d, x + width - 4.0 * d, 38.0 * d);
             let open = i == self.at;
             let (hot, on_close) = (self.hot == Some(Hit::Tab(i)), self.hot == Some(Hit::CloseTab(i)));
-            if open || hot || on_close {
-                c.round_box(area, 9.0, if open { t.surface } else { t.raised }, if open { 1.0 } else { 0.6 });
+            if hot || on_close {
+                c.light("tabs", (0.0, 0.0), area, 9.0);
             }
+            c.round_box(area, 9.0, t.surface, c.fade("tab", area, open));
             let tab = &self.tabs[i];
             let name = if tab.searching() { format!("“{}”", tab.search.text()) } else { tab.place.name() };
             let ink = if open { t.text } else { t.dim };
@@ -456,14 +469,13 @@ impl Files {
             c.line_in(&name, rect(area.left + 34.0 * d, area.top, right, area.bottom), 13.0, open, Align::Left, ink)?;
             self.spots.push((area, Hit::Tab(i)));
             if let Some(folder) = self.tabs[i].place.folder() {
-                self.drops.areas.lock().unwrap().push((area, folder.into()));
+                self.drops.areas.lock().unwrap().push((area, 9.0, folder.into()));
             }
             if (open || hot || on_close) && width > 80.0 * d {
                 let close =
                     rect(area.right - 27.0 * d, area.top + 5.0 * d, area.right - 5.0 * d, area.bottom - 5.0 * d);
-                if on_close {
-                    c.round_box(close, 6.0, if open { t.raised } else { t.line }, 1.0);
-                }
+                let shown = c.fade("close tab", close, on_close);
+                c.round_box(close, 6.0, if open { t.raised } else { t.line }, shown);
                 c.symbol("\u{E711}", close, 9.0, t.dim)?;
                 self.spots.push((close, Hit::CloseTab(i)));
             }
@@ -549,16 +561,17 @@ impl Files {
             used += width + 16.0 * d;
         }
         let mut x = address.left + 6.0 * d;
+        c.glow("path", (0.0, 0.0), Look { rgb: t.raised, alpha: 1.0, line: false, bouncy: false });
         for (i, width) in widths.iter().enumerate().rev() {
             let (name, place) = parts[i].clone();
             let area = rect(x, address.top + 4.0 * d, x + width, address.bottom - 4.0 * d);
             let hit = Hit::Go(place.clone());
             if self.hot.as_ref() == Some(&hit) || self.marked.as_ref() == Some(&place) {
-                c.round_box(area, 6.0, t.raised, 1.0);
+                c.light("path", (0.0, 0.0), area, 6.0);
             }
             c.line_in(&name, area, 13.0, i == 0, Align::Centre, if i == 0 { t.text } else { t.dim })?;
             if let Some(folder) = place.folder() {
-                self.drops.areas.lock().unwrap().push((area, folder.into()));
+                self.drops.areas.lock().unwrap().push((area, 6.0, folder.into()));
             }
             self.spots.push((area, hit));
             x += width;
@@ -589,6 +602,7 @@ impl Files {
         let hot = self.hot.clone();
         let mut page = Page { canvas: c, hot, spots: Vec::new(), left: 0.0, right: 0.0, y: (TITLE + BAR) * d };
         let bottom = c.height - 52.0 * d;
+        side_glow(c);
         let first_drive = places.iter().position(|p| p.3.is_some());
         for (i, (symbol, name, place, drive)) in places.iter().enumerate() {
             if i > 0 && (i == 1 || Some(i) == first_drive || i == 1 + self.known.len()) {
@@ -601,11 +615,15 @@ impl Files {
             }
             let row = rect(area.left, area.top, area.right, area.top + 34.0 * d);
             let (open, hit) = (*place == here || self.marked.as_ref() == Some(place), Hit::Go(place.clone()));
-            if drive.is_some() && (open || page.is_hot(&hit)) {
+            let hot = page.is_hot(&hit);
+            if drive.is_some() {
                 // the highlight goes around the bar too
-                c.round_box(area, 9.0, t.raised, if open { 1.0 } else { 0.5 });
+                c.round_box(area, 9.0, t.raised, c.fade("drive", area, open));
             }
             page.side_item(row, &TabItem { symbol, name, open, action: hit })?;
+            if hot {
+                c.light("side", (0.0, 0.0), area, 9.0);
+            }
             if let Some(drive) = drive {
                 let used = 1.0 - drive.free as f32 / drive.total.max(1) as f32;
                 let bar = rect(area.left + 42.0 * d, area.top + 33.0 * d, area.right - 12.0 * d, area.top + 37.0 * d);
@@ -613,10 +631,7 @@ impl Files {
                 page.bar(bar, used, if used > 0.92 { t.bad } else { t.accent });
             }
             if let Some(folder) = place.folder() {
-                self.drops.areas.lock().unwrap().push((area, folder.into()));
-                if self.drops.hot.lock().unwrap().as_deref() == Some(folder) {
-                    c.outline(area, 9.0, t.accent);
-                }
+                self.drops.areas.lock().unwrap().push((area, 9.0, folder.into()));
             }
             page.y += height + 2.0 * d;
         }
@@ -677,11 +692,10 @@ impl Files {
         let t = c.theme;
         let hot = self.hot.as_ref() == Some(&hit);
         let marked = self.marked.as_ref().and_then(Place::folder) == Some(folder);
-        c.round_box(area, 12.0, if hot || marked { t.raised } else { t.background }, 1.0);
-        if marked || self.drops.hot.lock().unwrap().as_deref() == Some(folder) {
-            c.outline(area, 12.0, t.accent);
-        }
-        self.drops.areas.lock().unwrap().push((area, folder.into()));
+        c.round_box(area, 12.0, t.background, 1.0);
+        c.round_box(area, 12.0, t.raised, c.fade("card", area, hot || marked));
+        c.ring(area, 12.0, t.accent, c.fade("marked", area, marked));
+        self.drops.areas.lock().unwrap().push((area, 12.0, folder.into()));
         self.spots.push((area, hit));
     }
 
@@ -727,9 +741,8 @@ impl Files {
             for (column, left, right) in &columns {
                 let cell = rect(*left, top, *right, top + HEADER * d);
                 let hit = Hit::Column(*column);
-                if self.hot.as_ref() == Some(&hit) {
-                    c.round_box(inset(cell, 3.0 * d), 6.0, t.raised, 0.7);
-                }
+                let shown = c.fade("column", cell, self.hot.as_ref() == Some(&hit));
+                c.round_box(inset(cell, 3.0 * d), 6.0, t.raised, 0.7 * shown);
                 let align = if *column == Column::Size { Align::Right } else { Align::Left };
                 let mut words = rect(cell.left + 10.0 * d, cell.top, cell.right - 10.0 * d, cell.bottom);
                 if let Some((_, descending)) = sorted.filter(|s| s.0 == *column) {
@@ -782,6 +795,8 @@ impl Files {
         }
         let clip = rect(area.left, top, area.right, list.bottom);
         c.clipped(clip, || -> Result<()> {
+            let origin = (list.left, list.top - scroll);
+            c.glow("list", origin, Look { rgb: t.raised, alpha: 0.6, line: false, bouncy: false });
             for at in self.layout.visible(count, scroll) {
                 let place = self.layout.item(at, scroll);
                 if large { self.cell(c, at, place)? } else { self.row(c, at, place, &columns)? }
@@ -800,9 +815,6 @@ impl Files {
             let wide = rect(list.right - 14.0 * d, list.top, list.right, list.bottom);
             self.spots.push((wide, Hit::Scroll));
         }
-        if self.drops.hot.lock().unwrap().as_deref().is_some_and(|f| Some(f) == self.tab().place.folder()) {
-            c.outline(inset(area, 1.0), 12.0, t.accent);
-        }
         self.status(c, rect(area.left + 16.0 * d, area.bottom - STATUS * d, area.right - 16.0 * d, area.bottom))
     }
 
@@ -820,7 +832,8 @@ impl Files {
             let chip = rect(x, top, x + width, bottom);
             let hit = Hit::Scope(everywhere);
             let hot = self.hot.as_ref() == Some(&hit);
-            c.round_box(chip, 14.0, if chosen { t.accent } else { t.raised }, if chosen || hot { 1.0 } else { 0.6 });
+            c.round_box(chip, 14.0, t.raised, 0.6 + 0.4 * c.fade("chip", chip, hot));
+            c.round_box(chip, 14.0, t.accent, c.fade("chosen chip", chip, chosen));
             let ink = if chosen { t.on_accent } else { t.text };
             c.line_in(&name, inset(chip, 6.0 * d), 13.0, true, Align::Centre, ink)?;
             self.spots.push((chip, hit));
@@ -839,23 +852,25 @@ impl Files {
         Ok(bottom + 6.0 * d)
     }
 
-    /// Behind an item: selected, under the mouse, at the keyboard's place, or files are dragged over it.
+    /// Behind an item: selected, under the mouse or at the keyboard's place.
     fn behind(&self, c: &Canvas, at: usize, area: Rect) {
         let (t, tab) = (c.theme, self.tab());
-        if tab.selected[at] {
-            c.round_box(area, 7.0, t.accent, if t.dark { 0.30 } else { 0.16 });
-        } else if self.hot_item == Some(at) {
-            c.round_box(area, 7.0, t.raised, 0.6);
+        let (item, list) = (&tab.items[at], self.layout.list);
+        let mut id = DefaultHasher::new();
+        ("selected", &item.folder_path, &item.name).hash(&mut id);
+        let selected = c.fade_of(id.finish(), tab.selected[at]);
+        c.round_box(area, 7.0, t.accent, if t.dark { 0.30 } else { 0.16 } * selected);
+        if self.hot_item == Some(at) && !tab.selected[at] {
+            c.light("list", (list.left, list.top - tab.scroll.round()), area, 7.0);
         }
-        let item = &tab.items[at];
         // files can also be dropped on a ZIP archive
         let zip = || item.attributes & INSIDE == 0 && archive::opens(&item.name) && archive::can_change(&item.path());
         if item.deleted.is_none() && (item.folder || zip()) {
-            let path = item.path();
-            if self.drops.hot.lock().unwrap().as_ref() == Some(&path) {
-                c.outline(area, 7.0, t.accent);
+            // only the part that can be seen
+            let seen = rect(area.left, area.top.max(list.top - 4.0 * c.dpi), area.right, area.bottom.min(list.bottom));
+            if seen.bottom > seen.top {
+                self.drops.areas.lock().unwrap().push((seen, 7.0, item.path()));
             }
-            self.drops.areas.lock().unwrap().push((area, path));
         }
         if tab.focus == Some(at) && !tab.selected[at] {
             c.outline(inset(area, 1.0), 7.0, t.dim);

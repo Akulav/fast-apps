@@ -3,7 +3,8 @@
 
 use windows::core::Result;
 
-use crate::canvas::{Align, Canvas, Image, Rect, inside, rect};
+use crate::canvas::{Align, Canvas, Image, Rect, inset, inside, rect};
+use crate::glow::Look;
 use crate::search::{Status, UNKNOWN};
 use crate::theme::Choice;
 use crate::{VERSION, service};
@@ -30,6 +31,14 @@ pub fn middle(canvas: &Canvas, side: f32, widest: f32) -> (f32, f32) {
     let width = room.min(widest * d);
     let left = (side + 28.0 * d + (room - width) / 2.0).round();
     (left, left + width)
+}
+
+const SIDE: &str = "side";
+
+/// The highlight that follows the mouse along a side bar: before its `side_item`s.
+pub fn side_glow(canvas: &Canvas) {
+    let look = Look { rgb: canvas.theme.raised, alpha: 0.5, line: false, bouncy: false };
+    canvas.glow(SIDE, (0.0, 0.0), look);
 }
 
 pub struct TabItem<'a, A> {
@@ -64,6 +73,7 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
         canvas.fill(rect(0.0, 0.0, canvas.width, canvas.height), t.background, 1.0);
         let side = 196.0 * d;
         canvas.fill(rect(0.0, 0.0, side, canvas.height), t.surface, 1.0);
+        side_glow(canvas);
         let (left, right) = middle(canvas, side, 720.0);
         let mut p = Page { canvas, hot, spots: Vec::new(), left, right, y: top + 24.0 * d };
 
@@ -74,7 +84,7 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
         }
         let foot = rect(10.0 * d, canvas.height - 46.0 * d, side - 10.0 * d, canvas.height - 12.0 * d);
         if p.is_hot(&author) {
-            canvas.round_box(foot, 9.0, t.raised, 0.5);
+            canvas.light(SIDE, (0.0, 0.0), foot, 9.0);
         }
         p.signature(20.0 * d, foot.top + 8.0 * d, 13.0)?;
         p.spots.push((foot, author));
@@ -92,10 +102,11 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
     /// A line of a side bar: a symbol and a name.
     pub fn side_item(&mut self, area: Rect, item: &TabItem<A>) -> Result<()> {
         let (d, t, c) = (self.d(), self.canvas.theme, self.canvas);
-        let hot = self.is_hot(&item.action);
-        if item.open || hot {
-            c.round_box(area, 9.0, t.raised, if item.open { 1.0 } else { 0.5 });
+        if self.is_hot(&item.action) {
+            c.light(SIDE, (0.0, 0.0), area, 9.0);
         }
+        let open = c.fade("open", area, item.open);
+        c.round_box(area, 9.0, t.raised, open);
         let ink = if item.open { t.text } else { t.dim };
         let symbol = rect(area.left + 4.0 * d, area.top, area.left + 36.0 * d, area.bottom);
         c.symbol(item.symbol, symbol, 15.0, if item.open { t.accent } else { ink })?;
@@ -109,9 +120,7 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
     pub fn close(&mut self, top: f32, action: A) -> Result<()> {
         let (d, t, c) = (self.d(), self.canvas.theme, self.canvas);
         let area = rect(c.width - 46.0 * d, top + 14.0 * d, c.width - 14.0 * d, top + 46.0 * d);
-        if self.is_hot(&action) {
-            c.round_box(area, 9.0, t.raised, 1.0);
-        }
+        c.round_box(area, 9.0, t.raised, c.fade("close", area, self.is_hot(&action)));
         c.symbol("\u{E711}", area, 13.0, t.dim)?;
         self.spots.push((area, action));
         Ok(())
@@ -147,10 +156,10 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
     }
 
     pub fn ring(&self, area: Rect, radius: f32, action: &A) {
-        if self.is_hot(action) {
-            let o = 3.0 * self.d();
-            let ring = rect(area.left - o, area.top - o, area.right + o, area.bottom + o);
-            self.canvas.outline(ring, radius + 3.0, self.canvas.theme.dim);
+        let shown = self.canvas.fade("ring", area, self.is_hot(action));
+        if shown > 0.0 {
+            let ring = inset(area, -3.0 * shown * self.d());
+            self.canvas.ring(ring, radius + 3.0 * shown, self.canvas.theme.dim, shown);
         }
     }
 
@@ -161,8 +170,10 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
         let y = (card.top + card.bottom) / 2.0;
         let area = rect(card.right - 60.0 * d, y - 12.0 * d, card.right - 16.0 * d, y + 12.0 * d);
         self.ring(area, 12.0, &action);
-        self.canvas.round_box(area, 12.0, if on { t.accent } else { t.raised }, 1.0);
-        let x = if on { area.right - 12.0 * d } else { area.left + 12.0 * d };
+        let way = self.canvas.fade("switch", area, on);
+        self.canvas.round_box(area, 12.0, t.raised, 1.0);
+        self.canvas.round_box(area, 12.0, t.accent, way);
+        let x = area.left + 12.0 * d + (area.right - area.left - 24.0 * d) * way;
         self.canvas.circle(x, y, 8.0 * d, if on { t.on_accent } else { t.dim });
         self.spots.push((card, action));
         Ok(())
@@ -180,9 +191,7 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
         for (i, (name, chosen, action)) in choices.iter().enumerate() {
             let left = whole.left + each * d * i as f32;
             let area = rect(left, whole.top, left + each * d, whole.bottom);
-            if *chosen {
-                self.canvas.round_box(area, 10.0, t.accent, 1.0);
-            }
+            self.canvas.round_box(area, 10.0, t.accent, self.canvas.fade("chosen", area, *chosen));
             self.ring(area, 10.0, action);
             let ink = if *chosen { t.on_accent } else { t.text };
             self.canvas.line_in(name, area, 13.0, true, Align::Centre, ink)?;

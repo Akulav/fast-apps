@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::Instant;
 
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -12,10 +13,14 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
-use windows::Win32::UI::WindowsAndMessaging::{CreateIconFromResourceEx, DestroyIcon, LR_DEFAULTCOLOR};
-use windows::core::{Interface, Result, w};
+use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateIconFromResourceEx, DestroyIcon, LR_DEFAULTCOLOR, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+};
+use windows::core::{BOOL, Interface, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
+use crate::glow::{self, Glow, Look};
 use crate::theme::Theme;
 
 pub type Rect = D2D_RECT_F;
@@ -31,6 +36,10 @@ pub fn inside(r: &Rect, x: f32, y: f32) -> bool {
 /// Makes a box smaller on all sides.
 pub fn inset(r: Rect, by: f32) -> Rect {
     rect(r.left + by, r.top + by, r.right - by, r.bottom - by)
+}
+
+pub fn moved(r: Rect, x: f32, y: f32) -> Rect {
+    rect(r.left + x, r.top + y, r.right + x, r.bottom + y)
 }
 
 /// sRGB to linear light.
@@ -109,7 +118,23 @@ const LINES: usize = 1500;
 const MEASURED: u8 = 10;
 const SYMBOL: u8 = 11;
 
+/// Something between two states, and the frame it was last seen in.
+struct Kept<T> {
+    value: T,
+    seen: u32,
+}
+
 pub struct Canvas {
+    hwnd: HWND,
+    glows: RefCell<HashMap<&'static str, Kept<Glow>>>,
+    fades: RefCell<HashMap<u64, Kept<f32>>>,
+    /// When the last frame began, and how long before this one that was.
+    clock: Cell<Instant>,
+    time: Cell<f32>,
+    /// Something is still on its way: another frame follows this one.
+    moving: Cell<bool>,
+    /// Animations are turned off in Windows.
+    still: Cell<bool>,
     pub context: ID2D1DeviceContext,
     pub swapchain: IDXGISwapChain1,
     write: IDWriteFactory,
@@ -172,6 +197,13 @@ impl Canvas {
             let brush = context.CreateSolidColorBrush(&color(theme.text, 1.0), None)?;
             let write = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let mut canvas = Canvas {
+                hwnd,
+                glows: Default::default(),
+                fades: Default::default(),
+                clock: Cell::new(Instant::now()),
+                time: Default::default(),
+                moving: Default::default(),
+                still: Default::default(),
                 context,
                 swapchain,
                 write,
@@ -259,6 +291,13 @@ impl Canvas {
 
     pub fn begin(&self, background: u32) {
         self.frame.set(self.frame.get().wrapping_add(1));
+        // after a rest the first step is a small one
+        let most = if self.moving.replace(false) { 1.0 / 30.0 } else { 1.0 / 120.0 };
+        self.time.set(self.clock.replace(Instant::now()).elapsed().as_secs_f32().min(most));
+        let mut on = BOOL(1);
+        let _ =
+            unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&raw mut on as _), Default::default()) };
+        self.still.set(!on.as_bool());
         unsafe {
             self.context.BeginDraw();
             self.context.SetTransform(&Matrix3x2::identity());
@@ -267,6 +306,17 @@ impl Canvas {
     }
 
     pub fn end(&self) -> Result<()> {
+        let frame = self.frame.get();
+        self.glows.borrow_mut().retain(|_, g| g.seen == frame);
+        self.fades.borrow_mut().retain(|_, f| f.seen == frame);
+        // nothing is lit there anymore: it still has to go out
+        let leaving = self.glows.borrow().values().any(|g| g.value.target.is_none() && g.value.alpha > 0.0);
+        if leaving {
+            self.moving.set(true);
+        }
+        if self.moving.get() {
+            let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
+        }
         unsafe {
             self.context.EndDraw(None, None)?;
             self.swapchain.Present(1, DXGI_PRESENT(0)).ok()
@@ -276,6 +326,67 @@ impl Canvas {
     pub fn paint(&self, rgb: u32, a: f32) -> &ID2D1SolidColorBrush {
         unsafe { self.brush.SetColor(&self.color(rgb, a)) };
         &self.brush
+    }
+
+    // ---- highlights ----
+
+    /// The highlight of a group of things. It is drawn before them, where `light` said in the last frame. `origin` is what
+    /// it moves along with, such as a list that is scrolled.
+    pub fn glow(&self, group: &'static str, origin: (f32, f32), look: Look) {
+        let mut glows = self.glows.borrow_mut();
+        let kept = glows.entry(group).or_insert_with(|| Kept { value: Glow::default(), seen: 0 });
+        kept.seen = self.frame.get();
+        let glow = &mut kept.value;
+        if !glow.step(self.time.get(), look.bouncy, self.dpi, self.still.get()) {
+            self.moving.set(true);
+        }
+        if glow.alpha > 0.0 {
+            let (area, radius) = glow.area();
+            let area = moved(area, origin.0, origin.1);
+            self.round_box(area, radius, look.rgb, look.alpha * glow.alpha);
+            if look.line {
+                self.ring(area, radius, look.rgb, glow.alpha);
+            }
+        }
+        glow.target = None;
+    }
+
+    /// Says where the highlight of a group should go; after `glow`, with the same `origin`.
+    pub fn light(&self, group: &'static str, origin: (f32, f32), area: Rect, radius: f32) {
+        if let Some(kept) = self.glows.borrow_mut().get_mut(group) {
+            let glow = &mut kept.value;
+            let area = moved(area, -origin.0, -origin.1);
+            let there = glow.area().0;
+            let far =
+                [area.left - there.left, area.top - there.top, area.right - there.right, area.bottom - there.bottom];
+            if glow.alpha < 1.0 || far.iter().any(|f| f.abs() > 0.1) {
+                self.moving.set(true);
+            }
+            glow.target = Some((area, radius));
+        }
+    }
+
+    /// Between 0 and 1: how far something that is on or off has come. `what` and the place tell them apart.
+    pub fn fade(&self, what: impl Hash, area: Rect, on: bool) -> f32 {
+        let mut hash = DefaultHasher::new();
+        (what, area.left as i32, area.top as i32).hash(&mut hash);
+        self.fade_of(hash.finish(), on)
+    }
+
+    /// The same for something that can move, known by a number of its own.
+    pub fn fade_of(&self, id: u64, on: bool) -> f32 {
+        let target = if on { 1.0 } else { 0.0 };
+        let mut fades = self.fades.borrow_mut();
+        let kept = fades.entry(id).or_insert(Kept { value: target, seen: 0 });
+        if kept.seen != self.frame.get() {
+            kept.seen = self.frame.get();
+            if self.still.get() {
+                kept.value = target;
+            } else if !glow::ease(&mut kept.value, target, self.time.get()) {
+                self.moving.set(true);
+            }
+        }
+        kept.value
     }
 
     // ---- shapes ----
@@ -299,9 +410,13 @@ impl Canvas {
 
     /// A thin outline around a box.
     pub fn outline(&self, r: Rect, radius: f32, rgb: u32) {
+        self.ring(r, radius, rgb, 1.0);
+    }
+
+    pub fn ring(&self, r: Rect, radius: f32, rgb: u32, a: f32) {
         let (radius, width) = (radius * self.dpi, 1.5 * self.dpi);
         let shape = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
-        self.smooth(|| unsafe { self.context.DrawRoundedRectangle(&shape, self.paint(rgb, 1.0), width, None) });
+        self.smooth(|| unsafe { self.context.DrawRoundedRectangle(&shape, self.paint(rgb, a), width, None) });
     }
 
     pub fn circle(&self, x: f32, y: f32, radius: f32, rgb: u32) {

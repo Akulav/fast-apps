@@ -67,6 +67,7 @@ impl Eraser {
         c.line_in("Fast Disk Eraser", rect(20.0 * d, 0.0, right, top), 13.0, true, Align::Left, t.text)?;
 
         let screens = [(Screen::Files, "\u{E8A5}", "Files and folders"), (Screen::Space, "\u{EDA2}", "Free space")];
+        fast_common::page::side_glow(c);
         let mut p = Page { canvas: c, hot: self.hot, spots: Vec::new(), left: 0.0, right: 0.0, y: 0.0 };
         for (i, (screen, symbol, name)) in screens.into_iter().enumerate() {
             let y = top + (8.0 + 40.0 * i as f32) * d;

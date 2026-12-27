@@ -4,6 +4,17 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-27
+
+### Changed
+
+- Highlights in Fast Files glide to what is under the mouse and settle softly instead of jumping there. The one around the folder that files are dragged over bounces a little, and the folders in the path at the top have it too. Switches and buttons in the settings of every app move as softly. With animations turned off in Windows nothing moves.
+- A folder is only highlighted while dragging if the files can go there.
+
+### Fixed
+
+- Files and folders in Fast Files can be dragged into folders again, onto the places on the left and the tabs, and out to other programs.
+
 ## [2.3.0] - 2026-12-27
 
 ### Added
