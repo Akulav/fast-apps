@@ -4,11 +4,11 @@ use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE};
 use windows::Win32::Storage::FileSystem::*;
-use windows::Win32::System::Pipes::{GetNamedPipeServerSessionId, WaitNamedPipeW};
+use windows::Win32::System::Pipes::{GetNamedPipeServerSessionId, PeekNamedPipe, WaitNamedPipeW};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::core::HSTRING;
@@ -411,9 +411,31 @@ impl Client {
     }
 
     pub fn ask(&mut self, request: &Request) -> Result<Reply> {
+        self.ask_within(request, Duration::from_secs(20))
+    }
+
+    /// Gives up after a while. The connection is of no use then.
+    fn ask_within(&mut self, request: &Request, most: Duration) -> Result<Reply> {
         send(&mut self.pipe, &request.encode())?;
+        answered(&self.pipe, most)?;
         let reply = receive(&mut self.pipe, MAX_REPLY)?;
         Reply::decode(&reply).ok_or_else(|| ErrorKind::InvalidData.into())
+    }
+}
+
+/// Waits until something can be read. Reading alone would wait for ever if the service hangs.
+fn answered(pipe: &File, most: Duration) -> Result<()> {
+    let (started, mut there) = (Instant::now(), 0);
+    loop {
+        unsafe { PeekNamedPipe(HANDLE(pipe.as_raw_handle()), None, 0, None, Some(&mut there), None) }
+            .map_err(Error::other)?;
+        match started.elapsed() {
+            _ if there > 0 => return Ok(()),
+            e if e > most => return Err(ErrorKind::TimedOut.into()),
+            // most answers take a fraction of a millisecond
+            e if e.as_micros() < 500 => std::thread::yield_now(),
+            e => std::thread::sleep((e / 16).min(Duration::from_millis(50))),
+        }
     }
 }
 
@@ -424,7 +446,9 @@ pub fn ask(request: &Request) -> Result<Reply> {
 
 pub fn status() -> Option<Status> {
     static LAST: Mutex<Option<(Instant, u64, Option<f32>)>> = Mutex::new(None);
-    let Ok(Reply::Status(mut status)) = ask(&Request::Status) else { return None };
+    // the tray icon asks this on its window's thread
+    let asked = Client::connect().and_then(|mut c| c.ask_within(&Request::Status, Duration::from_secs(2)));
+    let Ok(Reply::Status(mut status)) = asked else { return None };
     if status.processor > 0 {
         let mut last = LAST.lock().unwrap();
         match &*last {
@@ -445,6 +469,18 @@ pub fn status() -> Option<Status> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_service_that_hangs() {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let reader = File::from(std::os::windows::io::OwnedHandle::from(reader));
+        let short = Duration::from_millis(30);
+        assert_eq!(answered(&reader, short).unwrap_err().kind(), ErrorKind::TimedOut);
+        writer.write_all(b"x").unwrap();
+        answered(&reader, short).unwrap();
+        drop((writer, (&reader).read(&mut [0]).unwrap()));
+        assert_ne!(answered(&reader, short).unwrap_err().kind(), ErrorKind::TimedOut);
+    }
 
     #[test]
     fn messages_survive() {

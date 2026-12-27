@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fast_common::service::{self, Job, State};
-use fast_common::{apps, explorer, registry, shell, update};
+use fast_common::{apps, explorer, registry, resident, shell, update};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Threading::*;
@@ -36,6 +36,10 @@ pub fn remove(component: &str) -> Result<(), String> {
             service::run(Job::Remove)?;
         }
         tray::quit();
+    }
+    // what stays in the background has no window to close
+    for part in [resident::DIALOGS, resident::MENU].iter().filter(|r| r.app.exe == app.exe) {
+        part.quit();
     }
     close(&program, app.name)?;
     if app.exe == apps::ERASER.exe {

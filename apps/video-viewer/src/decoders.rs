@@ -4,6 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::mem::ManuallyDrop;
+use std::panic::AssertUnwindSafe;
 use std::sync::Mutex;
 
 use rust_h265::{Frame, NalUnit, NalUnitType, PixelData, parse_annex_b, parse_hvcc};
@@ -57,9 +58,14 @@ struct Hevc {
 }
 
 /// COM objects of the media engine may be used from any thread.
-struct Shared<T>(T);
-unsafe impl<T> Send for Shared<T> {}
-unsafe impl<T> Sync for Shared<T> {}
+struct Shared<T: Interface>(T);
+unsafe impl<T: Interface> Send for Shared<T> {}
+unsafe impl<T: Interface> Sync for Shared<T> {}
+
+/// A damaged film may trip a decoder up. That must never reach Windows, which called us: it would end the program.
+fn careful<R>(work: impl FnOnce() -> R) -> Result<R> {
+    std::panic::catch_unwind(AssertUnwindSafe(work)).map_err(|_| MF_E_INVALID_STREAM_DATA.into())
+}
 
 fn units(data: &[u8]) -> Vec<NalUnit<'_>> {
     // with start codes, or each with its length in front
@@ -514,7 +520,7 @@ impl IMFTransform_Impl for Transform_Impl {
         }
         if flags & MFT_SET_TYPE_TEST_ONLY.0 as u32 == 0 {
             let input = copy(input)?;
-            state.decoder.start(&input)?;
+            careful(|| state.decoder.start(&input))??;
             state.input = Some(Shared(input));
             state.output = None;
         }
@@ -563,11 +569,11 @@ impl IMFTransform_Impl for Transform_Impl {
         let mut state = self.state();
         match message {
             MFT_MESSAGE_COMMAND_FLUSH => {
-                state.decoder.restart();
+                careful(|| state.decoder.restart())?;
                 (state.waiting, state.finishing) = (None, false);
             }
             MFT_MESSAGE_COMMAND_DRAIN => {
-                state.decoder.finish();
+                careful(|| state.decoder.finish())?;
                 state.finishing = true;
             }
             _ => {}
@@ -584,12 +590,12 @@ impl IMFTransform_Impl for Transform_Impl {
             return Err(MF_E_NOTACCEPTING.into());
         }
         if std::mem::take(&mut state.finishing) {
-            state.decoder.restart(); // after the end something starts anew
+            careful(|| state.decoder.restart())?; // after the end something starts anew
         }
         let input = input.ok()?;
         let (time, length) = unsafe { (input.GetSampleTime().unwrap_or(0), input.GetSampleDuration().unwrap_or(0)) };
-        with_data(input, |data| state.decoder.feed(data, time, length))?;
-        state.waiting = state.decoder.next();
+        with_data(input, |data| careful(|| state.decoder.feed(data, time, length)))??;
+        state.waiting = careful(|| state.decoder.next())?;
         Ok(())
     }
     fn ProcessOutput(&self, _: u32, count: u32, out: *mut MFT_OUTPUT_DATA_BUFFER, status: *mut u32) -> Result<()> {
@@ -597,9 +603,12 @@ impl IMFTransform_Impl for Transform_Impl {
             return Err(E_INVALIDARG.into());
         }
         let mut state = self.state();
-        let ready = state.waiting.take().or_else(|| state.decoder.next());
+        let ready = match state.waiting.take() {
+            Some(ready) => Some(ready),
+            None => careful(|| state.decoder.next())?,
+        };
         let ready = ready.ok_or(MF_E_TRANSFORM_NEED_MORE_INPUT)?;
-        state.waiting = state.decoder.next();
+        state.waiting = careful(|| state.decoder.next())?;
         let made = sample(&ready)?;
         unsafe {
             (*out).pSample = ManuallyDrop::new(Some(made));

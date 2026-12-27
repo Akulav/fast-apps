@@ -344,6 +344,7 @@ struct Agg<'a> {
     rate: VecDeque<(Instant, u64)>,
     last_emit: Instant,
     last_checkpoint: Instant,
+    pause_between: Duration,
     checkpoint_path: Option<PathBuf>,
     quick_starts: HashSet<u64>,
     covered: HashMap<u16, u64>,
@@ -373,6 +374,7 @@ impl<'a> Agg<'a> {
             rate: VecDeque::new(),
             last_emit: Instant::now(),
             last_checkpoint: Instant::now(),
+            pause_between: pause_after(0),
             checkpoint_path,
             quick_starts: HashSet::new(),
             covered: HashMap::new(),
@@ -565,6 +567,7 @@ impl<'a> Agg<'a> {
         if let Some(p) = &self.checkpoint_path {
             // without it the scan can only not be continued later
             let _ = super::save_session(p, &self.s);
+            self.pause_between = pause_after(std::fs::metadata(p).map_or(0, |m| m.len()));
         }
     }
 
@@ -574,10 +577,18 @@ impl<'a> Agg<'a> {
             self.checkpoint();
         }
         self.was_paused = paused;
-        if self.last_checkpoint.elapsed() >= Duration::from_secs(30) {
+        if self.last_checkpoint.elapsed() >= self.pause_between {
             self.checkpoint();
         }
     }
+}
+
+/// How long until the notes are saved again. They are written as a whole each time and grow with what is found:
+/// large ones wait longer, so that a search of many hours doesn't wear out the drive they are on. This way it is
+/// never more than some 5 GB in a day.
+fn pause_after(size: u64) -> Duration {
+    const BYTES_PER_SECOND: u64 = 64 << 10;
+    Duration::from_secs((size / BYTES_PER_SECOND).max(60))
 }
 
 // ---------------------------------------------------------------- quick scan
@@ -816,6 +827,14 @@ fn deep_scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_are_easy_on_the_drive() {
+        assert_eq!(pause_after(0), Duration::from_secs(60));
+        for size in [1u64 << 20, 200 << 20, 2 << 30] {
+            assert!(86_400 / pause_after(size).as_secs() * size <= 6 << 30);
+        }
+    }
 
     #[test]
     fn aligned_and_ac_paths_agree() {

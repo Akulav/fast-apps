@@ -11,15 +11,22 @@ const VERSION: u32 = 1;
 /// 5 million hits with extras stay well below this.
 const MAX_UNPACKED: u64 = 4 << 30;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct SessionFile {
     version: u32,
     session: Session,
 }
 
+/// The same, without a copy of everything that was found.
+#[derive(Serialize)]
+struct SessionToSave<'a> {
+    version: u32,
+    session: &'a Session,
+}
+
 /// Save atomically (write to a temp file, then rename).
 pub fn save_session(path: &Path, session: &Session) -> Result<()> {
-    let file = SessionFile { version: VERSION, session: session.clone() };
+    let file = SessionToSave { version: VERSION, session };
     let raw = postcard::to_stdvec(&file).map_err(|e| CoreError::Session(e.to_string()))?;
     let packed = ruzstd::encoding::compress_to_vec(&raw[..], ruzstd::encoding::CompressionLevel::Fastest);
     if let Some(dir) = path.parent() {

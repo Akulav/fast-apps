@@ -20,13 +20,15 @@ const SERVICE: usize = 1;
 const NOTICE: usize = 2;
 
 /// The apps with a window, and their component's name in the setup.
-const APPS: [(apps::App, &str, &[u8]); 6] = [
+const APPS: [(apps::App, &str, &[u8]); 8] = [
     (apps::PHOTOS, "photos", include_bytes!("../../../assets/icons/fast-photo-viewer.ico")),
     (apps::VIDEOS, "videos", include_bytes!("../../../assets/icons/fast-video-viewer.ico")),
     (apps::FILES, "files", include_bytes!("../../../assets/icons/fast-files.ico")),
     (apps::DISK_SPACE, "diskspace", include_bytes!("../../../assets/icons/fast-disk-space.ico")),
     (apps::RECOVERY, "recovery", include_bytes!("../../../assets/icons/fast-file-recovery.ico")),
     (apps::ERASER, "eraser", include_bytes!("../../../assets/icons/fast-disk-eraser.ico")),
+    (apps::TASKS, "tasks", include_bytes!("../../../assets/icons/fast-task-manager.ico")),
+    (apps::START, "start", include_bytes!("../../../assets/icons/fast-start.ico")),
 ];
 /// Where Fast Photo Viewer and Fast Files stand in that list.
 const PHOTOS: usize = 0;
@@ -414,7 +416,7 @@ impl Launcher {
                 }
                 // all of them fit into the window
                 let room = (c.height - p.y - 12.0 * c.dpi) / (APPS.len() + 1) as f32 - 8.0 * c.dpi;
-                let height = room.clamp(54.0 * c.dpi, 88.0 * c.dpi).round();
+                let height = room.clamp(50.0 * c.dpi, 88.0 * c.dpi).round();
                 for (i, (app, component, _)) in APPS.iter().enumerate() {
                     let button = if self.installed[i] {
                         ("Open", true, Action::Start(i))
@@ -586,6 +588,6 @@ fn main() {
         Some("--search") => Tab::Search,
         _ => Tab::Apps,
     };
-    let options = Options { name: "Fast Apps", key: KEY, size: (900, 700), smallest: (760, 560), video: false };
+    let options = Options { name: "Fast Apps", key: KEY, size: (900, 800), smallest: (760, 640), video: false };
     window::run(options, |cx, canvas| Launcher::new(cx, canvas, tab))
 }

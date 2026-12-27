@@ -3,6 +3,7 @@
 
 mod archive;
 mod bin;
+mod dialogs;
 mod facts;
 mod find;
 mod icons;
@@ -25,15 +26,16 @@ use fast_common::page::{self, Spot};
 use fast_common::shell::{self, Drive, Pixels};
 use fast_common::text::{Edited, Field};
 use fast_common::window::{self, App, Button, Cx, Event, Item as MenuItem, Key, Options, TITLE};
-use fast_common::{apps, dialog, explorer, service, update};
+use fast_common::{apps, dialog, explorer, resident, service, update};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ScreenToClient};
 use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::KillTimer;
+use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SW_HIDE, SW_SHOW, ShowWindow};
 
 use archive::{Fail, Job};
+use dialogs::{Asked, Kind};
 use facts::{Bit, Facts};
 use find::{Answer, Finder, Question};
 use icons::Icons;
@@ -50,6 +52,7 @@ const TIMER_NOTICE: usize = 1;
 const TIMER_SERVICE: usize = 2;
 const TIMER_RENAME: usize = 3;
 const TIMER_LOOK: usize = 4;
+const TIMER_PICK: usize = 5;
 
 const UNPIN: &str = "\u{E77A}";
 
@@ -147,6 +150,12 @@ pub enum Hit {
     Password,
     Switch(Bit),
     WindowsProperties,
+    /// While a file is chosen for another program: the name, the types, the buttons.
+    Name,
+    Filter,
+    Choose,
+    Cancel,
+    WindowsDialog,
     /// Copying and the like: pause it or go on, and stop it.
     Pause(usize),
     Stop(usize),
@@ -160,6 +169,20 @@ pub enum Editing {
     Search,
     Rename(PathBuf, Field),
     Password(Field),
+    /// The name of the file that another program asks for. The field is in `Pick`.
+    Name,
+}
+
+/// A file is chosen for another program.
+pub struct Pick {
+    pub asked: Asked,
+    pub name: Field,
+    pub filter: usize,
+    pub several: bool,
+    /// What the name was made from: another selection makes another name.
+    chosen: Vec<PathBuf>,
+    /// The choice is on its way.
+    answering: bool,
 }
 
 /// What the mouse does while its button is down.
@@ -271,6 +294,10 @@ enum Message {
     Over(Task, archive::Res<Outcome>),
     Begin(Task),
     Facts(Box<Facts>),
+    /// Another program takes several files.
+    Several(bool),
+    Filter(usize),
+    Answered(dialogs::Answer),
 }
 
 /// Shared with the code that gets files dropped on the window.
@@ -292,6 +319,7 @@ struct Ask {
 
 struct Files {
     hwnd: HWND,
+    pick: Option<Pick>,
     ask: Option<Ask>,
     facts: Option<Facts>,
     /// The tab shows an archive: looked up when it goes somewhere, not with every drawing.
@@ -354,7 +382,7 @@ struct Files {
 type Context<'a> = &'a Cx<Message>;
 
 impl Files {
-    fn new(cx: Context, canvas: &Canvas, start: Option<PathBuf>, report_time: bool) -> Self {
+    fn new(cx: Context, canvas: &Canvas, start: Option<PathBuf>, report_time: bool, asked: Option<Asked>) -> Self {
         let _ = unsafe { OleInitialize(None) };
         let poster = cx.poster.clone();
         let icons = Icons::new(move |key, pixels| {
@@ -386,6 +414,7 @@ impl Files {
 
         let mut files = Files {
             hwnd: cx.hwnd,
+            pick: None,
             ask: None,
             facts: None,
             inside: false,
@@ -439,7 +468,13 @@ impl Files {
             Some(p) => (Some(Place::Folder(p)), None),
             None => (None, None),
         };
+        if let Some(asked) = asked {
+            files.begin_pick(cx, asked);
+        }
         files.new_tab(cx, place.unwrap_or(Place::Home));
+        if files.pick.as_ref().is_some_and(|p| p.asked.kind == Kind::Save) {
+            files.editing = Editing::Name;
+        }
         files.tabs[0].wanted.extend(wanted.map(|w| w.to_string_lossy().into_owned()));
         files.look_around(cx);
         if !report_time {
@@ -447,6 +482,7 @@ impl Files {
                 std::thread::sleep(Duration::from_millis(1500));
                 shell::clean_copies(Duration::from_secs(24 * 3600));
                 explorer::catch_up();
+                dialogs::look_after();
                 Message::Update(update::daily())
             });
         }
@@ -503,7 +539,10 @@ impl Files {
         (self.editing, self.drag, self.hot_item) = (Editing::None, Drag::None, None);
         self.ask = None;
         self.inside = self.tab().place.folder().is_some_and(archive::is_inside);
-        cx.title(&format!("{} – Fast Files", self.tab().place.name()));
+        match &self.pick {
+            Some(pick) => cx.title(&pick.asked.title),
+            None => cx.title(&format!("{} – Fast Files", self.tab().place.name())),
+        }
         cx.redraw();
     }
 
@@ -589,9 +628,11 @@ impl Files {
         if tab.place != Place::Home {
             let folder = tab.place.folder().map(Path::to_path_buf);
             let (id, sort) = (tab.id, (self.preferences.sort, self.preferences.descending));
+            let wanted = self.wanted_files();
             cx.poster.run(move || {
                 let listed = folder.map_or_else(|| Ok((bin::list(), false)), |f| look(&f, hidden));
                 let result = listed.map(|(mut items, growing)| {
+                    items.retain(|i| i.folder || wanted(&i.name));
                     listing::sort(&mut items, sort.0, sort.1);
                     (items, growing)
                 });
@@ -605,6 +646,9 @@ impl Files {
     fn open(&mut self, cx: Context, item: &Item, new_tab: bool) {
         if item.deleted.is_some() {
             return self.show_facts(cx, vec![item.clone()]); // as in Explorer: it has to be restored first
+        }
+        if self.pick.is_some() && !item.folder {
+            return self.choose(cx);
         }
         let path = item.path();
         let inside = item.attributes & archive::INSIDE != 0;
@@ -1429,9 +1473,11 @@ impl Files {
                 cx.redraw();
             }
             VK_DELETE => self.command(cx, if shift { Command::DeleteForever } else { Command::Delete }),
+            VK_RETURN if self.pick.is_some() && self.tab().chosen().next().is_none() => self.choose(cx),
             VK_RETURN => self.command(cx, if ctrl { Command::OpenTab } else { Command::Open }),
             VK_BACK => self.go_back(cx, false),
             VK_ESCAPE if self.tab().searching() => self.clear_search(cx),
+            VK_ESCAPE if self.pick.is_some() => cx.close(),
             VK_ESCAPE => {
                 self.tab_mut().select_none();
                 cx.redraw();
@@ -1514,6 +1560,10 @@ impl Files {
             Editing::None => return false,
             Editing::Search => &mut self.tabs[at].search,
             Editing::Address(field) | Editing::Rename(_, field) | Editing::Password(field) => field,
+            Editing::Name => match &mut self.pick {
+                Some(pick) => &mut pick.name,
+                None => return false,
+            },
         };
         let edited = field.key(key);
         match (&self.editing, key.code) {
@@ -1541,6 +1591,8 @@ impl Files {
                 self.go_to(cx, &text);
             }
             (Editing::Rename(..), VK_RETURN) => self.finish_rename(cx),
+            (Editing::Name, VK_RETURN) => self.choose(cx),
+            (Editing::Name, VK_ESCAPE) => cx.close(),
             (Editing::Password(_), VK_RETURN) => self.unlock(cx),
             (Editing::Password(_), VK_ESCAPE) => self.close_card(cx),
             (_, VK_ESCAPE) => self.editing = Editing::None,
@@ -1563,6 +1615,7 @@ impl Files {
                 }
             }
             Editing::Address(field) | Editing::Rename(_, field) | Editing::Password(field) => drop(field.typed(c)),
+            Editing::Name => drop(self.pick.as_mut().map(|p| p.name.typed(c))),
             Editing::None => {
                 if self.facts.is_some() {
                     return;
@@ -1633,7 +1686,11 @@ impl Files {
             Hit::EmptyBin => self.command(cx, Command::EmptyBin),
             Hit::Column(column) => self.sort_by(cx, column),
             Hit::Setting(action) => self.set(cx, action),
-            Hit::Scroll | Hit::Card | Hit::Password => {}
+            Hit::Scroll | Hit::Card | Hit::Password | Hit::Name => {}
+            Hit::Choose => self.choose(cx),
+            Hit::Cancel => cx.close(),
+            Hit::Filter => self.filter_menu(cx),
+            Hit::WindowsDialog => self.give_back(cx),
             Hit::ExtractAll(there) => {
                 self.command(cx, if there { Command::ExtractTo } else { Command::ExtractAll });
             }
@@ -1713,7 +1770,11 @@ impl Files {
             self.finish_rename(cx);
         } else if matches!(self.editing, Editing::Address(_)) && hit == Some(Hit::Address)
             || matches!(self.editing, Editing::Search) && hit == Some(Hit::Search)
+            || hit == Some(Hit::Name)
         {
+            if hit == Some(Hit::Name) {
+                self.editing = Editing::Name;
+            }
             return self.click_text(cx, x, shift, double);
         }
         if !matches!(self.editing, Editing::Search) || hit != Some(Hit::Search) {
@@ -1792,10 +1853,12 @@ impl Files {
             Editing::Rename(..) => self.layout.rename,
             Editing::Password(_) => self.layout.password,
             Editing::Search => self.layout.search,
+            Editing::Name => self.layout.pick,
             _ => self.layout.address,
         };
-        let field = match &mut self.editing {
-            Editing::Address(field) | Editing::Rename(_, field) | Editing::Password(field) => field,
+        let field = match (&mut self.editing, &mut self.pick) {
+            (Editing::Address(field) | Editing::Rename(_, field) | Editing::Password(field), _) => field,
+            (Editing::Name, Some(pick)) => &mut pick.name,
             _ => &mut self.tabs[at].search,
         };
         if all {
@@ -1897,6 +1960,7 @@ impl Files {
             Editing::Password(_) => Some(self.layout.password),
             Editing::Search => Some(self.layout.search),
             Editing::Address(_) => Some(self.layout.address),
+            Editing::Name => Some(self.layout.pick),
             Editing::None => None,
         }
     }
@@ -2011,6 +2075,14 @@ impl Files {
                 self.replaced = explorer::replaced();
             }
             Action::Preview => p.preview = !p.preview,
+            Action::Dialogs => {
+                p.dialogs = !p.dialogs;
+                let on = p.dialogs;
+                cx.poster.run(move || {
+                    dialogs::set_wanted(on);
+                    Message::Further
+                });
+            }
             Action::Service(job) => {
                 if !std::mem::replace(&mut self.service_busy, true) {
                     cx.poster.run(move || Message::ServiceDone(service::run(job)));
@@ -2162,6 +2234,25 @@ impl Files {
             Message::Chose(command) => self.command(cx, command),
             Message::ChoseFor(command, place) => self.chose_for(cx, command, place),
             Message::MenuClosed => self.marked = None,
+            Message::Several(several) => {
+                if let Some(pick) = &mut self.pick {
+                    (pick.several, pick.chosen) = (several, Vec::new());
+                }
+            }
+            Message::Filter(filter) => {
+                if let Some(pick) = &mut self.pick {
+                    let before = std::mem::replace(&mut pick.filter, filter);
+                    let filters = &pick.asked.filters;
+                    if pick.asked.kind == Kind::Save
+                        && let Some(now) = filters.get(filter)
+                        && let Some(name) = dialogs::renamed(&pick.name.text(), filters.get(before), now)
+                    {
+                        pick.name = Field::new(&name);
+                    }
+                    self.refresh(cx);
+                }
+            }
+            Message::Answered(answer) => self.answered(cx, answer),
             Message::Text(path, text) => {
                 if let Some(shown) = self.text.as_mut().filter(|t| t.0 == path) {
                     shown.2 = Some(text.unwrap_or_default());
@@ -2206,8 +2297,9 @@ impl App for Files {
         }
         if let Some((area, x, extend)) = self.clicked.take() {
             let at = self.at;
-            let field = match &mut self.editing {
-                Editing::Address(field) | Editing::Rename(_, field) | Editing::Password(field) => field,
+            let field = match (&mut self.editing, &mut self.pick) {
+                (Editing::Address(field) | Editing::Rename(_, field) | Editing::Password(field), _) => field,
+                (Editing::Name, Some(pick)) => &mut pick.name,
                 _ => &mut self.tabs[at].search,
             };
             field.click(canvas, area, 13.0, x, extend)?;
@@ -2269,6 +2361,7 @@ impl App for Files {
                     self.refresh(cx);
                 }
             }
+            Event::Timer(TIMER_PICK) => self.look_after_pick(cx),
             Event::Timer(TIMER_RENAME) => {
                 cx.stop_timer(TIMER_RENAME);
                 let clicked = self.name_clicked.take();
@@ -2288,12 +2381,184 @@ impl App for Files {
             Event::Message(message) => self.receive(cx, message),
         }
         // whatever happened may have selected another file
+        self.name_choice();
         self.read_text(cx);
     }
 
     fn draggable(&self, x: f32, y: f32) -> bool {
         y < TITLE * self.dpi && page::hit(&self.spots, x, y).is_none()
     }
+}
+
+impl Files {
+    // ---- a file for another program ----
+
+    fn begin_pick(&mut self, cx: Context, asked: Asked) {
+        let mut name = Field::new(if asked.kind == Kind::Folder { "" } else { &asked.name });
+        if asked.kind == Kind::Save {
+            let stem = Path::new(&asked.name).file_stem().map_or(0, |s| s.to_string_lossy().chars().count());
+            name.select(0, stem);
+        }
+        // as Windows' own: a list, whatever is chosen for Fast Files itself is not changed
+        let (for_later, filter) = (asked.clone(), asked.filter);
+        self.pick = Some(Pick { asked, name, filter, several: false, chosen: Vec::new(), answering: false });
+        cx.poster.run(move || Message::Several(dialogs::takes_several(&for_later)));
+        cx.timer(TIMER_PICK, 250);
+        cx.later(window::to_front);
+    }
+
+    /// Which files are shown. Folders always are.
+    fn wanted_files(&self) -> impl Fn(&str) -> bool + Send + 'static {
+        let filter = self.pick.as_ref().and_then(|p| p.asked.filters.get(p.filter)).cloned();
+        let folders = self.pick.as_ref().is_some_and(|p| p.asked.kind == Kind::Folder);
+        move |name| !folders && filter.as_ref().is_none_or(|f| f.fits(name))
+    }
+
+    /// What is selected becomes the name.
+    fn name_choice(&mut self) {
+        let one = self.pick.as_ref().is_some_and(|p| !p.several);
+        if one && matches!(self.drag, Drag::None) && self.tab().chosen().count() > 1 {
+            // it takes one: the one that was chosen last
+            let tab = self.tab_mut();
+            match tab.focus.filter(|f| tab.selected[*f]) {
+                Some(at) => tab.select_only(at),
+                None => tab.select_none(),
+            }
+        }
+        let paths = self.tab().paths();
+        let folders: Vec<bool> = self.tab().chosen().map(|i| i.folder).collect();
+        let Some(pick) = &mut self.pick else { return };
+        if pick.chosen == paths {
+            return;
+        }
+        let meant = |folder: &bool| *folder == (pick.asked.kind == Kind::Folder);
+        let names: Vec<String> =
+            paths.iter().zip(&folders).filter(|(_, f)| meant(f)).map(|(p, _)| tab::name_of(p)).collect();
+        pick.chosen = paths;
+        match names.as_slice() {
+            [] => {}
+            [name] => pick.name = Field::new(name),
+            all => pick.name = Field::new(&all.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(" ")),
+        }
+    }
+
+    /// The files that are meant by what is written, or a folder to go to.
+    fn meant(&self) -> Result<Vec<PathBuf>, String> {
+        let Some(pick) = &self.pick else { return Ok(Vec::new()) };
+        let (text, folder) = (pick.name.text(), self.tab().place.folder().map(Path::to_path_buf));
+        let text = text.trim();
+        if pick.asked.kind == Kind::Folder {
+            let chosen = self.tab().chosen().find(|i| i.folder).map(Item::path);
+            return chosen.or(folder).map(|f| vec![f]).ok_or("Open or select a folder first.".into());
+        }
+        // what is selected, if that is what is written
+        let chosen: Vec<PathBuf> = self.tab().chosen().filter(|i| !i.folder).map(Item::path).collect();
+        let names: Vec<String> = if text.starts_with('"') {
+            text.split('"').map(str::trim).filter(|n| !n.is_empty()).map(String::from).collect()
+        } else {
+            vec![text.to_string()]
+        };
+        if !chosen.is_empty() && chosen.iter().map(|p| tab::name_of(p)).eq(names.iter().cloned()) {
+            return Ok(chosen);
+        }
+        if text.is_empty() {
+            return Err("Select a file, or write its name.".into());
+        }
+        let place = |name: &String| {
+            let path = Path::new(name);
+            let bad = |c: char| c.is_control() || "<>|?*\"".contains(c);
+            if name.contains(bad) {
+                return Err("A name can’t have any of these: < > | ? * \"".to_string());
+            }
+            match &folder {
+                _ if path.is_absolute() => Ok(path.to_path_buf()),
+                Some(folder) => Ok(folder.join(path)),
+                None => Err("Open a folder first.".into()),
+            }
+        };
+        names.iter().map(place).collect()
+    }
+
+    fn choose(&mut self, cx: Context) {
+        let mut paths = match self.meant() {
+            Ok(paths) => paths,
+            Err(words) => return self.notify(cx, words),
+        };
+        let Some(pick) = &mut self.pick else { return };
+        if pick.asked.kind != Kind::Folder
+            && let [one] = paths.as_slice()
+            && one.is_dir()
+        {
+            // a folder that was written or is selected: go there
+            (pick.name, pick.chosen) = (Field::default(), Vec::new());
+            let place = Place::Folder(one.clone());
+            return self.go(cx, place);
+        }
+        if paths.iter().any(|p| archive::is_inside(p) || archive::is_copy(p)) {
+            return self.notify(cx, "That is in an archive. Extract it first.".into());
+        }
+        if !pick.several {
+            paths.truncate(1);
+        }
+        if paths.is_empty() || std::mem::replace(&mut pick.answering, true) {
+            return;
+        }
+        let (asked, filter) = (pick.asked.clone(), pick.filter);
+        cx.later(|hwnd| {
+            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+        });
+        cx.poster.run(move || Message::Answered(dialogs::answer(&asked, &paths, filter)));
+    }
+
+    /// Windows' own window instead, this time.
+    fn give_back(&mut self, cx: Context) {
+        if let Some(pick) = &self.pick {
+            dialogs::answers_for(0);
+            dialogs::reveal(pick.asked.dialog());
+            cx.close();
+        }
+    }
+
+    fn filter_menu(&self, cx: Context) {
+        let Some(pick) = &self.pick else { return };
+        let item = |(i, f): (usize, &dialogs::Filter)| {
+            MenuItem::new(f.name.replace('&', "&&"), i).symbol(if i == pick.filter { "\u{E73E}" } else { "" })
+        };
+        let items = pick.asked.filters.iter().enumerate().map(item).collect();
+        let poster = cx.poster.clone();
+        cx.later(move |hwnd| {
+            if let Some(filter) = window::menu(hwnd, items) {
+                poster.post(Message::Filter(filter));
+            }
+        });
+    }
+
+    fn look_after_pick(&mut self, cx: Context) {
+        let Some(pick) = self.pick.as_ref().filter(|p| !p.answering) else { return };
+        if !dialogs::still_asks(&pick.asked) {
+            cx.close(); // the program that asked is gone
+        } else if dialogs::is_in_front(&pick.asked) {
+            cx.later(window::to_front);
+        }
+    }
+
+    fn answered(&mut self, cx: Context, answer: dialogs::Answer) {
+        let Some(pick) = &mut self.pick else { return };
+        pick.answering = false;
+        if answer == dialogs::Answer::Again {
+            return cx.later(|hwnd| {
+                let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
+                window::to_front(hwnd);
+            });
+        }
+        dialogs::answers_for(0);
+        cx.close();
+    }
+}
+
+fn at_the_end() {
+    dialogs::cancel();
+    ops::leave_on_clipboard();
 }
 
 fn main() {
@@ -2304,8 +2569,23 @@ fn main() {
     }
     // called by the uninstaller
     if arguments.first().is_some_and(|a| a == "--give-back") {
+        resident::DIALOGS.quit();
         return explorer::give_back();
     }
+    if arguments.first().is_some_and(|a| a == "--dialogs") {
+        let _ = dialogs::watch();
+        return;
+    }
+    let mut asked = None;
+    if arguments.first().is_some_and(|a| a == "--pick") {
+        let Some(dialog) = arguments.get(1).and_then(|a| a.to_str()).and_then(|a| a.parse().ok()) else { return };
+        asked = dialogs::ask(dialog);
+        let Some(asked) = &asked else { return dialogs::reveal(dialog) };
+        dialogs::answers_for(dialog);
+        arguments = asked.folder.clone().or_else(dialogs::last_folder).map(Into::into).into_iter().collect();
+    }
+    // from the Start menu: with the words that are looked for
+    let find = arguments.first().is_some_and(|a| a == "--find").then(|| arguments.drain(..).nth(1)).flatten();
     let search = arguments.first().is_some_and(|a| a == "--search");
     if search {
         arguments.remove(0);
@@ -2316,11 +2596,19 @@ fn main() {
         let text = if text.ends_with(':') { text + "\\" } else { text };
         if bin::is_meant(&text) { text.into() } else { std::path::absolute(&text).unwrap_or(text.into()) }
     });
-    let options =
-        Options { name: "Fast Files", key: settings::KEY, size: (1180, 760), smallest: (640, 640), video: false };
-    window::at_the_end(ops::leave_on_clipboard);
+    let (key, size, smallest) = match asked {
+        Some(_) => (settings::PICK_KEY, (980, 640), (640, 440)),
+        None => (settings::KEY, (1180, 760), (640, 720)),
+    };
+    let options = Options { name: "Fast Files", key, size, smallest, video: false };
+    window::at_the_end(at_the_end);
     window::run(options, |cx, canvas| {
-        let mut files = Files::new(cx, canvas, start, report_time);
+        let mut files = Files::new(cx, canvas, start, report_time, asked);
+        if let Some(words) = find {
+            files.tabs[0].search = Field::new(&words.to_string_lossy());
+            files.tabs[0].everywhere = true;
+            files.search(cx);
+        }
         if search {
             files.edit_search(cx);
         }

@@ -423,7 +423,13 @@ impl IDataObject_Impl for Borrowed_Impl {
         let data = self.data(unsafe { (*format).cfFormat } as u32)?;
         unsafe {
             let memory = GlobalAlloc(GMEM_MOVEABLE, data.len())?;
-            std::ptr::copy_nonoverlapping(data.as_ptr(), GlobalLock(memory).cast(), data.len());
+            let target = GlobalLock(memory);
+            if target.is_null() {
+                let error = windows::core::Error::from_thread();
+                let _ = GlobalFree(Some(memory));
+                return Err(error);
+            }
+            std::ptr::copy_nonoverlapping(data.as_ptr(), target.cast(), data.len());
             let _ = GlobalUnlock(memory);
             let mut medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, ..Default::default() };
             medium.u.hGlobal = memory;
@@ -439,7 +445,9 @@ impl IDataObject_Impl for Borrowed_Impl {
         if unsafe { format.as_ref() }.is_some_and(ours) { S_OK } else { DV_E_FORMATETC }
     }
     fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, out: *mut FORMATETC) -> HRESULT {
-        unsafe { (*out).ptd = std::ptr::null_mut() };
+        if let Some(out) = unsafe { out.as_mut() } {
+            out.ptd = std::ptr::null_mut();
+        }
         E_NOTIMPL
     }
     fn SetData(&self, _: *const FORMATETC, _: *const STGMEDIUM, _: BOOL) -> Result<()> {
@@ -649,10 +657,13 @@ pub fn full_menu(hwnd: HWND, files: &[PathBuf]) -> Result<()> {
         let folder: IShellFolder = SHBindToParent(*first, Some(&mut last))?;
         let children: Vec<_> = ids.0.iter().map(|id| ILFindLastID(*id).cast_const()).collect();
         let offered: IContextMenu = folder.GetUIObjectOf(hwnd, &children, None)?;
-        let menu = CreatePopupMenu()?;
-        offered.QueryContextMenu(menu, 0, 1, 0x7fff, CMF_NORMAL | CMF_EXTENDEDVERBS).ok()?;
         let mut at = Default::default();
         GetCursorPos(&mut at)?;
+        let menu = CreatePopupMenu()?;
+        if let Err(e) = offered.QueryContextMenu(menu, 0, 1, 0x7fff, CMF_NORMAL | CMF_EXTENDEDVERBS).ok() {
+            let _ = DestroyMenu(menu);
+            return Err(e);
+        }
         let (newer, new): (Option<IContextMenu3>, Option<IContextMenu2>) = (offered.cast().ok(), offered.cast().ok());
         let hook = move |message: u32, wparam: WPARAM, lparam: LPARAM| {
             let mut result = Default::default();
@@ -674,7 +685,9 @@ pub fn full_menu(hwnd: HWND, files: &[PathBuf]) -> Result<()> {
                 nShow: SW_SHOWNORMAL.0,
                 ..Default::default()
             };
-            offered.InvokeCommand(&command)?;
+            let done = offered.InvokeCommand(&command);
+            let _ = DestroyMenu(menu);
+            return done;
         }
         DestroyMenu(menu)
     }

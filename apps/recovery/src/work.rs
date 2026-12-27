@@ -2,7 +2,6 @@
 //! an administrator, and where notes about searches are kept.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -17,9 +16,6 @@ use fast_recovery::{
     Session, SourceSpec,
 };
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, w};
 
 use crate::{KEY, Message};
 
@@ -191,9 +187,7 @@ pub fn stopped(source: &SourceSpec) -> Option<Box<Session>> {
 
 // ---- administrator ----
 
-pub fn elevated() -> bool {
-    unsafe { IsUserAnAdmin() }.as_bool()
-}
+pub use fast_common::shell::{elevated, open_plainly as open};
 
 /// What to begin with when the app is started: a disk or an image, and how to search it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -236,19 +230,7 @@ impl Begin {
 
     /// Starts the app again as administrator, once Windows has asked. False if the user said no.
     pub fn as_administrator(&self, hwnd: HWND) -> bool {
-        let Ok(program) = std::env::current_exe() else { return false };
-        let (program, arguments) = (HSTRING::from(program.as_path()), HSTRING::from(self.arguments()));
-        let started = unsafe { ShellExecuteW(Some(hwnd), w!("runas"), &program, &arguments, None, SW_SHOWNORMAL) };
-        started.0 as usize > 32
-    }
-}
-
-/// Opens a page or a folder. An administrator's program hands its rights to what it starts, so Explorer does it then.
-pub fn open(address: &str) {
-    if elevated() {
-        let _ = Command::new("explorer.exe").arg(address).spawn();
-    } else {
-        shell::open(address);
+        shell::restart_elevated(hwnd, &self.arguments())
     }
 }
 

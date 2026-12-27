@@ -10,6 +10,8 @@ use windows::core::Result;
 use crate::listing::Column;
 
 pub const KEY: &str = "Software\\Akulav\\Fast Files";
+/// For the window in which a file is chosen for another program.
+pub const PICK_KEY: &str = "Software\\Akulav\\Fast Files\\Pick";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preferences {
@@ -21,6 +23,8 @@ pub struct Preferences {
     pub folder_sizes: bool,
     /// What is selected is shown on the right.
     pub preview: bool,
+    /// Other programs open and save with Fast Files.
+    pub dialogs: bool,
     pub sort: Column,
     pub descending: bool,
     /// The user's own places in the side bar.
@@ -36,6 +40,7 @@ impl Preferences {
             large: registry::read_flag(KEY, "Large", false),
             folder_sizes: registry::read_flag(KEY, "FolderSizes", true),
             preview: registry::read_flag(KEY, "Preview", false),
+            dialogs: crate::dialogs::wanted(),
             sort: *Column::ALL.get(sort).unwrap_or(&Column::Name),
             descending: registry::read_flag(KEY, "Descending", false),
             // no path has a | in it
@@ -78,6 +83,7 @@ pub enum Action {
     Hidden,
     FolderSizes,
     Preview,
+    Dialogs,
     Large(bool),
     ReplaceExplorer,
     Service(service::Job),
@@ -135,6 +141,13 @@ pub fn draw(canvas: &Canvas, s: &State) -> Result<Vec<Spot<Action>>> {
                  The desktop and the taskbar stay as they are.",
                 s.replaced,
                 Action::ReplaceExplorer,
+            )?;
+            p.switch(
+                "Open and Save in other programs",
+                "Where a browser or another program asks for a file, Fast Files opens in place of Windows’ own window. \
+                 That one is still a click away, at the bottom left.",
+                chosen.dialogs,
+                Action::Dialogs,
             )?;
         }
         Tab::Search => {

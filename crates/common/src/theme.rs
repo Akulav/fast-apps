@@ -17,6 +17,12 @@ pub enum Choice {
 
 impl Choice {
     pub fn load() -> Self {
+        // to look at a program in both without changing the user's choice
+        match std::env::var("FAST_APPS_THEME").as_deref() {
+            Ok("light") => return Choice::Light,
+            Ok("dark") => return Choice::Dark,
+            _ => {}
+        }
         match registry::read_number(SUITE, "Theme") {
             Some(1) => Choice::Light,
             Some(2) => Choice::Dark,

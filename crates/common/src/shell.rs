@@ -3,7 +3,7 @@
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, GlobalFree, HANDLE, HWND};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
@@ -49,6 +49,28 @@ pub fn show_in_folder(path: &Path) {
     }
 }
 
+/// Does this program have an administrator's rights?
+pub fn elevated() -> bool {
+    unsafe { IsUserAnAdmin() }.as_bool()
+}
+
+/// Opens something with the user's own rights, also from a program that has an administrator's: through Explorer.
+pub fn open_plainly(address: &str) {
+    if elevated() {
+        let _ = std::process::Command::new("explorer.exe").arg(address).spawn();
+    } else {
+        open(address);
+    }
+}
+
+/// Starts this program again as administrator, after Windows asked the user. False if they said no.
+pub fn restart_elevated(hwnd: HWND, arguments: &str) -> bool {
+    let Ok(program) = std::env::current_exe() else { return false };
+    let (program, arguments) = (HSTRING::from(program.as_path()), HSTRING::from(arguments));
+    let started = unsafe { ShellExecuteW(Some(hwnd), w!("runas"), &program, &arguments, None, SW_SHOWNORMAL) };
+    started.0 as usize > 32
+}
+
 /// Runs a program as administrator, after Windows asked the user, and waits for it. None if they said no.
 pub fn run_elevated(program: &Path, arguments: &str) -> Option<u32> {
     let (file, arguments) = (HSTRING::from(program), HSTRING::from(arguments));
@@ -87,12 +109,19 @@ pub fn put(format: u32, data: &[u8]) -> Result<()> {
         let memory = GlobalAlloc(GMEM_MOVEABLE, data.len())?;
         let target = GlobalLock(memory);
         if target.is_null() {
-            return Err(windows::core::Error::from_thread());
+            let error = windows::core::Error::from_thread();
+            let _ = GlobalFree(Some(memory));
+            return Err(error);
         }
         std::ptr::copy_nonoverlapping(data.as_ptr(), target.cast(), data.len());
         let _ = GlobalUnlock(memory);
-        SetClipboardData(format, Some(HANDLE(memory.0)))?; // the clipboard owns it now
-        Ok(())
+        match SetClipboardData(format, Some(HANDLE(memory.0))) {
+            Ok(_) => Ok(()), // the clipboard owns it now
+            Err(e) => {
+                let _ = GlobalFree(Some(memory));
+                Err(e)
+            }
+        }
     }
 }
 
@@ -141,13 +170,31 @@ pub fn file_list(paths: &[PathBuf]) -> Vec<u8> {
 /// Width, height and BGRA pixels multiplied by their alpha.
 pub type Pixels = (u32, u32, Vec<u8>);
 
+fn multiply(data: &mut [u8]) {
+    for p in data.as_chunks_mut::<4>().0 {
+        let a = p[3] as u32;
+        (0..3).for_each(|i| p[i] = (p[i] as u32 * a / 255) as u8);
+    }
+}
+
 /// The pixels of a bitmap. One without any transparency information becomes opaque.
 pub fn bitmap_pixels(bitmap: HBITMAP) -> Option<Pixels> {
+    let mut pixels = read_bitmap(bitmap)?;
+    // Windows gives both kinds and doesn't say which: a colour above its alpha can't have been multiplied
+    if pixels.2.as_chunks::<4>().0.iter().any(|p| p[..3].iter().any(|v| *v > p[3])) {
+        multiply(&mut pixels.2);
+    }
+    Some(pixels)
+}
+
+fn read_bitmap(bitmap: HBITMAP) -> Option<Pixels> {
     unsafe {
         let mut info = BITMAP::default();
         let size = size_of::<BITMAP>() as i32;
         (GetObjectW(HGDIOBJ(bitmap.0), size, Some((&raw mut info).cast())) != 0).then_some(())?;
-        let (width, height) = (info.bmWidth, info.bmHeight.abs());
+        let (width, height) = (info.bmWidth, info.bmHeight.checked_abs()?);
+        // GetDIBits writes as much as the size says: counted without overflowing
+        let bytes = usize::try_from(width).ok()?.checked_mul(height as usize)?.checked_mul(4)?;
         let mut header = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -159,7 +206,7 @@ pub fn bitmap_pixels(bitmap: HBITMAP) -> Option<Pixels> {
             },
             ..Default::default()
         };
-        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        let mut pixels = vec![0u8; bytes];
         let screen = GetDC(None);
         let target = Some(pixels.as_mut_ptr().cast());
         let lines = GetDIBits(screen, bitmap, 0, height as u32, target, &mut header, DIB_RGB_COLORS);
@@ -178,14 +225,11 @@ pub fn icon_pixels(icon: HICON) -> Option<Pixels> {
     unsafe {
         let mut info = ICONINFO::default();
         GetIconInfo(icon, &mut info).ok()?;
-        let pixels = bitmap_pixels(info.hbmColor);
+        let pixels = read_bitmap(info.hbmColor);
         let _ = DeleteObject(HGDIOBJ(info.hbmColor.0));
         let _ = DeleteObject(HGDIOBJ(info.hbmMask.0));
         let (w, h, mut data) = pixels?;
-        for p in data.as_chunks_mut::<4>().0 {
-            let a = p[3] as u32;
-            (0..3).for_each(|i| p[i] = (p[i] as u32 * a / 255) as u8);
-        }
+        multiply(&mut data);
         Some((w, h, data))
     }
 }

@@ -131,6 +131,11 @@ fn by_service(client: &mut Option<Client>, q: &Question) -> Option<Answer> {
                 return Some(Answer { number: q.number, items: items.collect(), total, more: false, instant: true });
             }
             Ok(_) => return None,
+            // it hangs: the drive is searched without it
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                *client = None;
+                return None;
+            }
             Err(_) => *client = None,
         }
     }

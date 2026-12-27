@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use windows::Win32::Devices::Display::*;
-use windows::Win32::Foundation::{ERROR_SUCCESS, HWND};
+use windows::Win32::Foundation::{E_INVALIDARG, ERROR_SUCCESS, HWND};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D11::*;
@@ -97,6 +97,10 @@ impl Device {
     pub fn upload(&self, pixels: &Pixels) -> Result<Texture> {
         let (width, height) = (pixels.width, pixels.height);
         let pixel = if pixels.wide { 8 } else { 4 };
+        // Direct3D reads as much as the size says: never past the end because of a decoder's mistake
+        if (pixels.rgba.len() as u64) < width as u64 * height as u64 * pixel as u64 {
+            return Err(E_INVALIDARG.into());
+        }
         let mut tiles = Vec::new();
         for y in (0..height).step_by(MAX_SIDE as usize) {
             for x in (0..width).step_by(MAX_SIDE as usize) {

@@ -10,6 +10,7 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
@@ -137,6 +138,8 @@ pub struct Canvas {
     still: Cell<bool>,
     pub context: ID2D1DeviceContext,
     pub swapchain: IDXGISwapChain1,
+    /// What puts a see-through window on the screen. Has to stay as long as the window.
+    composed: Option<(IDCompositionDevice, IDCompositionTarget, IDCompositionVisual)>,
     write: IDWriteFactory,
     brush: ID2D1SolidColorBrush,
     formats: RefCell<HashMap<Font, IDWriteTextFormat>>,
@@ -169,6 +172,22 @@ pub fn bitmap_properties(
 
 impl Canvas {
     pub fn new(device: &ID3D11Device, hwnd: HWND, width: u32, height: u32, dpi: f32, theme: Theme) -> Result<Self> {
+        Self::make(device, hwnd, (width, height), dpi, theme, false)
+    }
+
+    /// For a window made with WS_EX_NOREDIRECTIONBITMAP: where nothing is drawn, one sees what is behind it.
+    pub fn see_through(device: &ID3D11Device, hwnd: HWND, size: (u32, u32), dpi: f32, theme: Theme) -> Result<Self> {
+        Self::make(device, hwnd, size, dpi, theme, true)
+    }
+
+    fn make(
+        device: &ID3D11Device,
+        hwnd: HWND,
+        (width, height): (u32, u32),
+        dpi: f32,
+        theme: Theme,
+        see_through: bool,
+    ) -> Result<Self> {
         unsafe {
             let dxgi: IDXGIDevice1 = device.cast()?;
             dxgi.SetMaximumFrameLatency(1)?; // the newest mouse position, not one from three frames ago
@@ -180,13 +199,25 @@ impl Canvas {
                 SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                 BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
                 BufferCount: 2,
-                Scaling: DXGI_SCALING_NONE,
+                Scaling: if see_through { DXGI_SCALING_STRETCH } else { DXGI_SCALING_NONE },
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-                AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+                AlphaMode: if see_through { DXGI_ALPHA_MODE_PREMULTIPLIED } else { DXGI_ALPHA_MODE_IGNORE },
                 ..Default::default()
             };
-            let swapchain = factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, None)?;
-            factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)?;
+            let (swapchain, composed) = if see_through {
+                let swapchain = factory.CreateSwapChainForComposition(device, &desc, None)?;
+                let composer: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
+                let target = composer.CreateTargetForHwnd(hwnd, true)?;
+                let visual = composer.CreateVisual()?;
+                visual.SetContent(&swapchain)?;
+                target.SetRoot(&visual)?;
+                composer.Commit()?;
+                (swapchain, Some((composer, target, visual)))
+            } else {
+                let swapchain = factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, None)?;
+                factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)?;
+                (swapchain, None)
+            };
 
             let d2d: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let context = d2d.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
@@ -206,6 +237,7 @@ impl Canvas {
                 still: Default::default(),
                 context,
                 swapchain,
+                composed,
                 write,
                 brush,
                 formats: Default::default(),
@@ -225,11 +257,9 @@ impl Canvas {
 
     /// Points Direct2D at the window's back buffer.
     fn attach(&mut self) -> Result<()> {
-        let props = bitmap_properties(
-            self.format(),
-            D2D1_ALPHA_MODE_IGNORE,
-            D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-        );
+        let alpha = if self.composed.is_some() { D2D1_ALPHA_MODE_PREMULTIPLIED } else { D2D1_ALPHA_MODE_IGNORE };
+        let props =
+            bitmap_properties(self.format(), alpha, D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW);
         unsafe {
             let surface: IDXGISurface = self.swapchain.GetBuffer(0)?;
             let target = self.context.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
@@ -301,7 +331,8 @@ impl Canvas {
         unsafe {
             self.context.BeginDraw();
             self.context.SetTransform(&Matrix3x2::identity());
-            self.context.Clear(Some(&self.color(background, 1.0)));
+            let solid = if self.composed.is_some() { 0.0 } else { 1.0 };
+            self.context.Clear(Some(&self.color(background, solid)));
         }
     }
 
@@ -320,6 +351,14 @@ impl Canvas {
         unsafe {
             self.context.EndDraw(None, None)?;
             self.swapchain.Present(1, DXGI_PRESENT(0)).ok()
+        }
+    }
+
+    /// The window is hidden for a while: gives back what can be made again.
+    pub fn rest(&self) {
+        self.lines.borrow_mut().clear();
+        if let Ok(device) = unsafe { self.swapchain.GetDevice::<IDXGIDevice3>() } {
+            unsafe { device.Trim() };
         }
     }
 
@@ -429,6 +468,39 @@ impl Canvas {
         self.smooth(|| unsafe {
             self.context.DrawLine(point(from), point(to), self.paint(rgb, 1.0), width * self.dpi, None)
         });
+    }
+
+    /// A line through values between 0 and 1, from the left edge of a box to the right one, with its colour below it.
+    pub fn graph(&self, area: Rect, values: &[f32], rgb: u32, width: f32) -> Result<()> {
+        if values.len() < 2 {
+            return Ok(());
+        }
+        let (across, down) = ((area.right - area.left) / (values.len() - 1) as f32, area.bottom - area.top);
+        let point = |(i, v): (usize, &f32)| Vector2 {
+            x: area.left + across * i as f32,
+            y: area.bottom - down * if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 },
+        };
+        let points: Vec<Vector2> = values.iter().enumerate().map(point).collect();
+        let shape = |filled: bool| unsafe {
+            let path = self.context.GetFactory()?.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            let begin = if filled { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW };
+            let corner = |x| Vector2 { x, y: area.bottom };
+            sink.BeginFigure(if filled { corner(area.left) } else { points[0] }, begin);
+            sink.AddLines(&points);
+            if filled {
+                sink.AddLine(corner(area.right));
+            }
+            sink.EndFigure(if filled { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+            sink.Close()?;
+            Ok::<_, windows::core::Error>(path)
+        };
+        let (below, line) = (shape(true)?, shape(false)?);
+        self.smooth(|| unsafe {
+            self.context.FillGeometry(&below, self.paint(rgb, 0.16), None);
+            self.context.DrawGeometry(&line, self.paint(rgb, 1.0), width * self.dpi, None);
+        });
+        Ok(())
     }
 
     /// Nothing drawn meanwhile leaves the box.

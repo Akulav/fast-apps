@@ -16,7 +16,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, TerminateProcess};
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -249,6 +249,8 @@ thread_local! {
     /// A message came while the app was busy with another one.
     static MISSED: Cell<bool> = const { Cell::new(false) };
     static NO_CURSOR: Cell<bool> = const { Cell::new(false) };
+    /// It has no frame, isn't in the taskbar and is only shown when the app says so.
+    static POPUP: Cell<bool> = const { Cell::new(false) };
     static SMALLEST: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
 }
 
@@ -407,7 +409,7 @@ fn down(key: VIRTUAL_KEY) -> bool {
 /// Which part of the window a point is in, now that the title bar is ours.
 fn hit_test(hwnd: HWND, x: i32, y: i32) -> u32 {
     let mut at = POINT { x, y };
-    if BEFORE.get().is_some() {
+    if BEFORE.get().is_some() || POPUP.get() {
         return HTCLIENT;
     }
     unsafe {
@@ -461,15 +463,15 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         }
         WM_NCCALCSIZE if wparam.0 != 0 => unsafe {
             // everything Windows would take at the top belongs to us; the invisible borders at the sides stay
-            let area = &mut *(lparam.0 as *mut RECT);
-            let top = area.top;
-            other();
-            area.top = top;
+            let area = lparam.0 as *mut RECT;
+            let top = (*area).top;
+            other(); // writes to `area` too
+            (*area).top = top;
             if BEFORE.get().is_some() {
                 // no borders at all
             } else if IsZoomed(hwnd).as_bool() {
                 let dpi = GetDpiForWindow(hwnd);
-                area.top +=
+                (*area).top +=
                     GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
             }
         },
@@ -625,7 +627,9 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         }
         WM_TIMER => dispatch(hwnd, Event::Timer(wparam.0)),
         WM_CLOSE => {
-            save_placement(hwnd, KEY.get());
+            if !POPUP.get() {
+                save_placement(hwnd, KEY.get());
+            }
             if Busy::nobody() {
                 let _ = unsafe { DestroyWindow(hwnd) };
             } else {
@@ -726,6 +730,46 @@ pub fn leave() -> ! {
     std::process::exit(0)
 }
 
+/// Like `run`, for a window without a frame that stays hidden until `show_popup`. What isn't drawn is see-through.
+pub fn run_popup<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) -> A) -> ! {
+    POPUP.set(true);
+    run(options, new)
+}
+
+/// Brings a window of ours to the front, also when another program is there and Windows would only blink in the taskbar.
+pub fn to_front(hwnd: HWND) {
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+        if GetForegroundWindow() != hwnd {
+            // Windows lets only the program in front give the keyboard away: ask as if from there
+            let front = GetWindowThreadProcessId(GetForegroundWindow(), None);
+            let own = GetCurrentThreadId();
+            if front != 0 && front != own && AttachThreadInput(own, front, true).as_bool() {
+                let _ = SetForegroundWindow(hwnd);
+                let _ = AttachThreadInput(own, front, false);
+            }
+        }
+    }
+}
+
+/// Shows such a window at a place on the screen, already drawn, and gives it the keyboard. Only from `Cx::later`.
+pub fn show_popup(hwnd: HWND, area: RECT) {
+    unsafe {
+        let (w, h) = (area.right - area.left, area.bottom - area.top);
+        // twice: on a screen with another scale, Windows changes the size once it is there
+        for _ in 0..2 {
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), area.left, area.top, w, h, SWP_NOACTIVATE);
+        }
+        with(|r| {
+            r.canvas().dpi = GetDpiForWindow(hwnd) as f32 / 96.0;
+            r.paint();
+        });
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        to_front(hwnd);
+        let _ = SetFocus(Some(hwnd));
+    }
+}
+
 /// Opens the window and runs until it is closed.
 pub fn run<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) -> A) -> ! {
     match open(options, new) {
@@ -759,16 +803,23 @@ fn open<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) -> 
         };
         RegisterClassW(&class);
         let (name, d) = (HSTRING::from(options.name), CW_USEDEFAULT);
-        let (style, extended) = (WS_OVERLAPPEDWINDOW, WINDOW_EX_STYLE(0));
+        let popup = POPUP.get();
+        let (style, extended) = if popup {
+            (WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP)
+        } else {
+            (WS_OVERLAPPEDWINDOW, WINDOW_EX_STYLE(0))
+        };
         let class = class.lpszClassName;
         let hwnd = CreateWindowExW(extended, class, &name, style, d, d, d, d, None, None, Some(instance), None)?;
         theme.apply(hwnd);
-        // keeps the shadow and the round corners
-        let frame = MARGINS { cyTopHeight: 1, ..Default::default() };
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &frame);
+        if !popup {
+            // keeps the shadow and the round corners
+            let frame = MARGINS { cyTopHeight: 1, ..Default::default() };
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &frame);
+        }
 
         let dpi = GetDpiForWindow(hwnd);
-        let place = load_placement(options.key);
+        let place = if popup { None } else { load_placement(options.key) };
         if let Some(mut place) = place {
             place.showCmd = SW_HIDE.0 as u32;
             let _ = SetWindowPlacement(hwnd, &place);
@@ -783,7 +834,12 @@ fn open<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) -> 
         GetClientRect(hwnd, &mut client)?;
         let device = graphics.join().unwrap()?;
         let dpi = GetDpiForWindow(hwnd) as f32 / 96.0;
-        let canvas = Canvas::new(&device, hwnd, client.right as u32, client.bottom as u32, dpi, theme)?;
+        let (w, h) = (client.right as u32, client.bottom as u32);
+        let canvas = if popup {
+            Canvas::see_through(&device, hwnd, (w, h), dpi, theme)?
+        } else {
+            Canvas::new(&device, hwnd, w, h, dpi, theme)?
+        };
         let (send, messages) = channel();
         let poster = Poster { send, hwnd: hwnd.0 as isize };
         let cx = Cx { hwnd, poster, later: Default::default() };
@@ -794,9 +850,11 @@ fn open<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) -> 
         // what was asked for or arrived before
         let _ = PostMessageW(Some(hwnd), WM_WAKE, WPARAM(0), LPARAM(0));
 
-        let maximized = place.is_some_and(|p| p.showCmd == SW_SHOWMAXIMIZED.0 as u32);
-        let _ = ShowWindow(hwnd, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL });
-        let _ = SetForegroundWindow(hwnd);
+        if !popup {
+            let maximized = place.is_some_and(|p| p.showCmd == SW_SHOWMAXIMIZED.0 as u32);
+            let _ = ShowWindow(hwnd, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL });
+            let _ = SetForegroundWindow(hwnd);
+        }
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&message);

@@ -4,12 +4,12 @@
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
+use fast_common::resident::Resident;
 use fast_common::service::{self, Job, State};
 use fast_common::window::{self, Item};
-use fast_common::{apps, registry, search, text, update};
+use fast_common::{apps, registry, search, text};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
@@ -17,9 +17,8 @@ use windows::core::{HSTRING, PCWSTR, w};
 use crate::KEY;
 
 const CLASS: PCWSTR = w!("Akulav.FastApps.Tray");
-/// What Windows starts when the user signs in.
-const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const NAME: &str = "Fast Apps";
+const RESIDENT: Resident =
+    Resident { app: apps::LAUNCHER, argument: "--tray", class: "Akulav.FastApps.Tray", name: "Fast Apps" };
 const MOUSE: u32 = WM_APP + 1;
 const LOOK: usize = 1;
 /// Milliseconds between two looks: seldom, but often while drives are read.
@@ -30,14 +29,10 @@ pub fn wanted() -> bool {
     registry::read_flag(KEY, "TrayIcon", true)
 }
 
-fn running() -> Option<HWND> {
-    unsafe { FindWindowW(CLASS, None) }.ok().filter(|w| !w.is_invalid())
-}
-
 /// Starts it if it is wanted, there is a service and it doesn't run yet.
 pub fn look_after(state: &State) {
-    if wanted() && *state != State::Missing && running().is_none() {
-        apps::LAUNCHER.start(["--tray"]);
+    if wanted() && *state != State::Missing {
+        RESIDENT.start();
     }
 }
 
@@ -52,20 +47,7 @@ pub fn set_wanted(on: bool) {
 
 /// Ends it, and it doesn't start with Windows anymore. The uninstaller calls this too.
 pub fn quit() {
-    registry::delete_value(RUN, NAME);
-    if let Some(window) = running() {
-        unsafe {
-            let mut id = 0;
-            GetWindowThreadProcessId(window, Some(&mut id));
-            let process = OpenProcess(PROCESS_SYNCHRONIZE, false, id);
-            let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
-            // until the program has ended: only then can its file be deleted
-            if let Ok(process) = process {
-                WaitForSingleObject(process, 3000);
-                let _ = CloseHandle(process);
-            }
-        }
-    }
+    RESIDENT.quit();
 }
 
 #[derive(Clone, Copy)]
@@ -158,7 +140,7 @@ fn look(hwnd: HWND) {
         tray.missing > 5
     });
     if gone {
-        registry::delete_value(RUN, NAME);
+        RESIDENT.forget();
         let _ = unsafe { DestroyWindow(hwnd) };
     }
 }
@@ -194,7 +176,7 @@ fn menu(hwnd: HWND) {
         Some(Choice::Stop) => run(Job::Stop),
         Some(Choice::Hide) => {
             registry::write_number(KEY, "TrayIcon", 0);
-            registry::delete_value(RUN, NAME);
+            RESIDENT.forget();
             let _ = unsafe { DestroyWindow(hwnd) };
         }
         None => {}
@@ -242,13 +224,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
 /// The program behind the icon. Ends when the service is removed or the user hides the icon.
 pub fn run() -> windows::core::Result<()> {
     let state = service::state();
-    if !wanted() || state == State::Missing || running().is_some() {
+    if !wanted() || state == State::Missing || RESIDENT.window().is_some() {
         return Ok(());
     }
-    // only an installed copy starts with Windows
-    if let (Some(_), Ok(program)) = (update::installed_in(), std::env::current_exe()) {
-        registry::write_text(RUN, NAME, &format!("\"{}\" --tray", program.display()));
-    }
+    RESIDENT.start_with_windows();
     unsafe {
         let instance = GetModuleHandleW(None)?;
         let class = WNDCLASSW {

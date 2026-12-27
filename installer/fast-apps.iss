@@ -11,7 +11,7 @@
 
 #ifndef AppVersion
   ; scripts\bump-version.ps1 keeps this in sync with Cargo.toml
-  #define AppVersion "2.3.1"
+  #define AppVersion "2.4.0"
 #endif
 #ifndef Built
   ; where cargo put the programs
@@ -84,6 +84,8 @@ Name: "files"; Description: "Fast Files: a file explorer"; Types: all
 Name: "diskspace"; Description: "Fast Disk Space: what fills a disk"; Types: all
 Name: "recovery"; Description: "Fast File Recovery: brings deleted files back"; Types: all
 Name: "eraser"; Description: "Fast Disk Eraser: erases files for good"; Types: all
+Name: "tasks"; Description: "Fast Task Manager: what the PC is doing"; Types: all
+Name: "start"; Description: "Fast Start: a Start menu (you turn it on later)"; Types: all
 Name: "search"; Description: "Fast Search: instant search (you turn it on later)"; Types: all
 
 [Tasks]
@@ -103,6 +105,10 @@ Type: files; Name: "{app}\fast-file-recovery.exe"; Components: not recovery
 Type: files; Name: "{autoprograms}\Fast File Recovery.lnk"; Components: not recovery
 Type: files; Name: "{app}\fast-disk-eraser.exe"; Components: not eraser
 Type: files; Name: "{autoprograms}\Fast Disk Eraser.lnk"; Components: not eraser
+Type: files; Name: "{app}\fast-task-manager.exe"; Components: not tasks
+Type: files; Name: "{autoprograms}\Fast Task Manager.lnk"; Components: not tasks
+Type: files; Name: "{app}\fast-start.exe"; Components: not start
+Type: files; Name: "{autoprograms}\Fast Start.lnk"; Components: not start
 Type: files; Name: "{app}\fast-search.exe"; Components: not search
 Type: files; Name: "{autoprograms}\Fast Search.lnk"; Components: not (files and search)
 
@@ -114,6 +120,8 @@ Source: "{#Built}\fast-files.exe"; DestDir: "{app}"; Components: files; Flags: i
 Source: "{#Built}\fast-disk-space.exe"; DestDir: "{app}"; Components: diskspace; Flags: ignoreversion
 Source: "{#Built}\fast-file-recovery.exe"; DestDir: "{app}"; Components: recovery; Flags: ignoreversion
 Source: "{#Built}\fast-disk-eraser.exe"; DestDir: "{app}"; Components: eraser; Flags: ignoreversion
+Source: "{#Built}\fast-task-manager.exe"; DestDir: "{app}"; Components: tasks; Flags: ignoreversion
+Source: "{#Built}\fast-start.exe"; DestDir: "{app}"; Components: start; Flags: ignoreversion
 Source: "{#Built}\fast-search.exe"; DestDir: "{app}"; Components: search; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
@@ -126,6 +134,8 @@ Name: "{autoprograms}\Fast Search"; Filename: "{app}\fast-files.exe"; Parameters
 Name: "{autoprograms}\Fast Disk Space"; Filename: "{app}\fast-disk-space.exe"; Components: diskspace
 Name: "{autoprograms}\Fast File Recovery"; Filename: "{app}\fast-file-recovery.exe"; Components: recovery
 Name: "{autoprograms}\Fast Disk Eraser"; Filename: "{app}\fast-disk-eraser.exe"; Components: eraser
+Name: "{autoprograms}\Fast Task Manager"; Filename: "{app}\fast-task-manager.exe"; Components: tasks
+Name: "{autoprograms}\Fast Start"; Filename: "{app}\fast-start.exe"; Components: start
 Name: "{autodesktop}\{#Name}"; Filename: "{app}\fast-apps.exe"; Tasks: desktopicon
 
 ; what a power cut left behind while Fast Disk Eraser filled the free space
@@ -147,6 +157,8 @@ Root: HKCU; Subkey: "Software\Akulav\Fast Files"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Disk Space"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast File Recovery"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Disk Eraser"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Akulav\Fast Task Manager"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Akulav\Fast Start"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "{#PhotoKey}"; Flags: uninsdeletekey; Components: photos
 Root: HKCU; Subkey: "{#PhotoKey}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#Photo}"; Components: photos
 Root: HKCU; Subkey: "{#PhotoKey}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "A fast photo viewer, made by Akulav"; Components: photos
@@ -184,6 +196,9 @@ Filename: "{app}\fast-apps.exe"; Description: "{cm:LaunchProgram,{#Name}}"; Flag
 Filename: "{app}\fast-photo-viewer.exe"; Parameters: "--settings"; Description: "Make {#Photo} the default for photos"; Components: photos; Flags: nowait postinstall skipifsilent unchecked
 ; the icon next to the clock: ends at once unless there is a search service and the user wants it
 Filename: "{app}\fast-apps.exe"; Parameters: "--tray"; Flags: nowait
+; the parts that stay in the background: they end at once if the user doesn't want them
+Filename: "{app}\fast-files.exe"; Parameters: "--dialogs"; Components: files; Flags: nowait
+Filename: "{app}\fast-start.exe"; Parameters: "--menu"; Components: start; Flags: nowait
 ; an update started by the launcher: open it again
 Filename: "{app}\fast-apps.exe"; Flags: nowait; Check: LaunchAfterUpdate
 
@@ -222,7 +237,7 @@ begin
       'sc.exe stop AkulavFastSearch & sc.exe delete AkulavFastSearch', mbInformation, MB_OK, IDOK);
 end;
 
-// Explorer gets Win+E and the folders back, if Fast Files had taken its place.
+// Explorer gets Win+E and the folders back, if Fast Files had taken its place, and other programs their Open and Save windows.
 procedure GiveBackExplorer();
 var
   Code: Integer;
@@ -238,6 +253,14 @@ begin
   Exec(ExpandConstant('{app}\fast-apps.exe'), '--quit-tray', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+// The Windows key opens Windows' own menu again.
+procedure QuitStart();
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{app}\fast-start.exe'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
   if Step = usUninstall then
@@ -245,6 +268,7 @@ begin
     QuitTray();
     RemoveService();
     GiveBackExplorer();
+    QuitStart();
   end;
 end;
 
@@ -252,4 +276,6 @@ procedure CurStepChanged(Step: TSetupStep);
 begin
   if (Step = ssInstall) and not WizardIsComponentSelected('files') then
     GiveBackExplorer();
+  if (Step = ssInstall) and not WizardIsComponentSelected('start') then
+    QuitStart();
 end;

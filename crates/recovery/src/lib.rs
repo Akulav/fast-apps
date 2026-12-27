@@ -5,16 +5,28 @@
 //!
 //! Safety rule: nothing in this crate ever writes to a source device. [`device::SourceHandle`]
 //! exposes reads only, and every handle to a source is opened read-only.
+//!
+//! Everything that reads what is on a disk, where any byte can be wrong, does without `unsafe`: the compiler
+//! refuses it there.
 
+#[forbid(unsafe_code)]
 pub mod carve;
 pub mod device;
+#[forbid(unsafe_code)]
 pub mod error;
+#[forbid(unsafe_code)]
 pub mod fs;
+#[forbid(unsafe_code)]
 pub mod image;
+#[forbid(unsafe_code)]
 pub mod io;
+#[forbid(unsafe_code)]
 pub mod kinds;
+#[forbid(unsafe_code)]
 pub mod recover;
+#[forbid(unsafe_code)]
 pub mod scan;
+#[forbid(unsafe_code)]
 pub mod signatures;
 pub mod util;
 

@@ -1,11 +1,11 @@
 # Fast Apps: small, fast programs for Windows that share one look, one setup and one version.
 [workspace]
 resolver = "3"
-members = ["crates/common", "crates/recovery", "apps/eraser", "apps/photo-viewer", "apps/files", "apps/search", "apps/disk-space", "apps/recovery", "apps/video-viewer", "apps/launcher"]
+members = ["crates/common", "crates/recovery", "apps/eraser", "apps/photo-viewer", "apps/files", "apps/search", "apps/disk-space", "apps/recovery", "apps/video-viewer", "apps/start", "apps/task-manager", "apps/launcher"]
 
 [workspace.package]
 # The version of every app. scripts/bump-version.ps1 keeps Cargo.lock, the setup script and CHANGELOG.md in sync.
-version = "2.3.1"
+version = "2.4.0"
 authors = ["Akulav"]
 edition = "2024"
 license-file = "LICENSE"

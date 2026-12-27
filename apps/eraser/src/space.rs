@@ -87,7 +87,7 @@ impl Filling {
             let folder =
                 OpenOptions::new().read(true).write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0).open(&self.path);
             if let Ok(folder) = folder {
-                let none = 0u16;
+                let (none, mut got) = (0u16, 0); // Windows writes to `got`, also when there is nothing to say
                 let _ = DeviceIoControl(
                     HANDLE(folder.as_raw_handle()),
                     FSCTL_SET_COMPRESSION,
@@ -95,7 +95,7 @@ impl Filling {
                     2,
                     None,
                     0,
-                    None,
+                    Some(&mut got),
                     None,
                 );
             }

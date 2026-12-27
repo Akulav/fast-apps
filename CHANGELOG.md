@@ -4,6 +4,24 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-27
+
+### Added
+
+- **Fast Task Manager**: processes, processor, memory, disks, network, graphics cards, apps that start with Windows, and services. With temperatures, and how worn an SSD is.
+- **Fast Start**: a Start menu in two columns that opens with the Windows key, with a search that puts your apps first. Off until you turn it on.
+- **Fast Files opens in place of the Open and Save windows** of browsers and other programs. There is a switch for it in the settings, and removing Fast Files brings the old ones back.
+
+### Changed
+
+- Fast File Recovery writes its notes about a long search much less often, so that it doesn't wear out the drive they are on. Saving them no longer needs a copy of everything in memory.
+
+### Fixed
+
+- A damaged video that trips up the built-in decoder can no longer close Fast Video Viewer.
+- Fast Files and the tray icon no longer wait for ever if the search service hangs.
+- Fast Disk Eraser, Fast Photo Viewer and copying to the clipboard check the memory they hand to Windows more strictly.
+
 ## [2.3.1] - 2026-12-27
 
 ### Changed

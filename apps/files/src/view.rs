@@ -12,6 +12,7 @@ use fast_common::{service, text};
 use windows::core::Result;
 
 use crate::archive::{self, INSIDE};
+use crate::dialogs::Kind;
 use crate::facts::Bit;
 use crate::icons::Key;
 use crate::listing::{Column, HIDDEN};
@@ -26,6 +27,8 @@ const ROW: f32 = 32.0;
 const STATUS: f32 = 30.0;
 /// The preview's width.
 const PREVIEW: f32 = 300.0;
+/// The strip with the name while a file is chosen for another program.
+const PICK: f32 = 58.0;
 const CELL: (f32, f32) = (132.0, 150.0);
 
 /// Where things are, for the mouse and the keyboard.
@@ -42,6 +45,8 @@ pub struct Layout {
     pub search: Rect,
     pub rename: Rect,
     pub password: Rect,
+    /// The name of the file for another program.
+    pub pick: Rect,
     /// The name of the only selected item, for renaming it with a click.
     pub name: Option<(usize, Rect)>,
 }
@@ -109,11 +114,13 @@ impl Files {
             return Ok(());
         }
         let (d, t) = (c.dpi, c.theme);
-        let content = rect(SIDE * d, (TITLE + BAR) * d, c.width - 8.0 * d, c.height - 8.0 * d);
+        let bottom = if self.pick.is_some() { PICK } else { 8.0 };
+        let content = rect(SIDE * d, (TITLE + BAR) * d, c.width - 8.0 * d, c.height - bottom * d);
         c.round_box(content, 12.0, t.surface, 1.0);
         self.side(c)?;
         self.tab_strip(c)?;
         self.toolbar(c)?;
+        self.pick_bar(c, content)?;
         if let Some(folder) = self.tab().place.folder().filter(|_| !self.tab().searching()) {
             self.drops.areas.lock().unwrap().insert(0, (inset(content, d), 12.0, folder.into()));
         }
@@ -638,7 +645,9 @@ impl Files {
         let foot = rect(8.0 * d, c.height - 44.0 * d, (SIDE - 8.0) * d, c.height - 10.0 * d);
         let open = here == Place::Bin || self.marked == Some(Place::Bin);
         let bin = TabItem { symbol: "\u{E74D}", name: crate::bin::NAME, open, action: Hit::Go(Place::Bin) };
-        page.side_item(foot, &bin)?;
+        // nothing in the bin can be opened, so while a file is chosen for another program this has its place
+        let own = TabItem { symbol: "\u{E8A7}", name: "Windows’ own", open: false, action: Hit::WindowsDialog };
+        page.side_item(foot, if self.pick.is_some() { &own } else { &bin })?;
         self.spots.extend(page.spots);
         Ok(())
     }
@@ -985,6 +994,42 @@ impl Files {
             Align::Centre,
             t.dim,
         )
+    }
+
+    fn pick_bar(&mut self, c: &Canvas, content: Rect) -> Result<()> {
+        let Some(pick) = &self.pick else { return Ok(()) };
+        let (d, t) = (c.dpi, c.theme);
+        let (folder, button) = (pick.asked.kind == Kind::Folder, pick.asked.button.clone());
+        let filter = pick.asked.filters.get(pick.filter).map(|f| f.name.clone());
+        let top = content.bottom + 12.0 * d;
+        let left = self.word_button(c, content.right, top, "Cancel", false, Hit::Cancel)?;
+        let mut left = self.word_button(c, left - 8.0 * d, top, &button, true, Hit::Choose)? - 8.0 * d;
+        if let Some(name) = filter {
+            let width = ((left - content.left) * 0.38).min(c.measure(&name, 12.0, false)? + 48.0 * d);
+            let area = rect(left - width, top, left, top + 34.0 * d);
+            let hot = c.fade("filter", area, self.hot == Some(Hit::Filter));
+            c.round_box(area, 9.0, t.surface, 1.0);
+            c.round_box(area, 9.0, t.raised, hot);
+            let words = rect(area.left + 12.0 * d, area.top, area.right - 28.0 * d, area.bottom);
+            c.line_in(&name, words, 12.0, false, Align::Left, t.text)?;
+            c.symbol("\u{E70D}", rect(area.right - 28.0 * d, area.top, area.right - 4.0 * d, area.bottom), 9.0, t.dim)?;
+            self.spots.push((area, Hit::Filter));
+            left = area.left - 8.0 * d;
+        }
+        let area = rect(content.left, top, left, top + 34.0 * d);
+        let writing = matches!(self.editing, Editing::Name);
+        let inner = rect(area.left + 14.0 * d, area.top, area.right - 14.0 * d, area.bottom);
+        self.layout.pick = inner;
+        if folder {
+            // the folder one is in, or the selected one
+            let chosen = self.tab().chosen().find(|i| i.folder).map(|i| i.path());
+            let path = chosen.or(self.tab().place.folder().map(Into::into)).unwrap_or_default();
+            return c.line_in(&path.to_string_lossy(), inner, 13.0, false, Align::Left, t.text);
+        }
+        c.round_box(area, 9.0, t.surface, 1.0);
+        c.outline(area, 9.0, if writing { t.accent } else { t.line });
+        self.spots.push((area, Hit::Name));
+        self.pick.as_ref().map_or(Ok(()), |p| p.name.draw(c, inner, 13.0, writing, "Name"))
     }
 
     fn status(&mut self, c: &Canvas, area: Rect) -> Result<()> {

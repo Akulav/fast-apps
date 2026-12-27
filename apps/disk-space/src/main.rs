@@ -1,5 +1,6 @@
 //! Fast Disk Space: a map of what fills a disk. `tree.rs` finds out, `map.rs` lays it out. See docs/ARCHITECTURE.md.
 #![windows_subsystem = "windows"]
+#![forbid(unsafe_code)]
 
 mod map;
 mod tree;

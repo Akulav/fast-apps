@@ -1,6 +1,6 @@
 # How it works
 
-One Rust workspace: a shared library and eight programs. No UI framework, no web view, no runtime to install.
+One Rust workspace: a shared library and ten programs. No UI framework, no web view, no runtime to install.
 
 | Folder | Program | What it is |
 | --- | --- | --- |
@@ -13,6 +13,8 @@ One Rust workspace: a shared library and eight programs. No UI framework, no web
 | [`apps/recovery`](../apps/recovery/src) | `fast-file-recovery.exe` | Fast File Recovery |
 | [`crates/recovery`](../crates/recovery/src) | | Its engine: reading disks, finding files, copying them |
 | [`apps/eraser`](../apps/eraser/src) | `fast-disk-eraser.exe` | Fast Disk Eraser |
+| [`apps/task-manager`](../apps/task-manager/src) | `fast-task-manager.exe` | Fast Task Manager |
+| [`apps/start`](../apps/start/src) | `fast-start.exe` | Fast Start |
 | [`apps/search`](../apps/search/src) | `fast-search.exe` | The index, its service and a command line: [SEARCH.md](SEARCH.md) |
 
 The programs sit next to each other in one folder and find each other there. Each works without the others.
@@ -31,6 +33,8 @@ The programs sit next to each other in one folder and find each other there. Eac
 | `search.rs`, `query.rs` | Asking the search service; what can be typed |
 | `service.rs` | Is the service there; installing, starting, stopping, removing it |
 | `update.rs` | Finding, checking and installing a newer version |
+| `pictures.rs` | Icons of apps, loaded on a thread of their own |
+| `resident.rs` | The parts that stay in the background: starting, finding and ending them |
 | `shell.rs`, `registry.rs`, `apps.rs` | Clipboard, recycle bin, drives; settings; the other apps |
 
 An app implements `window::App`: `draw` puts everything on the canvas, `event` changes its state and asks to be drawn again. There are no widgets to keep in step: what is drawn also says where it can be clicked (`page::Spot`).
@@ -51,7 +55,7 @@ System, Light or Dark, one choice for all apps (`Theme` in the registry). A chan
 
 ### Settings
 
-In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Video Viewer`, `Fast Files`, `Fast Disk Space`, `Fast File Recovery`, `Fast Disk Eraser`. The uninstaller removes them, and the searches in `%LOCALAPPDATA%\Akulav\Fast File Recovery`.
+In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Video Viewer`, `Fast Files`, `Fast Disk Space`, `Fast File Recovery`, `Fast Disk Eraser`, `Fast Task Manager`, `Fast Start`. The uninstaller removes them, and the searches in `%LOCALAPPDATA%\Akulav\Fast File Recovery`.
 
 ### Updates
 
@@ -71,7 +75,7 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 | `remove.rs` | Taking one app off the PC |
 
 - **The tray icon** is `fast-apps.exe --tray`, started with Windows if you like. It opens no graphics device, asks the service how it is only every few seconds, and takes 2 to 3 MB.
-- **Remove** closes the app, deletes its program, its shortcut, its settings and what it told Windows about itself, and notes in the setup's own list that it is not wanted, so that an update doesn't bring it back. Fast Files gives Explorer its place back first; Fast Search takes the service along. **Get** brings an app back.
+- **Remove** closes the app, deletes its program, its shortcut, its settings and what it told Windows about itself, and notes in the setup's own list that it is not wanted, so that an update doesn't bring it back. Fast Files gives Explorer its place back first, and other programs their Open and Save windows; Fast Start ends; Fast Search takes the service along. **Get** brings an app back.
 
 ## Fast Files
 
@@ -90,6 +94,7 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 | `progress.rs` | How far copying is, pausing and stopping it |
 | `bin.rs` | The recycle bin |
 | `ops.rs` | Copy, move, delete, rename, drag and drop, Explorer's menu |
+| `dialogs.rs` | Taking the place of other programs' Open and Save windows |
 | `settings.rs` | The settings page |
 
 - A folder is read with one call per few hundred files, which brings names, sizes and dates together: no file is opened. That is most of the difference to Explorer, which also asks every program that added itself to it.
@@ -100,7 +105,8 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 - Dragging or copying out of an archive hands over the files only once the other program asks for them. Fast Files itself gets the place in the archive, and takes them out right where they should go.
 - A ZIP is changed by writing a new one, in which everything else is copied without unpacking it, and putting that in the old one's place.
 - The right-click menu is the app's own and opens at once. **More from other programs…** (or `Shift`) builds Explorer's, with everything others added to it.
-- **Replace Explorer** (`crates/common/src/explorer.rs`) adds a verb for folders and drives and a command for `Win+E` under `HKEY_CURRENT_USER\Software\Classes`. What was set before is remembered and put back when it is turned off or the app is uninstalled. Programs that start `explorer.exe` themselves, and dialogs, stay Windows'.
+- **Replace Explorer** (`crates/common/src/explorer.rs`) adds a verb for folders and drives and a command for `Win+E` under `HKEY_CURRENT_USER\Software\Classes`. What was set before is remembered and put back when it is turned off or the app is uninstalled. Programs that start `explorer.exe` themselves stay Windows'.
+- **Open and Save in other programs** puts nothing into other programs and changes nothing in Windows. `fast-files.exe --dialogs` sleeps in the background (2 MB) until Windows says that such a window opens. It makes that one invisible before it is ever seen and starts `fast-files.exe --pick`, which reads what is asked for, and in the end writes the choice into Windows' window and presses its button. So the program gets its answer from Windows, with all of Windows' own checks. Windows' window is simply made visible again if it holds something a program added, if Fast Files ends without an answer, or if the answer is not taken.
 
 ## Fast Disk Space
 
@@ -128,7 +134,7 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 - The app starts without an administrator. For a real disk it starts itself again as one (`--disk … --start`), after Windows asked. As an administrator it opens web pages and folders through Explorer, so that they don't inherit its rights.
 - **Quick** reads the file system's own lists (`fs/`). **Thorough** then reads the whole disk in 16 MB pieces and looks for the first bytes of some 50 kinds of files on all cores (`signatures/`), and `carve/` works out where each ends.
 - What the engine finds goes into a session that the window only reads. The list is made on another thread, in pieces, so that neither waits.
-- Every 30 seconds a search writes down how far it is. The last five are kept.
+- Once a minute a search writes down how far it is, and always when it pauses or ends. The notes are written as a whole and grow with what is found, so large ones are written less often: never more than some 5 GB in a day. The last five are kept.
 - Try it without a disk: `cargo run -p fast-recovery --example disk -- D:\test.img`, and open that image.
 
 ## Fast Disk Eraser
@@ -149,6 +155,34 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 - Free space is filled with files in a hidden folder. On NTFS some 100,000 tiny ones then take the places of small deleted files in the drive's own list. The folder is deleted however it ends. While it is there, its name is in the registry (`Filling`), so that after a power cut the next start deletes it; `--clean` does only that, for the uninstaller.
 - A window that is closed stops the work. The program ends once the free space is given back.
 - Its tests erase only in folders they made in `%TEMP%`. Never try it with anything else than files made for it.
+
+## Fast Task Manager
+
+| File | What it does |
+| --- | --- |
+| `main.rs`, `view.rs`, `table.rs` | The window, its pages, the list of processes |
+| `sampler.rs` | Measures once a second (or as chosen) on a thread of its own |
+| `processes.rs`, `nt.rs` | All processes with one call to Windows |
+| `system.rs`, `gpu.rs`, `disk.rs` | Processor, memory, network; graphics cards; disks and their health |
+| `sensors.rs` | Temperatures that HWiNFO and MSI Afterburner share |
+| `services.rs`, `startup.rs`, `actions.rs` | Services, apps that start with Windows, ending and pausing |
+
+- Everything comes from the kernel's own counters: processor time is the difference between two counts, not a guess, and one call brings all processes together.
+- A disk is asked for its health with a handle that can neither read nor write its contents. Windows gives some values only to administrators.
+- There is no driver. Windows gives nobody the processor's temperature without one, and such drivers have been a way in for malware; so that number is read from programs that already have one.
+
+## Fast Start
+
+| File | What it does |
+| --- | --- |
+| `main.rs` | The settings window |
+| `hooks.rs` | Hears the Windows key and clicks on the Start button |
+| `menu.rs`, `power.rs` | The menu, shutting down |
+| `programs.rs`, `find.rs` | The apps, how often each is used, and which one is meant |
+
+- `fast-start.exe --menu` stays in the background with its window ready but hidden, which is why it opens so quickly. Hidden, it draws nothing and gives its graphics memory back.
+- The keyboard is heard on a thread that does nothing else, and only the Windows key matters: no key is kept, written down or sent anywhere. The mouse is only heard while nothing fills the screen.
+- Nothing of Windows is replaced or changed, so ending the program is all it takes to have the old menu back.
 
 ## Fast Video Viewer
 
