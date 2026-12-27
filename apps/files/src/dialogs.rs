@@ -279,7 +279,12 @@ fn hide(dialog: HWND) -> bool {
         let style = GetWindowLongPtrW(dialog, GWL_EXSTYLE);
         SetWindowLongPtrW(dialog, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
         // not allowed for the windows of an administrator's programs: those stay as they are
-        SetLayeredWindowAttributes(dialog, COLORREF(0), 0, LWA_ALPHA).is_ok()
+        let hidden = SetLayeredWindowAttributes(dialog, COLORREF(0), 0, LWA_ALPHA).is_ok();
+        if !hidden {
+            // with only the first half done nobody would see it
+            SetWindowLongPtrW(dialog, GWL_EXSTYLE, style);
+        }
+        hidden
     }
 }
 

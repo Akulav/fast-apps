@@ -309,6 +309,9 @@ impl<A: App> Window<A> {
         let c = &self.canvas;
         c.begin(c.theme.background);
         self.app.draw(c)?;
+        if c.once_more(c.theme.background) {
+            self.app.draw(c)?;
+        }
         let (t, look) = (c.theme, self.app.buttons());
         for (code, area, symbol) in buttons(c.width, c.dpi) {
             if look == Buttons::Hidden || BEFORE.get().is_some() {
@@ -555,8 +558,9 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
                 alt: message == WM_SYSKEYDOWN && down(VK_MENU),
             };
             dispatch(hwnd, Event::Key(key));
-            if message == WM_SYSKEYDOWN {
-                return other(); // Alt+F4, Alt+Space
+            // Alt+F4 and Alt+Space. A window that waits hidden isn't ended by them.
+            if message == WM_SYSKEYDOWN && !POPUP.get() {
+                return other();
             }
         }
         // no beep for Alt with a key of ours

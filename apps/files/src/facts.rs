@@ -227,7 +227,7 @@ pub fn gather(items: Vec<Item>, tell: impl Fn(Facts)) {
             sum.size += item.size.unwrap_or(0);
         }
     }
-    if let ([one], true) = (&facts.items[..], true)
+    if let [one] = &facts.items[..]
         && one.folder
     {
         sum.folders = 0; // only what is in it

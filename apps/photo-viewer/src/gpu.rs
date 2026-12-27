@@ -271,8 +271,9 @@ impl Canvas {
         self.set_dpi(self.dpi);
     }
 
-    pub fn begin(&self) {
-        self.base.begin(self.background());
+    /// `plain`: in the theme's colour, even if pictures are on black.
+    pub fn begin(&self, plain: bool) {
+        self.base.begin(if plain { self.theme.background } else { self.background() });
     }
 
     fn background(&self) -> u32 {
@@ -447,14 +448,14 @@ mod tests {
         };
         let place = Placement { width: 16.0, height: 16.0, turn: Turn::default(), left: 8.0, top: 8.0 };
         canvas.compose_hdr(Some(screen.white)).unwrap();
-        canvas.begin();
+        canvas.begin(false);
         canvas.picture(&texture, &place).unwrap();
         unsafe { canvas.context.EndDraw(None, None).unwrap() };
         let got = read(&canvas, DXGI_FORMAT_R16G16B16A16_FLOAT);
         assert!(got.iter().zip([4.0, 2.0, 1.0]).all(|(a, b)| (a - b).abs() < 0.02), "{got:?}");
         // and back to a normal picture
         canvas.compose_hdr(None).unwrap();
-        canvas.begin();
+        canvas.begin(false);
         unsafe { canvas.context.EndDraw(None, None).unwrap() };
         assert_eq!(read(&canvas, DXGI_FORMAT_B8G8R8A8_UNORM)[..3], [0x11 as f32, 0x0c as f32, 0x0a as f32]);
     }

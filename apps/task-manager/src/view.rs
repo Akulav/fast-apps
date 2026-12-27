@@ -1,8 +1,8 @@
 //! Drawing the task manager, and where everything is.
 
-use std::collections::VecDeque;
+use std::time::Instant;
 
-use fast_common::canvas::{Align, Canvas, Rect, inset, rect};
+use fast_common::canvas::{Align, Canvas, Rect, inset, inside, rect};
 use fast_common::glow::Look;
 use fast_common::page::{Page, TabItem};
 use fast_common::text;
@@ -12,8 +12,9 @@ use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::core::Result;
 
 use crate::disk::Disk;
+use crate::services::By;
 use crate::table::{COLUMNS, Column, Pick, Row, duration, percent, rate, status_of};
-use crate::{Device, Hit, KEPT, ROW, TABS, Tab, Tasks};
+use crate::{Device, Hit, Past, ROW, TABS, Tab, Tasks};
 
 /// The side bar of every page (`Page::new`).
 const SIDE: f32 = 196.0;
@@ -58,14 +59,69 @@ fn fact(name: &'static str, value: impl Into<String>) -> Fact {
     Fact { name, value: value.into(), ink: None }
 }
 
-/// A line of a graph: its values, in which colour.
+/// A line of a graph: its values, in which colour, and what they are.
 struct Curve<'a> {
-    values: Option<&'a VecDeque<f32>>,
+    values: Option<&'a Past>,
     rgb: u32,
+    name: &'a str,
 }
 
-/// Draws the values at the right edge; they move left as new ones come.
-fn curves(c: &Canvas, area: Rect, lines: &[Curve], top: f32, small: bool) -> Result<()> {
+/// What the height of a graph means.
+#[derive(Clone, Copy)]
+enum Scale {
+    /// Of everything there is: values between 0 and 1.
+    Percent,
+    Degrees,
+    /// Bytes per second, up to this many.
+    Rate(f32),
+}
+
+impl Scale {
+    fn top(self) -> f32 {
+        match self {
+            Scale::Percent => 1.0,
+            Scale::Degrees => 100.0,
+            Scale::Rate(top) => top,
+        }
+    }
+
+    /// What is written at a line of the scale.
+    fn label(self, value: f32) -> String {
+        match self {
+            Scale::Percent => format!("{:.0} %", value * 100.0),
+            Scale::Degrees => degrees(value),
+            Scale::Rate(_) => rate(value as f64),
+        }
+    }
+
+    fn exact(self, value: f32) -> String {
+        if let Scale::Percent = self { percent(value * 100.0) } else { self.label(value) }
+    }
+}
+
+/// How far back a graph goes, and up to when.
+#[derive(Clone, Copy)]
+struct Times {
+    now: Instant,
+    seconds: f32,
+}
+
+/// "45 s", "3 min", and "now" at the end.
+fn ago(seconds: f32) -> String {
+    match seconds {
+        s if s < 0.5 => "now".into(),
+        s if s >= 120.0 || s == 60.0 => format!("{} min", (s / 6.0).round() / 10.0),
+        s => format!("{} s", (s * 10.0).round() / 10.0),
+    }
+}
+
+/// Into how many parts the time is divided, so that round numbers come out.
+fn parts(seconds: f32) -> usize {
+    if seconds % 4.0 == 0.0 { 4 } else { 3 }
+}
+
+/// Draws the values at the time they are from: the newest at the right edge.
+fn curves(c: &Canvas, area: Rect, lines: &[Curve], top: f32, times: Times, small: bool) -> Result<()> {
     let (d, t) = (c.dpi, c.theme);
     let radius = if small { 4.0 } else { 8.0 };
     c.round_box(area, radius, if small { t.raised } else { t.surface }, if small { 0.5 } else { 1.0 });
@@ -75,14 +131,20 @@ fn curves(c: &Canvas, area: Rect, lines: &[Curve], top: f32, small: bool) -> Res
             let y = (area.top + (area.bottom - area.top) * part as f32 / 4.0).round();
             c.fill(rect(inner.left, y, inner.right, y + 1.0), t.line, 1.0);
         }
+        let parts = parts(times.seconds);
+        for part in 1..parts {
+            let x = (area.left + (area.right - area.left) * part as f32 / parts as f32).round();
+            c.fill(rect(x, inner.top, x + 1.0, inner.bottom), t.line, 0.6);
+        }
     }
-    let step = (inner.right - inner.left) / (KEPT - 1) as f32;
     c.clipped(inner, || {
         for line in lines {
             let Some(values) = line.values else { continue };
-            let values: Vec<f32> = values.iter().map(|v| v / top).collect();
-            let left = inner.right - step * (values.len().max(1) - 1) as f32;
-            let area = rect(left, inner.top + 1.0 * d, inner.right, inner.bottom);
+            let place = |(at, v): &(Instant, f32)| {
+                (1.0 - times.now.saturating_duration_since(*at).as_secs_f32() / times.seconds, v / top)
+            };
+            let values: Vec<(f32, f32)> = values.iter().map(place).collect();
+            let area = rect(inner.left, inner.top + 1.0 * d, inner.right, inner.bottom);
             c.graph(area, &values, line.rgb, if small { 1.0 } else { 1.5 })?;
         }
         Ok(())
@@ -94,6 +156,7 @@ impl Tasks {
         let tabs =
             TABS.map(|(tab, symbol, name)| TabItem { symbol, name, open: self.tab == tab, action: Hit::Tab(tab) });
         let mut p = Page::new(c, "Task Manager", &tabs, self.hot.clone(), TITLE * c.dpi, Hit::Author)?;
+        self.listed = false;
         match self.tab {
             Tab::Settings => self.paint_settings(&mut p)?,
             Tab::About => p.about(
@@ -116,6 +179,9 @@ impl Tasks {
             }
         }
         self.spots = p.spots;
+        if !self.listed {
+            self.line.hide();
+        }
         Ok(())
     }
 
@@ -228,6 +294,7 @@ impl Tasks {
         self.scroll.by(0.0);
         let first = self.scroll.at as usize;
         let origin = (area.left, (area.top - self.scroll.at * height).round());
+        self.origin = origin;
         c.clipped(area, || {
             c.glow("rows", origin, Look { rgb: c.theme.raised, alpha: 0.6, line: false, bouncy: false });
             for at in first..count.min(first + self.scroll.fit.ceil() as usize + 1) {
@@ -236,36 +303,26 @@ impl Tasks {
             }
             Ok::<_, windows::core::Error>(())
         })?;
-        if count as f32 > self.scroll.fit {
-            let long = area.bottom - area.top;
-            let size = (long * self.scroll.fit / count as f32).max(24.0 * d);
-            let at = self.scroll.at / (count as f32 - self.scroll.fit);
-            let y = area.top + (long - size) * at;
-            let x = area.right + 4.0 * d;
-            c.round_box(rect(x, y, x + 5.0 * d, y + size), 2.5, c.theme.dim, 0.5);
-        }
+        let (all, fit) = (count as f32, self.scroll.fit);
+        self.line.draw(c, area, area.right + 8.0 * d, fit / all, self.scroll.at / (all - fit).max(0.001), c.theme.dim);
+        self.listed = true;
         Ok(())
     }
 
     /// Lights a row that the mouse is on or that is chosen, and notes where it is. Rows can stick out at both ends.
-    fn row_box(&self, p: &mut Page<Hit>, line: Rect, chosen: bool, hot: bool, hit: Hit) {
+    /// The list sorts itself again all the time: the light stays under the mouse and doesn't follow what was there.
+    fn row_box(&self, p: &mut Page<Hit>, line: Rect, chosen: bool, hit: Hit) {
         let c = p.canvas;
+        let on_list =
+            matches!(self.hot, Some(Hit::Row(_) | Hit::Arrow(_) | Hit::Entry(_) | Hit::Switch(_) | Hit::Service(_)));
+        let hot = on_list && inside(&line, self.mouse.0, self.mouse.1);
         let inner = rect(line.left, line.top + 1.0, line.right, line.bottom - 1.0);
         if chosen {
             c.round_box(inner, 6.0, c.theme.accent, 0.28);
         } else if hot {
-            let height = ROW * c.dpi;
-            let area_top = (TITLE + 4.0 + 42.0 + HEAD) * c.dpi;
-            let origin = (line.left, (area_top - self.scroll.at * height).round());
-            let origin = if self.tab == Tab::Processes { origin } else { (line.left, self.list_top(c)) };
-            c.light("rows", origin, inner, 6.0);
+            c.light("rows", self.origin, inner, 6.0);
         }
         p.spots.push((line, hit));
-    }
-
-    /// Where the first row of a plain list would be.
-    fn list_top(&self, c: &Canvas) -> f32 {
-        ((TITLE + 4.0 + 42.0) * c.dpi - self.scroll.at * ROW * c.dpi).round()
     }
 
     fn paint_row(
@@ -278,10 +335,9 @@ impl Tasks {
     ) -> Result<()> {
         let (c, d, t) = (p.canvas, p.canvas.dpi, p.canvas.theme);
         let hit = Hit::Row(row.pick);
-        let hot = p.is_hot(&hit) || p.is_hot(&Hit::Arrow(row.pick));
         let chosen = self.picked == Some(row.pick);
         if let Pick::Head(kind) = row.pick {
-            self.row_box(p, line, chosen, hot, hit);
+            self.row_box(p, line, chosen, hit);
             let closed = self.closed.contains(&kind) && self.filter.is_empty();
             let arrow = rect(line.left + 4.0 * d, line.top, line.left + 24.0 * d, line.bottom);
             c.symbol(if closed { "\u{E76C}" } else { "\u{E70D}" }, arrow, 9.0, t.dim)?;
@@ -296,7 +352,7 @@ impl Tasks {
                 c.round_box(cell, 4.0, t.accent, 0.06 + heat * 0.34);
             }
         }
-        self.row_box(p, line, chosen, hot, hit);
+        self.row_box(p, line, chosen, hit);
         let process = &self.now.processes[row.at];
         let inside = self.grouped && row.count == 1 && matches!(row.pick, Pick::One(_)) && self.is_inside(row);
         let mut x = line.left + 6.0 * d;
@@ -366,32 +422,33 @@ impl Tasks {
         let (c, d, t) = (p.canvas, p.canvas.dpi, p.canvas.theme);
         let now = &self.now;
         let history = |key: &str| self.history.get(key);
+        let curve = |values, rgb| Curve { values, rgb, name: "" };
         let mut devices = vec![(
             Device::Cpu,
             "Processor".to_string(),
             [Some(percent(now.cpu.load)), now.sensors.cpu.map(degrees)],
-            vec![Curve { values: history("cpu"), rgb: t.accent }],
+            vec![curve(history("cpu"), t.accent)],
             1.0,
         )];
         let used = now.memory.total - now.memory.available;
         let words = format!("{} of {}", text::size(used), text::size(now.memory.total));
-        let line = vec![Curve { values: history("memory"), rgb: t.accent }];
+        let line = vec![curve(history("memory"), t.accent)];
         devices.push((Device::Memory, "Memory".into(), [Some(words), None], line, 1.0));
         for (i, g) in now.gpus.iter().enumerate() {
             let name = if now.gpus.len() > 1 { format!("Graphics {}", i + 1) } else { "Graphics".into() };
-            let line = vec![Curve { values: history(&format!("gpu {i}")), rgb: t.accent }];
+            let line = vec![curve(history(&format!("gpu {i}")), t.accent)];
             devices.push((Device::Gpu(i), name, [Some(percent(g.load)), g.temperature.map(degrees)], line, 1.0));
         }
         for k in &now.disks {
             let name = if k.letters.is_empty() { format!("Disk {}", k.number) } else { format!("Disk {}", k.letters) };
-            let line = vec![Curve { values: history(&format!("disk {}", k.number)), rgb: t.accent }];
+            let line = vec![curve(history(&format!("disk {}", k.number)), t.accent)];
             let words = [Some(percent(k.active)), k.health.temperature.map(degrees)];
             devices.push((Device::Disk(k.number), name, words, line, 1.0));
         }
         for n in &now.networks {
             let (inn, out) = (history(&format!("net {} in", n.id)), history(&format!("net {} out", n.id)));
-            let top = round_top(inn.iter().chain(&out).flat_map(|v| v.iter().copied()), 16_384.0);
-            let line = vec![Curve { values: inn, rgb: t.accent }, Curve { values: out, rgb: t.good }];
+            let top = round_top(inn.iter().chain(&out).flat_map(|v| v.iter().map(|v| v.1)), 16_384.0);
+            let line = vec![curve(inn, t.accent), curve(out, t.good)];
             let words = [Some(format!("↓ {}  ↑ {}", rate(n.received), rate(n.sent))), None];
             devices.push((Device::Network(n.id), n.name.clone(), words, line, top));
         }
@@ -415,7 +472,7 @@ impl Tasks {
                 c.light("devices", (0.0, 0.0), area, 10.0);
             }
             let graph = rect(area.left + 12.0 * d, area.top + 9.0 * d, area.left + 66.0 * d, area.bottom - 9.0 * d);
-            curves(c, graph, &lines, top, true)?;
+            curves(c, graph, &lines, top, self.times(), true)?;
             let middle = (area.top + area.bottom) / 2.0;
             let left = graph.right + 10.0 * d;
             let above = rect(left, middle - 19.0 * d, area.right - 6.0 * d, middle);
@@ -474,42 +531,70 @@ impl Tasks {
         Ok(top - 12.0 * d)
     }
 
-    /// A graph with what it shows above it.
-    fn paint_graph(&self, p: &Page<Hit>, area: Rect, words: (&str, &str), lines: &[Curve], top: f32) -> Result<()> {
+    /// A graph with what its lines are above it, a scale at its left and the time below.
+    fn paint_graph(&self, p: &Page<Hit>, area: Rect, lines: &[Curve], scale: Scale) -> Result<()> {
         let (c, d, t) = (p.canvas, p.canvas.dpi, p.canvas.theme);
         let line = rect(area.left, area.top, area.right, area.top + 20.0 * d);
-        c.line_in(words.0, line, 12.0, false, Align::Left, t.dim)?;
-        c.line_in(words.1, line, 12.0, false, Align::Right, t.dim)?;
-        if area.bottom - line.bottom > 12.0 * d {
-            curves(c, rect(area.left, line.bottom, area.right, area.bottom), lines, top, false)?;
+        let mut x = area.left;
+        for curve in lines {
+            let middle = (line.top + line.bottom) / 2.0;
+            c.circle(x + 4.0 * d, middle + 1.0 * d, 4.0 * d, curve.rgb);
+            x += 14.0 * d;
+            c.line_in(curve.name, rect(x, line.top, line.right, line.bottom), 12.0, false, Align::Left, t.dim)?;
+            x += c.measure(curve.name, 12.0, false)? + 16.0 * d;
+        }
+        // the first line is what the graph is about
+        let times = self.times();
+        let most = lines.iter().filter_map(|l| l.values).flatten().map(|v| v.1).fold(0.0, f32::max);
+        let words = format!("at most {}", scale.exact(most));
+        if x + c.measure(&words, 12.0, false)? < line.right {
+            c.line_in(&words, line, 12.0, false, Align::Right, t.dim)?;
+        }
+
+        let plot = rect(area.left + 62.0 * d, line.bottom + 4.0 * d, area.right, area.bottom - 20.0 * d);
+        let high = plot.bottom - plot.top;
+        if high < 24.0 * d {
+            return Ok(());
+        }
+        curves(c, plot, lines, scale.top(), times, false)?;
+        let every = if high < 90.0 * d { 2 } else { 1 };
+        for part in (0..=4).step_by(every) {
+            let y = plot.bottom - high * part as f32 / 4.0;
+            // the ones at the ends stay beside the graph
+            let y = y.clamp(plot.top + 6.0 * d, plot.bottom - 6.0 * d);
+            let place = rect(area.left, y - 9.0 * d, plot.left - 8.0 * d, y + 9.0 * d);
+            c.line_in(&scale.label(scale.top() * part as f32 / 4.0), place, 11.0, false, Align::Right, t.dim)?;
+        }
+        let parts = parts(times.seconds);
+        for part in 0..=parts {
+            let along = part as f32 / parts as f32;
+            let x = plot.left + (plot.right - plot.left) * along;
+            let (align, from) = match part {
+                0 => (Align::Left, x),
+                p if p == parts => (Align::Right, x - 80.0 * d),
+                _ => (Align::Centre, x - 40.0 * d),
+            };
+            let place = rect(from, plot.bottom + 3.0 * d, from + 80.0 * d, plot.bottom + 20.0 * d);
+            c.line_in(&ago(times.seconds * (1.0 - along)), place, 11.0, false, align, t.dim)?;
         }
         Ok(())
     }
 
-    /// How long the graphs reach back.
-    fn span(&self) -> String {
-        let seconds = (KEPT - 1) as u32 * self.pause / 1000;
-        if seconds >= 120 {
-            format!("the last {} minutes", seconds / 60)
-        } else {
-            format!("the last {seconds} seconds")
-        }
+    /// The time that the graphs show.
+    fn times(&self) -> Times {
+        Times { now: self.looked, seconds: self.span() }
     }
 
     /// Two graphs above each other: what it does, and how warm it gets, if that is known.
-    fn paint_with_warmth(&self, p: &Page<Hit>, area: Rect, what: &str, key: &str, lines: &[Curve]) -> Result<()> {
+    fn paint_with_warmth(&self, p: &Page<Hit>, area: Rect, key: &str, lines: &[Curve]) -> Result<()> {
         let d = p.canvas.dpi;
-        let span = self.span();
-        let Some(warm) = self.history.get(&format!("{key} warm")).filter(|_| area.bottom - area.top > 200.0 * d) else {
-            return self.paint_graph(p, area, (what, &span), lines, 1.0);
+        let Some(warm) = self.history.get(&format!("{key} warm")).filter(|_| area.bottom - area.top > 220.0 * d) else {
+            return self.paint_graph(p, area, lines, Scale::Percent);
         };
-        let split = area.top + (area.bottom - area.top) * 0.68;
-        self.paint_graph(p, rect(area.left, area.top, area.right, split - 6.0 * d), (what, &span), lines, 1.0)?;
-        let most = warm.iter().copied().fold(0.0, f32::max);
-        let words = format!("up to {}", degrees(most));
-        let line = [Curve { values: Some(warm), rgb: p.canvas.theme.heart }];
-        let below = rect(area.left, split + 2.0 * d, area.right, area.bottom);
-        self.paint_graph(p, below, ("Temperature", &words), &line, 100.0)
+        let split = area.top + (area.bottom - area.top) * 0.62;
+        self.paint_graph(p, rect(area.left, area.top, area.right, split - 6.0 * d), lines, Scale::Percent)?;
+        let line = [Curve { values: Some(warm), rgb: p.canvas.theme.heart, name: "Temperature" }];
+        self.paint_graph(p, rect(area.left, split + 2.0 * d, area.right, area.bottom), &line, Scale::Degrees)
     }
 
     fn paint_cpu(&self, p: &mut Page<Hit>, area: Rect) -> Result<()> {
@@ -552,10 +637,17 @@ impl Tasks {
         p.button(words, area.right - width, area.top - 2.0 * d, false, Hit::PerCore)?;
         let graphs = rect(area.left, area.top + 38.0 * d, area.right, bottom);
         if !self.per_core {
-            let kernel = Curve { values: self.history.get("kernel"), rgb: t.dim };
-            let lines = [Curve { values: self.history.get("cpu"), rgb: t.accent }, kernel];
-            return self.paint_with_warmth(p, graphs, "In use, and in grey what Windows itself takes", "cpu", &lines);
+            let kernel = Curve { values: self.history.get("kernel"), rgb: t.dim, name: "of that, Windows itself" };
+            let lines = [Curve { values: self.history.get("cpu"), rgb: t.accent, name: "In use" }, kernel];
+            return self.paint_with_warmth(p, graphs, "cpu", &lines);
         }
+        let words = format!(
+            "One box for each thread: from 0 % at the bottom to 100 % at the top, over the last {}",
+            ago(self.span())
+        );
+        let line = rect(graphs.left, graphs.top - 4.0 * d, graphs.right, graphs.top + 14.0 * d);
+        c.line_in(&words, line, 12.0, false, Align::Left, t.dim)?;
+        let graphs = rect(graphs.left, graphs.top + 20.0 * d, graphs.right, graphs.bottom);
         let count = cpu.cores.len().max(1);
         let columns = match count {
             0..=8 => count.div_ceil(2),
@@ -570,11 +662,14 @@ impl Tasks {
         for (i, load) in cpu.cores.iter().enumerate() {
             let (x, y) = (graphs.left + wide * (i % columns) as f32, graphs.top + high * (i / columns) as f32);
             let area = rect(x, y, x + wide - gap, y + high - gap);
-            let line = [Curve { values: self.history.get(&format!("core {i}")), rgb: t.accent }];
-            curves(c, area, &line, 1.0, true)?;
+            let line = [Curve { values: self.history.get(&format!("core {i}")), rgb: t.accent, name: "" }];
+            curves(c, area, &line, 1.0, self.times(), true)?;
             if high > 30.0 * d {
                 let words = rect(area.left + 6.0 * d, area.top + 2.0 * d, area.right - 6.0 * d, area.top + 18.0 * d);
                 c.line_in(&percent(*load), words, 11.0, false, Align::Right, t.dim)?;
+                if wide > 84.0 * d {
+                    c.line_in(&(i + 1).to_string(), words, 11.0, false, Align::Left, t.dim)?;
+                }
             }
         }
         Ok(())
@@ -600,9 +695,9 @@ impl Tasks {
         let bar = rect(area.left, bottom - 14.0 * d, area.right, bottom - 4.0 * d);
         let part = used as f32 / m.total.max(1) as f32;
         p.bar(bar, part, if part > 0.9 { t.bad } else { t.accent });
-        let line = [Curve { values: self.history.get("memory"), rgb: t.accent }];
+        let line = [Curve { values: self.history.get("memory"), rgb: t.accent, name: "In use" }];
         let graph = rect(area.left, area.top, area.right, bar.top - 12.0 * d);
-        self.paint_graph(p, graph, ("In use", &self.span()), &line, 1.0)
+        self.paint_graph(p, graph, &line, Scale::Percent)
     }
 
     fn paint_disk(&self, p: &mut Page<Hit>, area: Rect, disk: &Disk) -> Result<()> {
@@ -641,30 +736,29 @@ impl Tasks {
         let bottom = self.paint_facts(p, rect(area.left, area.top, area.right, line.top - 8.0 * d), &facts)?;
         let key = format!("disk {}", disk.number);
         let half = area.top + (bottom - area.top) * 0.5;
-        let busy = [Curve { values: self.history.get(&key), rgb: t.accent }];
-        self.paint_graph(p, rect(area.left, area.top, area.right, half - 8.0 * d), ("Busy", &self.span()), &busy, 1.0)?;
+        let busy = [Curve { values: self.history.get(&key), rgb: t.accent, name: "Busy" }];
+        self.paint_graph(p, rect(area.left, area.top, area.right, half - 8.0 * d), &busy, Scale::Percent)?;
         let of = |what: &str| self.history.get(&format!("{key} {what}"));
         self.paint_rates(
             p,
             rect(area.left, half, area.right, bottom),
-            ("reading", of("read")),
-            ("writing", of("write")),
+            ("Reading", of("read")),
+            ("Writing", of("write")),
         )
     }
 
-    /// Two rates in one graph, in different colours that the words above it explain.
+    /// Two rates in one graph, in different colours.
     fn paint_rates(
         &self,
         p: &Page<Hit>,
         area: Rect,
-        (first, a): (&str, Option<&VecDeque<f32>>),
-        (second, b): (&str, Option<&VecDeque<f32>>),
+        (first, a): (&str, Option<&Past>),
+        (second, b): (&str, Option<&Past>),
     ) -> Result<()> {
         let t = p.canvas.theme;
-        let top = round_top(a.iter().chain(&b).flat_map(|v| v.iter().copied()), 65_536.0);
-        let lines = [Curve { values: a, rgb: t.accent }, Curve { values: b, rgb: t.good }];
-        let words = format!("Blue: {first}, green: {second}");
-        self.paint_graph(p, area, (&words, &format!("up to {}", rate(top as f64))), &lines, top)
+        let top = round_top(a.iter().chain(&b).flat_map(|v| v.iter().map(|v| v.1)), 65_536.0);
+        let lines = [Curve { values: a, rgb: t.accent, name: first }, Curve { values: b, rgb: t.good, name: second }];
+        self.paint_graph(p, area, &lines, Scale::Rate(top))
     }
 
     fn paint_network(&self, p: &mut Page<Hit>, area: Rect, id: u64) -> Result<()> {
@@ -684,8 +778,8 @@ impl Tasks {
         self.paint_rates(
             p,
             rect(area.left, area.top, area.right, bottom),
-            ("receiving", of("in")),
-            ("sending", of("out")),
+            ("Receiving", of("in")),
+            ("Sending", of("out")),
         )
     }
 
@@ -717,9 +811,9 @@ impl Tasks {
             let bar = rect(line.left + 150.0 * d, middle - 3.0 * d, line.right - 60.0 * d, middle + 3.0 * d);
             p.bar(bar, load / 100.0, t.accent);
         }
-        let lines = [Curve { values: self.history.get(&format!("gpu {at}")), rgb: t.accent }];
+        let lines = [Curve { values: self.history.get(&format!("gpu {at}")), rgb: t.accent, name: "In use" }];
         let graphs = rect(area.left, area.top, area.right, top - 12.0 * d);
-        self.paint_with_warmth(p, graphs, "In use", &format!("gpu {at}"), &lines)
+        self.paint_with_warmth(p, graphs, &format!("gpu {at}"), &lines)
     }
 
     // ---- startup and services ----
@@ -729,14 +823,17 @@ impl Tasks {
         let line = rect(p.left, p.y, p.right, p.y + 34.0 * d);
         let Some(entries) = self.startup.take() else { return Ok(()) };
         let on = entries.iter().filter(|e| e.0.on).count();
+        let (folder, locate) = (p.button_width("Startup folder")?, p.button_width("Show in folder")?);
+        let left = line.right - folder - locate - 10.0 * d;
+        let next = p.button_of(locate, "Show in folder", left, line.top, self.chosen.is_some(), Hit::Locate)?;
+        p.button_of(folder, "Startup folder", next, line.top, false, Hit::StartupFolder)?;
         let words = format!("{on} of {} start with Windows. The fewer, the sooner it is ready.", entries.len());
-        c.line_in(&words, line, 13.0, false, Align::Left, t.dim)?;
+        c.line_in(&words, rect(line.left, line.top, left - 10.0 * d, line.bottom), 13.0, false, Align::Left, t.dim)?;
         let area = rect(p.left, p.y + 42.0 * d, p.right, c.height - 10.0 * d);
         let done = self.list(p, area, entries.len(), |app, p, at, line| {
             let (e, program) = &entries[at];
             let (hit, switch) = (Hit::Entry(at), Hit::Switch(at));
-            let hot = p.is_hot(&hit) || p.is_hot(&switch);
-            app.row_box(p, line, app.chosen == Some(at), hot, hit);
+            app.row_box(p, line, app.chosen == Some(at), hit);
             let side = (18.0 * d).round();
             let y = ((line.top + line.bottom - side) / 2.0).round();
             let place = rect(line.left + 10.0 * d, y, line.left + 10.0 * d + side, y + side);
@@ -773,30 +870,45 @@ impl Tasks {
         let running = services.iter().filter(|s| s.running).count();
         let line = rect(p.left + 340.0 * d, p.y, p.right, p.y + 34.0 * d);
         c.line_in(&format!("{running} of {} run", services.len()), line, 13.0, false, Align::Right, t.dim)?;
-        let area = rect(p.left, p.y + 42.0 * d, p.right, c.height - 10.0 * d);
+        let wide = p.right - p.left;
+        // name, short name, process and state: where each of them begins
+        let places = [32.0 * d, wide * 0.48, wide * 0.72, wide - 100.0 * d, wide - 8.0 * d].map(|x| p.left + x);
+        let head = rect(p.left, p.y + 42.0 * d, p.right, p.y + 68.0 * d);
+        let names = [(By::Title, "Name"), (By::Name, "Short name"), (By::Process, "PID"), (By::State, "Status")];
+        for (i, (by, name)) in names.into_iter().enumerate() {
+            let hit = Hit::SortServices(by);
+            let (sorted, hot) = (self.services_by.0 == by, p.is_hot(&hit));
+            let cell = rect(places[i], head.top, places[i + 1] - 10.0 * d, head.bottom);
+            c.line_in(name, cell, 12.0, sorted, Align::Left, if sorted || hot { t.text } else { t.dim })?;
+            if sorted {
+                let x = cell.left + c.measure(name, 12.0, true)? + 4.0 * d;
+                let arrow = rect(x, cell.top + 1.0 * d, x + 14.0 * d, cell.bottom + 1.0 * d);
+                c.symbol(if self.services_by.1 { "\u{E70D}" } else { "\u{E70E}" }, arrow, 7.0, t.dim)?;
+            }
+            p.spots.push((cell, hit));
+        }
+        c.fill(rect(p.left, head.bottom + 3.0 * d, p.right, head.bottom + 3.0 * d + 1.0), t.line, 1.0);
+        let area = rect(p.left, head.bottom + 4.0 * d, p.right, c.height - 10.0 * d);
         if services.is_empty() && self.services.is_some() {
             return c.message(area, "Nothing found", "No service has this in its name.");
         }
         self.list(p, area, services.len(), |app, p, at, line| {
             let s = &services[at];
             let hit = Hit::Service(at);
-            let hot = p.is_hot(&hit);
-            app.row_box(p, line, app.chosen == Some(at), hot, hit);
+            app.row_box(p, line, app.chosen == Some(at), hit);
             let middle = (line.top + line.bottom) / 2.0;
-            let ink = if s.running { t.good } else { t.line };
-            c.circle(line.left + 16.0 * d, middle, 4.0 * d, ink);
-            let wide = line.right - line.left;
-            let names = rect(line.left + 32.0 * d, line.top, line.left + wide * 0.5, line.bottom);
-            c.line_in(&s.title, names, 13.0, false, Align::Left, if s.running { t.text } else { t.dim })?;
-            let short = rect(names.right + 10.0 * d, line.top, line.left + wide * 0.76, line.bottom);
-            c.line_in(&s.name, short, 12.0, false, Align::Left, t.dim)?;
-            let state = match () {
-                _ if s.changing => "Changing…".to_string(),
-                _ if s.running => format!("PID {}", s.process),
-                _ => "Stopped".into(),
+            let ink = match () {
+                _ if s.running => t.good,
+                _ if s.paused || s.changing => t.accent,
+                _ => t.line,
             };
-            let end = rect(short.right, line.top, line.right - 12.0 * d, line.bottom);
-            c.line_in(&state, end, 12.0, false, Align::Right, t.dim)
+            c.circle(line.left + 16.0 * d, middle, 4.0 * d, ink);
+            let cell = |i: usize| rect(places[i], line.top, places[i + 1] - 10.0 * d, line.bottom);
+            c.line_in(&s.title, cell(0), 13.0, false, Align::Left, if s.running { t.text } else { t.dim })?;
+            c.line_in(&s.name, cell(1), 12.0, false, Align::Left, t.dim)?;
+            let process = if s.process > 0 { s.process.to_string() } else { String::new() };
+            c.line_in(&process, cell(2), 12.0, false, Align::Left, t.dim)?;
+            c.line_in(s.state(), cell(3), 12.0, false, Align::Left, if s.running { t.text } else { t.dim })
         })
     }
 
@@ -826,5 +938,26 @@ impl Tasks {
             0.0,
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scales() {
+        for (seconds, words) in [
+            (30.0, "30 s, 20 s, 10 s, now"),
+            (60.0, "1 min, 45 s, 30 s, 15 s, now"),
+            (240.0, "4 min, 3 min, 2 min, 1 min, now"),
+        ] {
+            let parts = parts(seconds);
+            let all: Vec<_> = (0..=parts).map(|p| ago(seconds * (1.0 - p as f32 / parts as f32))).collect();
+            assert_eq!(all.join(", "), words);
+        }
+        assert_eq!((Scale::Percent.label(0.75), Scale::Degrees.label(50.0)), ("75 %".into(), "50 °C".into()));
+        let top = round_top([3e6, 9e5].into_iter(), 65_536.0);
+        assert_eq!(Scale::Rate(top).label(top / 4.0), "1.0 MB/s");
     }
 }

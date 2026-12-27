@@ -187,6 +187,8 @@ struct App {
     notice: Option<Notice>,
     crop: Option<Crop>,
     saving: bool,
+    /// The window was closed, but a picture is still being saved.
+    closing: bool,
     started: Instant,
     report_time: bool,
     browse: Option<Browse>,
@@ -585,7 +587,8 @@ impl App {
 
     fn draw(&self) -> windows::core::Result<Vec<Spot<Action>>> {
         let canvas = &self.canvas;
-        canvas.begin();
+        canvas.begin(self.starts());
+        let mut spots = Vec::new();
         match self.shown.as_ref().map(|s| (&s.path, &*s.picture)) {
             Some((_, Ok(p))) => {
                 let (left, top, scale) = self.origin();
@@ -597,8 +600,10 @@ impl App {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 canvas.message(&format!("Can’t show {name}"), e)?;
             }
-            None if self.files.is_empty() => {
-                canvas.message("Drop a picture here", "or press Ctrl+O to open one. F1 shows all keys.")?;
+            None if self.starts() && !self.keys => {
+                let words = ("Fast Photo Viewer", "Open a picture, or drop one here. F1 shows all keys.");
+                let button = ("Open a picture", Action::Open, self.hot == Some(Action::Open));
+                page::start(canvas, &mut spots, self.icon.as_ref(), words, button)?;
             }
             None => {}
         }
@@ -610,7 +615,6 @@ impl App {
         } else if let Some(rows) = &self.details {
             canvas.list(&rows.iter().map(|r| (r.0, r.1.as_str())).collect::<Vec<_>>(), 96.0)?;
         }
-        let mut spots = Vec::new();
         if let Some(tab) = self.settings {
             let state = settings::State {
                 tab,
@@ -722,7 +726,7 @@ impl App {
         if self.crop.is_some() {
             return self.crop_dragged(x, y);
         }
-        if self.settings.is_some() {
+        if self.settings.is_some() || self.starts() {
             let hot = page::hit(&self.spots, x, y);
             if self.hot != hot {
                 self.hot = hot;
@@ -731,6 +735,11 @@ impl App {
             return;
         }
         self.set_arrow(self.arrow_near(x, y));
+    }
+
+    /// Is nothing open, and the page with the button for it shown?
+    fn starts(&self) -> bool {
+        self.shown.is_none() && self.files.is_empty() && self.settings.is_none() && self.crop.is_none()
     }
 
     fn arrow_near(&self, x: f32, y: f32) -> Option<(i32, bool)> {
@@ -751,6 +760,12 @@ impl App {
         }
     }
 
+    fn load_icon(&mut self) {
+        if self.icon.is_none() {
+            self.icon = self.canvas.icon(include_bytes!("../../../assets/icons/fast-photo-viewer.ico"));
+        }
+    }
+
     fn show_settings(&mut self, tab: Option<Tab>) {
         (self.settings, self.hot, self.keys, self.notice) = (tab, None, false, None);
         (self.arrow, self.crop, self.details) = (None, None, None);
@@ -758,9 +773,7 @@ impl App {
             self.not_default = shell::not_default();
             // the ticks follow what is chosen in Windows' window next to this one
             unsafe { SetTimer(Some(self.hwnd), TIMER_DEFAULTS, 1000, None) };
-            if self.icon.is_none() {
-                self.icon = self.canvas.icon(include_bytes!("../../../assets/icons/fast-photo-viewer.ico"));
-            }
+            self.load_icon();
         }
         self.update();
     }
@@ -818,6 +831,7 @@ fn press(hwnd: HWND, action: Action) {
         });
     };
     match action {
+        Action::Open => return run(hwnd, Command::Open),
         Action::Tab(tab) => {
             with(|a| a.settings = Some(tab));
         }
@@ -1066,6 +1080,9 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
                     a.receive(message);
                 }
             });
+            if with(|a| a.closing && !a.saving) == Some(true) {
+                let _ = unsafe { DestroyWindow(hwnd) };
+            }
         }
         WM_PAINT => {
             // validate first: anything that changes while drawing asks for another WM_PAINT
@@ -1153,6 +1170,9 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             with(|a| {
                 a.mouse_inside = false;
                 a.set_arrow(None);
+                if a.hot.take().is_some() {
+                    let _ = unsafe { InvalidateRect(Some(a.hwnd), None, false) };
+                }
             });
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if with(|a| a.settings.is_some()) == Some(true) => {
@@ -1182,6 +1202,9 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
                     with(|a| a.update());
                 }
             }
+        }
+        WM_LBUTTONDOWN if with(|a| a.starts() && page::hit(&a.spots, lx as f32, ly as f32).is_some()) == Some(true) => {
+            press(hwnd, Action::Open);
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             with(|a| {
@@ -1278,6 +1301,12 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         WM_CLOSE => {
             if with(|a| a.fullscreen.is_none()) == Some(true) {
                 window::save_placement(hwnd, shell::KEY);
+            }
+            if with(|a| a.saving) == Some(true) {
+                // out of sight, and gone when the new file is complete
+                with(|a| a.closing = true);
+                let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+                return LRESULT(0);
             }
             let _ = unsafe { DestroyWindow(hwnd) };
         }
@@ -1398,6 +1427,7 @@ fn start() -> windows::core::Result<()> {
         notice: None,
         crop: None,
         saving: false,
+        closing: false,
         started,
         report_time,
         browse: browse.then(|| Browse { asked: started, times: Vec::new() }),
@@ -1405,7 +1435,10 @@ fn start() -> windows::core::Result<()> {
     app.apply_preferences();
     match &path {
         Some(path) => app.open(path),
-        None => app.update(),
+        None => {
+            app.load_icon();
+            app.update();
+        }
     }
     // Most pictures are ready within a blink: open the window with the picture in it rather than empty.
     let deadline = Instant::now() + Duration::from_millis(200);

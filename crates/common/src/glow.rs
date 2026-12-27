@@ -24,7 +24,7 @@ struct Spring {
 impl Spring {
     /// `most`: how far it may go beyond the target, so that a long way doesn't end in a wild swing.
     fn step(&mut self, target: f32, time: f32, bouncy: bool, most: f32) {
-        let (response, damping) = if bouncy { (0.30, 0.6) } else { (0.20, 0.85) };
+        let (response, damping) = if bouncy { (0.19, 0.62) } else { (0.11, 0.9) };
         let pull = std::f32::consts::TAU / response;
         let steps = (time * 500.0).ceil().max(1.0);
         let dt = time / steps;
@@ -47,7 +47,7 @@ impl Spring {
 
 /// Moves a value between 0 and 1 a part of the way. True once it is there.
 pub fn ease(value: &mut f32, target: f32, time: f32) -> bool {
-    *value += (target - *value) * (1.0 - (-time / 0.045).exp());
+    *value += (target - *value) * (1.0 - (-time / 0.028).exp());
     if (*value - target).abs() < 0.01 {
         *value = target;
     }
@@ -55,7 +55,7 @@ pub fn ease(value: &mut f32, target: f32, time: f32) -> bool {
 }
 
 /// A box that follows its target.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Glow {
     edges: [Spring; 4],
     radius: f32,
@@ -65,6 +65,11 @@ pub struct Glow {
 }
 
 impl Glow {
+    /// This one, on its way to somewhere else.
+    pub fn towards(&self, target: Option<(Rect, f32)>) -> Glow {
+        Glow { target, ..self.clone() }
+    }
+
     /// True once it has settled. `still`: the user doesn't want animations.
     pub fn step(&mut self, time: f32, bouncy: bool, dpi: f32, still: bool) -> bool {
         let Some((area, radius)) = self.target else {
@@ -86,7 +91,7 @@ impl Glow {
             return true;
         }
         let mut done = ease(&mut self.alpha, 1.0, time);
-        self.radius += (radius - self.radius) * (1.0 - (-time / 0.06).exp());
+        self.radius += (radius - self.radius) * (1.0 - (-time / 0.035).exp());
         for (edge, target) in self.edges.iter_mut().zip(edges(area)) {
             edge.step(target, time, bouncy, 5.0 * dpi);
             if edge.rests(target) {
@@ -132,9 +137,9 @@ mod tests {
         let whole = rect(0.0, 0.0, 800.0, 1200.0);
         for rate in [30.0, 60.0, 144.0, 240.0] {
             let (time, beyond) = follow(row(1.0), row(2.0), true, rate);
-            assert!(time < 1.0 && beyond > 0.5 && beyond <= 5.01, "{rate}: {time} s, {beyond}");
+            assert!(time < 0.6 && beyond > 0.5 && beyond <= 5.01, "{rate}: {time} s, {beyond}");
             let (time, beyond) = follow(row(1.0), row(2.0), false, rate);
-            assert!(time < 0.6 && beyond < 1.0, "{rate}: {time} s, {beyond}");
+            assert!(time < 0.35 && beyond < 1.0, "{rate}: {time} s, {beyond}");
             // from a whole folder to one row and back: never inside out
             assert!(follow(whole, row(3.0), true, rate).1 <= 5.01 && follow(row(3.0), whole, true, rate).1 <= 5.01);
         }

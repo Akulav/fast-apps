@@ -35,9 +35,15 @@ fn is_on() -> bool {
     registry::read_flag(KEY, "On", false)
 }
 
-fn set_on(on: bool) {
-    registry::write_number(KEY, "On", on as u32);
-    if on {
+/// Starts or ends the menu, whichever the user wants by now. One after the other: two quick clicks must not overtake
+/// each other. `again`: it has to read its settings again.
+fn follow(again: bool) {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock();
+    if again {
+        RESIDENT.quit();
+    }
+    if is_on() {
         RESIDENT.start_with_windows();
         RESIDENT.start();
     } else {
@@ -77,17 +83,14 @@ impl Settings {
             Hit::On => {
                 let on = !is_on();
                 registry::write_number(KEY, "On", on as u32); // shows it at once
-                cx.poster.run(move || set_on(on));
+                cx.poster.run(|| follow(false));
             }
             Hit::Files => registry::write_number(KEY, "Files", !wants_files() as u32),
             Hit::Tasks => {
                 registry::write_number(KEY, "Tasks", !wants_tasks() as u32);
                 if is_on() {
                     // it reads this when it starts
-                    cx.poster.run(|| {
-                        RESIDENT.quit();
-                        set_on(true);
-                    });
+                    cx.poster.run(|| follow(true));
                 }
             }
             Hit::Theme(choice) => cx.later(move |_| choice.save()),

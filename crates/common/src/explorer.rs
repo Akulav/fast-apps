@@ -36,7 +36,8 @@ pub fn replaced() -> bool {
 
 /// Sets a value and remembers what was there.
 fn take(key: &str, name: &str, value: &str, memory: &str) {
-    if let Some(before) = read_text(key, name).filter(|b| b != value) {
+    // not Fast Files itself from where it was installed earlier: giving that back would lead nowhere
+    if let Some(before) = read_text(key, name).filter(|b| b != value && !is_ours(b)) {
         write_text(SUITE, memory, &before);
     }
     write_text(key, name, value);
@@ -46,8 +47,9 @@ fn take(key: &str, name: &str, value: &str, memory: &str) {
 fn give(key: &str, name: &str, ours: bool, memory: &str) {
     if ours {
         match read_text(SUITE, memory) {
-            Some(before) => write_text(key, name, &before),
-            None => delete_value(key, name),
+            // (2.4 and before could remember such an address)
+            Some(before) if !is_ours(&before) => write_text(key, name, &before),
+            _ => delete_value(key, name),
         }
     }
     delete_value(SUITE, memory);
@@ -111,6 +113,8 @@ pub fn give_back() {
         // the user's copy of this key was all ours
         let up = |key: &str, levels: usize| key.rsplitn(levels + 1, '\\').last().unwrap_or(key).to_string();
         delete_key(&up(NEW_WINDOW, 1));
+        delete_if_empty(&up(NEW_WINDOW, 2));
+        delete_if_empty(&up(NEW_WINDOW, 3));
     }
     announce();
 }

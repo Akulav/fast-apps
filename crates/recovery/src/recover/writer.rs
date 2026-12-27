@@ -6,7 +6,8 @@ use crate::io::{BadSectorPolicy, BlockRead, read_with_retry};
 use crate::scan::{Hit, HitExtra, HitId, Session, flags};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -32,21 +33,27 @@ struct Row {
     status: String,
 }
 
-fn unique(rel: PathBuf, taken: &mut HashSet<PathBuf>) -> PathBuf {
-    let key = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
-    if taken.insert(key(&rel)) {
+/// `taken`: the names in use, each with the number to try next for another file of that name.
+fn unique(rel: PathBuf, taken: &mut HashMap<String, u32>) -> PathBuf {
+    let key = |p: &Path| p.to_string_lossy().to_lowercase();
+    let first = key(&rel);
+    let Some(next) = taken.get(&first).copied() else {
+        taken.insert(first, 2);
         return rel;
-    }
+    };
     let stem = rel.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = rel.extension().map(|s| s.to_string_lossy().into_owned());
     let parent = rel.parent().map(Path::to_path_buf).unwrap_or_default();
-    for n in 2..1_000_000 {
+    // not from the start again: there can be a hundred thousand files of one name
+    for n in next..u32::MAX {
         let name = match &ext {
             Some(e) => format!("{stem} ({n}).{e}"),
             None => format!("{stem} ({n})"),
         };
         let p = parent.join(name);
-        if taken.insert(key(&p)) {
+        if let Entry::Vacant(free) = taken.entry(key(&p)) {
+            free.insert(2);
+            taken.insert(first, n + 1);
             return p;
         }
     }
@@ -54,7 +61,7 @@ fn unique(rel: PathBuf, taken: &mut HashSet<PathBuf>) -> PathBuf {
 }
 
 fn plan(session: &Session, selection: &[HitId], layout: Layout) -> Vec<Job> {
-    let mut taken = HashSet::new();
+    let mut taken = HashMap::new();
     let mut jobs = Vec::with_capacity(selection.len());
     for &id in selection {
         let Some(hit) = session.hits.get(id as usize).copied() else {
@@ -121,6 +128,15 @@ pub fn start_recovery(
     (handle, rx)
 }
 
+/// Counts a thread as ended, also if something in it went wrong: otherwise the others would be waited for in vain.
+struct Ended<'a>(&'a AtomicUsize);
+
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn run(
     dev: device::DeviceInfo,
     fingerprint: &str,
@@ -149,6 +165,7 @@ fn run(
     std::thread::scope(|s| {
         for _ in 0..writers {
             s.spawn(|| {
+                let _ended = Ended(&active);
                 loop {
                     if h.is_cancelled() {
                         break;
@@ -164,7 +181,6 @@ fn run(
                         r.push((i, row));
                     }
                 }
-                active.fetch_sub(1, Ordering::SeqCst);
             });
         }
         let mut last = (Instant::now(), 0u64);
@@ -378,6 +394,17 @@ mod tests {
         assert_eq!(csv_field("a,b"), "\"a,b\"");
         assert_eq!(csv_field("=HYPERLINK(1)"), "'=HYPERLINK(1)");
         assert_eq!(csv_field("@x,y"), "\"'@x,y\"");
+    }
+
+    #[test]
+    fn many_files_of_one_name() {
+        let mut taken = HashMap::new();
+        let mut name = |n: &str| unique(n.into(), &mut taken).to_string_lossy().into_owned();
+        assert_eq!([name("a.jpg"), name("A (2).jpg"), name("A.JPG")], ["a.jpg", "A (2).jpg", "A (3).JPG"]);
+        assert_eq!([name("a (2).jpg"), name("a.jpg"), name("x")], ["a (2) (2).jpg", "a (4).jpg", "x"]);
+        // trying every number again for each of them would take minutes
+        let last = (0..50_000).map(|_| name("thumb.jpg")).last().unwrap();
+        assert_eq!(last, "thumb (50000).jpg");
     }
 
     #[test]

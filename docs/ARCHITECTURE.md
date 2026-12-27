@@ -26,6 +26,7 @@ The programs sit next to each other in one folder and find each other there. Eac
 | `window.rs` | A window with its own title bar, events, and messages from other threads |
 | `canvas.rs` | Boxes, text, symbols and pictures on Direct3D 11 / Direct2D |
 | `glow.rs` | Highlights on springs: `Canvas::glow` glides between things, `Canvas::fade` turns one on and off |
+| `scroll.rs` | The line beside a list that can be dragged, and wheels and touchpads |
 | `page.rs` | Settings pages: cards, switches, choices, buttons, About |
 | `menu.rs` | Right-click menus in the colours of the theme |
 | `theme.rs` | The colours of the dark and the light theme |
@@ -169,6 +170,7 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 
 - Everything comes from the kernel's own counters: processor time is the difference between two counts, not a guess, and one call brings all processes together.
 - A disk is asked for its health with a handle that can neither read nor write its contents. Windows gives some values only to administrators.
+- The list sorts itself while the mouse rests on it, so a row is lit by where the mouse is, not by which process it was on.
 - There is no driver. Windows gives nobody the processor's temperature without one, and such drivers have been a way in for malware; so that number is read from programs that already have one.
 
 ## Fast Start

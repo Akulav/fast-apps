@@ -143,7 +143,8 @@ impl Recovery {
         for (at, disk) in disks.iter().enumerate() {
             let area = rect(p.left, p.y, p.right, p.y + each - 8.0 * d);
             let hit = Hit::Disk(at);
-            c.round_box(area, 14.0, if p.is_hot(&hit) { t.raised } else { t.surface }, 1.0);
+            c.round_box(area, 14.0, t.surface, 1.0);
+            c.round_box(area, 14.0, t.raised, c.fade("disk", area, p.is_hot(&hit)));
             let symbol = if disk.removable { "\u{E88E}" } else { "\u{EDA2}" };
             c.symbol(symbol, rect(area.left + 14.0 * d, area.top, area.left + 58.0 * d, area.bottom), 22.0, t.accent)?;
             let middle = (area.top + area.bottom) / 2.0;

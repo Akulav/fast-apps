@@ -33,6 +33,8 @@ impl Tab {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
+    /// Not in the settings, but on the page that is there before a picture is.
+    Open,
     Tab(Tab),
     Close,
     Theme(Choice),

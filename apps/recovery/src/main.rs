@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use fast_common::canvas::{Canvas, Image, Rect, inside};
 use fast_common::page::{self, Spot};
+use fast_common::scroll::Wheel;
 use fast_common::shell::{self, Taskbar};
 use fast_common::text::{Edited, Field};
 use fast_common::theme::Choice;
@@ -166,6 +167,7 @@ struct Recovery {
     looker: Looker,
     /// The first row on the screen, and how many fit.
     scroll: usize,
+    wheel: Wheel,
     rows: usize,
     /// Where the list is, and its scroll bar while it is held.
     list_area: Rect,
@@ -232,6 +234,7 @@ impl Recovery {
                 looks.post(Message::Looked(id, look));
             }),
             scroll: 0,
+            wheel: Wheel::default(),
             rows: 0,
             list_area: Rect::default(),
             held: None,
@@ -1055,8 +1058,7 @@ impl App for Recovery {
             Event::Up { button: Button::Left, .. } if self.held.take().is_some() => cx.release(),
             Event::Lost => self.held = None,
             Event::Wheel { by, .. } if self.screen == Screen::Found => {
-                let last = self.list.rows.len().saturating_sub(self.rows);
-                self.scroll = (self.scroll as f32 - by * 3.0).clamp(0.0, last as f32) as usize;
+                self.scroll = self.wheel.scroll(by, self.scroll, self.list.rows.len(), self.rows);
                 cx.redraw();
             }
             // a disk may have been plugged in meanwhile

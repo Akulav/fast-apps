@@ -10,6 +10,7 @@ use fast_common::canvas::{Align, Canvas, Image, Rect, inset, inside, rect};
 use fast_common::glow::Look;
 use fast_common::page::{self, Spot};
 use fast_common::pictures::{self, Pictures};
+use fast_common::scroll::Line as Scroll;
 use fast_common::search::{self, Reply, Request, Sort};
 use fast_common::shell::{self, Pixels};
 use fast_common::text::{Edited, Field};
@@ -63,6 +64,25 @@ const PLACES: [&[(Place, &str)]; 3] = [
     &[(Place::Recent, "Recent Items"), (Place::Computer, "This PC")],
     &[(Place::Control, "Control Panel"), (Place::Settings, "Settings"), (Place::Run, "Run…")],
 ];
+
+impl Place {
+    /// What Windows has an icon for, and a symbol for as long as that isn't there.
+    fn icon(self) -> (&'static str, &'static str) {
+        match self {
+            Place::Documents => ("shell:Personal", "\u{E8A5}"),
+            Place::Downloads => ("shell:Downloads", "\u{E896}"),
+            Place::Pictures => ("shell:My Pictures", "\u{E91B}"),
+            Place::Recent => ("shell:Recent", "\u{E823}"),
+            Place::Computer => ("shell:MyComputerFolder", "\u{E7F8}"),
+            Place::Control => ("shell:ControlPanelFolder", "\u{E9E9}"),
+            Place::Settings => (
+                "shell:AppsFolder\\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+                "\u{E713}",
+            ),
+            Place::Run => ("shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}", "\u{E756}"),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum Hit {
@@ -183,11 +203,17 @@ pub struct Menu {
     scroll: f32,
     /// How far it can be scrolled, known once it was drawn.
     most: f32,
+    line: Scroll,
+    /// Where the mouse was last. Windows also says that it "moved" when only the window did.
+    mouse: (f32, f32),
+    /// What the button went down on: it counts once the button is up again, on the same thing.
+    pressed: Option<Hit>,
     spots: Vec<Spot<Hit>>,
     hot: Option<Hit>,
     /// The keyboard chose it, so it has to be on screen.
     chosen: bool,
     panel: Rect,
+    dpi: f32,
     /// Milliseconds from the key to the picture, for `--time`.
     asked: Option<Instant>,
     mode: Mode,
@@ -339,10 +365,14 @@ impl Menu {
             lines: Vec::new(),
             scroll: 0.0,
             most: 0.0,
+            line: Scroll::default(),
+            mouse: (-1.0, -1.0),
+            pressed: None,
             spots: Vec::new(),
             hot: None,
             chosen: false,
             panel: Rect::default(),
+            dpi: 1.0,
             asked: None,
             mode,
         };
@@ -377,6 +407,7 @@ impl Menu {
     fn show(&mut self, cx: Context, button: Option<RECT>) {
         (self.open, self.view, self.scroll, self.hot) = (true, View::Home, 0.0, None);
         self.asked = Some(Instant::now());
+        self.pressed = None;
         self.field = Field::default();
         self.files.clear();
         self.pinned = load_pinned(); // the settings may have changed them
@@ -538,13 +569,12 @@ impl Menu {
                 return cx.redraw();
             }
             Hit::Setting(place) => aside(move || programs::open(place, "", false)),
-            Hit::File(path) => {
-                if Path::new(&path).is_dir() {
-                    open_folder(path);
-                } else {
-                    aside(move || programs::open(&path, "", administrator));
+            // a drive that sleeps, or one in the network, takes a while to say what it is
+            Hit::File(path) => aside(move || {
+                if !Path::new(&path).is_dir() || !apps::FILES.start([&path]) {
+                    programs::open(&path, "", administrator);
                 }
-            }
+            }),
             Hit::Command(text) => {
                 aside(move || {
                     let (program, arguments) = find::split_command(&text);
@@ -725,6 +755,7 @@ impl Menu {
             }
             VK_ESCAPE if self.view == View::All => return self.press(cx, Hit::Back, false),
             VK_ESCAPE => return self.hide(cx),
+            VK_F4 if key.alt => return self.hide(cx),
             VK_UP => self.step(true),
             VK_DOWN => self.step(false),
             VK_TAB => {
@@ -940,11 +971,11 @@ impl Menu {
                 .into_iter()
                 .map(|(r, hit)| (rect(r.left, r.top.max(area.top), r.right, r.bottom.min(area.bottom)), hit)),
         );
-        if self.most > 0.0 && !home {
-            let long = area.bottom - area.top;
-            let size = (long * long / all).max(24.0 * d);
-            let y = area.top + (long - size) * (self.scroll / self.most);
-            c.round_box(rect(area.right - 1.0 * d, y, area.right + 3.0 * d, y + size), 2.0, k.dim, 0.6);
+        if home {
+            self.line.hide();
+        } else {
+            let part = (area.bottom - area.top) / all.max(1.0);
+            self.line.draw(c, area, area.right + 1.0 * d, part, self.scroll / self.most.max(1.0), k.dim);
         }
         Ok(())
     }
@@ -958,7 +989,7 @@ impl Menu {
             c.width - (SHADOW * d).round(),
             c.height - (SHADOW * d).round(),
         );
-        self.panel = panel;
+        (self.panel, self.dpi) = (panel, d);
         // a soft shadow, a little lower than the panel
         for i in 1..=(14.0 * d) as i32 {
             let i = i as f32;
@@ -1028,7 +1059,15 @@ impl Menu {
                 for (place, name) in *group {
                     let (row, hit) = (rect(split, y, panel.right - pad, y + PLACE * d), Hit::Place(*place));
                     self.light(c, &hit, inset(row, 1.0 * d));
-                    let words = rect(row.left + 12.0 * d, row.top, row.right - 8.0 * d, row.bottom);
+                    let side = (20.0 * d).round();
+                    let (x, top) = ((row.left + 8.0 * d).round(), ((row.top + row.bottom - side) / 2.0).round());
+                    let icon = rect(x, top, x + side, top + side);
+                    let (known, symbol) = place.icon();
+                    match self.pictures.get(&known.into(), side as u32) {
+                        Some(image) => c.draw_image(&image, icon, 1.0),
+                        None => c.symbol(symbol, icon, 14.0, k.dim)?,
+                    }
+                    let words = rect(icon.right + 9.0 * d, row.top, row.right - 8.0 * d, row.bottom);
                     c.line_in(name, words, 13.0, false, Align::Left, k.text)?;
                     if *place == Place::Recent {
                         c.symbol("\u{E76C}", rect(row.right - 28.0 * d, row.top, row.right, row.bottom), 9.0, k.dim)?;
@@ -1109,13 +1148,26 @@ impl App for Menu {
                 }
             }
             Event::Move(x, y) => {
-                let hot = page::hit(&self.spots, x, y);
+                if std::mem::replace(&mut self.mouse, (x, y)) == (x, y) {
+                    return;
+                }
+                if let Some(at) = self.line.drag(y) {
+                    self.scroll = at * self.most;
+                    return cx.redraw();
+                }
+                if self.line.point(x, y) {
+                    cx.redraw();
+                }
+                let hot = page::hit(&self.spots, x, y).filter(|_| !self.line.is_hot());
                 if hot != self.hot && hot.is_some() {
                     self.hot = hot;
                     cx.redraw();
                 }
             }
             Event::Leave => {
+                if self.line.point(-1.0, -1.0) {
+                    cx.redraw();
+                }
                 if self.field.is_empty() && self.hot.take().is_some() {
                     cx.redraw();
                 }
@@ -1123,11 +1175,25 @@ impl App for Menu {
             Event::Down { button: Button::Left, x, y, .. } => {
                 let picture = self.spots.iter().any(|s| s.1 == Hit::User && inside(&s.0, x, y));
                 if !inside(&self.panel, x, y) && !picture {
-                    self.hide(cx); // a click next to it
+                    return self.hide(cx); // a click next to it
                 }
+                if let Some(at) = self.line.grab(x, y) {
+                    (self.scroll, self.pressed) = (at * self.most, None);
+                    cx.capture();
+                    return cx.redraw();
+                }
+                self.pressed = page::hit(&self.spots, x, y);
+            }
+            Event::Up { button: Button::Left, .. } if self.line.let_go() => {
+                cx.release();
+                cx.redraw();
+            }
+            Event::Lost => {
+                self.line.let_go();
             }
             Event::Up { button: Button::Left, x, y } => {
-                if let Some(hit) = page::hit(&self.spots, x, y) {
+                let pressed = self.pressed.take();
+                if let Some(hit) = page::hit(&self.spots, x, y).filter(|h| pressed.as_ref() == Some(h)) {
                     let administrator =
                         unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 && GetKeyState(VK_SHIFT.0 as i32) < 0 };
                     self.press(cx, hit, administrator);
@@ -1139,7 +1205,7 @@ impl App for Menu {
                 }
             }
             Event::Wheel { by, .. } => {
-                self.scroll = (self.scroll - by * 3.0 * SMALL).clamp(0.0, self.most);
+                self.scroll = (self.scroll - by * 3.0 * SMALL * self.dpi).clamp(0.0, self.most);
                 cx.redraw();
             }
             Event::Active(false) if self.mode == Mode::Stay => self.hide(cx),

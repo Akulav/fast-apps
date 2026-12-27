@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use fast_common::canvas::{Canvas, Image, Rect, inside};
 use fast_common::page::{self, Spot};
+use fast_common::scroll::Wheel;
 use fast_common::shell::{self, Taskbar};
 use fast_common::theme::Choice;
 use fast_common::window::{self, App, Button, Cx, Event, Key, Options};
@@ -101,6 +102,7 @@ struct Eraser {
     /// How many times files are being looked at right now.
     adding: usize,
     first: usize,
+    wheel: Wheel,
     /// How many entries fit.
     rows: usize,
     drives: Option<Vec<Drive>>,
@@ -137,6 +139,7 @@ impl Eraser {
             entries: Vec::new(),
             adding: 0,
             first: 0,
+            wheel: Wheel::default(),
             rows: 0,
             drives: None,
             drive: None,
@@ -479,8 +482,7 @@ impl App for Eraser {
             Event::Lost | Event::Active(false) => self.let_go(cx),
             Event::Wheel { by, .. } => {
                 let count = self.report.as_ref().map_or(self.entries.len(), |r| r.failures.len());
-                let last = count.saturating_sub(self.rows);
-                self.first = (self.first as f32 - by * 3.0).clamp(0.0, last as f32) as usize;
+                self.first = self.wheel.scroll(by, self.first, count, self.rows);
                 cx.redraw();
             }
             // a drive may have been plugged in meanwhile

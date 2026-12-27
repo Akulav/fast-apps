@@ -10,6 +10,9 @@ use std::collections::HashSet;
 
 pub struct ExFat;
 
+/// exFAT allows no larger ones.
+const LARGEST_FOLDER: usize = 256 << 20;
+
 struct Geo {
     part_off: u64,
     cluster_bytes: u64,
@@ -118,6 +121,9 @@ impl QuickScanner for ExFat {
             } else {
                 let mut v = Vec::new();
                 for c in g.chain(first, 8192) {
+                    if v.len() >= LARGEST_FOLDER {
+                        break; // damaged
+                    }
                     if let Some(d) = read_vec(r, g.off(c), g.cluster_bytes as usize) {
                         v.extend(d);
                     }

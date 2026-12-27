@@ -355,7 +355,9 @@ impl Drive {
                 None => {
                     let mut list = Vec::new();
                     for (cluster, count) in runs(a.data).ok_or_else(unclear)? {
-                        let mut buffer = Aligned::new((count * self.cluster) as usize);
+                        // Windows allows 256 KB for the whole list: more, or nothing, is a damaged drive
+                        let size = count.checked_mul(self.cluster).filter(|s| (1..=16 << 20).contains(s));
+                        let mut buffer = Aligned::new(size.ok_or_else(unclear)? as usize);
                         read_at(&self.file, cluster.ok_or_else(unclear)? * self.cluster, buffer.bytes())?;
                         list.extend_from_slice(buffer.bytes());
                     }

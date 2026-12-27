@@ -786,7 +786,7 @@ impl Files {
             let tab = &mut self.tabs[self.at];
             tab.target = tab.target.min(above).max(below);
         }
-        self.glide();
+        self.glide(c);
 
         let scroll = self.tab().scroll.round();
         if let Some(error) = &self.tab().error {

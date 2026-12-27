@@ -174,7 +174,9 @@ impl Field {
         let x = (area.left - shift).round();
         c.clipped(area, || {
             if self.text.is_empty() {
-                c.text(hint, x, y, 10_000.0, size, false, t.dim)?;
+                // beside the caret, not under it
+                let beside = if focused { 3.0 * c.dpi } else { 0.0 };
+                c.text(hint, x + beside, y, 10_000.0, size, false, t.dim)?;
             }
             let width = |to: usize| c.measure(&self.shown(to), size, false);
             let (from, to) = self.selection();

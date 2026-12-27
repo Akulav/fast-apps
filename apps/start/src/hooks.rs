@@ -86,6 +86,8 @@ thread_local! {
     static TELL: RefCell<Option<Tell>> = const { RefCell::new(None) };
     /// The button that was pressed on Start went to us, so letting it go does too.
     static TAKEN: Cell<bool> = const { Cell::new(false) };
+    /// Esc is held since it opened Fast Task Manager.
+    static ESCAPE: Cell<bool> = const { Cell::new(false) };
     static KEYBOARD: Cell<(HHOOK, Option<Instant>)> = const { Cell::new((HHOOK(std::ptr::null_mut()), None)) };
     static MOUSE: Cell<Option<HHOOK>> = const { Cell::new(None) };
 }
@@ -120,9 +122,16 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         return pass();
     }
     let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-    if key.vkCode == VK_ESCAPE.0 as u32 && down && TASKS.load(Relaxed) && held(VK_CONTROL) && held(VK_SHIFT) {
-        tell(Heard::Tasks);
-        return LRESULT(1);
+    if key.vkCode == VK_ESCAPE.0 as u32 {
+        if !down {
+            ESCAPE.set(false);
+        } else if ESCAPE.get() {
+            return LRESULT(1); // still held: once is enough
+        } else if TASKS.load(Relaxed) && held(VK_CONTROL) && held(VK_SHIFT) && !held(VK_MENU) {
+            ESCAPE.set(true);
+            tell(Heard::Tasks);
+            return LRESULT(1);
+        }
     }
     let windows = key.vkCode == VK_LWIN.0 as u32 || key.vkCode == VK_RWIN.0 as u32;
     let other = windows && (held(VK_SHIFT) || held(VK_CONTROL) || held(VK_MENU));

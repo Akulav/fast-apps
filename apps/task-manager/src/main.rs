@@ -18,16 +18,18 @@ mod view;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fast_common::canvas::{Canvas, Image, Rect, inside};
 use fast_common::page::{self, Spot};
 use fast_common::pictures::{self, Pictures};
+use fast_common::scroll::Line;
 use fast_common::shell::{self, Pixels};
 use fast_common::text::{Edited, Field};
 use fast_common::theme::Choice;
 use fast_common::window::{self, App, Button, Cx, Event, Item, Key, Options};
 use fast_common::{apps, registry, update};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Result;
@@ -35,7 +37,7 @@ use windows::core::Result;
 use actions::Failed;
 use processes::{Id, Kind, Process};
 use sampler::{Sampler, Snapshot};
-use services::{Job, Service};
+use services::{By, Job, Service};
 use startup::Entry;
 use table::{COLUMNS, Column, Pick, Row, USUAL, View};
 
@@ -45,8 +47,8 @@ const NOTICE: usize = 1;
 const SERVICES: usize = 2;
 /// A row of a list, at 96 dpi.
 const ROW: f32 = 30.0;
-/// What the graphs show, in measurements.
-const KEPT: usize = 61;
+/// How many measurements the graphs reach back, at the usual pace.
+const KEPT: u32 = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Tab {
@@ -93,7 +95,11 @@ enum Hit {
     /// An entry of the startup list, and its switch.
     Entry(usize),
     Switch(usize),
+    /// Shows where the chosen entry is, or the folder for all of them.
+    Locate,
+    StartupFolder,
     Service(usize),
+    SortServices(By),
     Theme(Choice),
     Pause(u32),
     OnTop,
@@ -119,17 +125,33 @@ enum Command {
     Details,
 }
 
+/// What can be done with an entry of the startup list.
+#[derive(Clone, Copy, Debug)]
+enum Do {
+    Locate,
+    ShowShortcut,
+    CopyPath,
+    Properties,
+    Switch,
+}
+
 enum Message {
     Now(Box<Snapshot>),
     Picture(pictures::Key, Option<Pixels>),
     Chose(Command, Pick),
     Column(Column),
     Startup(Vec<Entry>),
+    /// Something to do with the startup entry that was chosen, and where that is by now.
+    Entry(Do, Box<Entry>),
+    Say(String),
     Services(Vec<Service>),
     ServiceDone(std::result::Result<(), String>),
     ServiceJob(String, Job),
     Update(update::State),
 }
+
+/// What was measured, and when.
+type Past = VecDeque<(Instant, f32)>;
 
 type Context<'a> = &'a Cx<Message>;
 
@@ -154,6 +176,10 @@ impl Scroll {
     fn by(&mut self, rows: f32) {
         self.at = (self.at + rows).clamp(0.0, (self.count as f32 - self.fit).max(0.0));
     }
+    /// Between 0, the top, and 1, the end.
+    fn to(&mut self, part: f32) {
+        self.at = part * (self.count as f32 - self.fit).max(0.0);
+    }
     fn show(&mut self, row: usize) {
         let row = row as f32;
         self.at = self.at.min(row).max(row + 1.0 - self.fit.floor()).max(0.0);
@@ -171,7 +197,9 @@ struct Tasks {
     /// Icons that are to be put on the graphics card.
     arrived: Vec<(pictures::Key, Option<Pixels>)>,
     now: Snapshot,
-    history: HashMap<String, VecDeque<f32>>,
+    history: HashMap<String, Past>,
+    /// When the newest of the numbers were measured.
+    looked: Instant,
     rows: Vec<Row>,
     picked: Option<Pick>,
     open: HashSet<Pick>,
@@ -181,10 +209,16 @@ struct Tasks {
     grouped: bool,
     filter: Field,
     scroll: Scroll,
+    line: Line,
+    /// Was a list drawn, which the line belongs to?
+    listed: bool,
     device: Device,
     per_core: bool,
     startup: Option<Vec<(Entry, Arc<str>)>>,
     services: Option<Vec<Service>>,
+    services_by: (By, bool),
+    /// Where the first row of the list would be, however far it is scrolled.
+    origin: (f32, f32),
     /// The place of a chosen startup entry or service.
     chosen: Option<usize>,
     pause: u32,
@@ -224,6 +258,7 @@ impl Tasks {
             arrived: Vec::new(),
             now: Snapshot::default(),
             history: HashMap::new(),
+            looked: Instant::now(),
             rows: Vec::new(),
             picked: None,
             open: HashSet::new(),
@@ -233,13 +268,17 @@ impl Tasks {
             grouped: registry::read_flag(KEY, "Grouped", true),
             filter: Field::default(),
             scroll: Scroll::default(),
+            line: Line::default(),
+            listed: false,
             device: Device::Cpu,
-            per_core: registry::read_flag(KEY, "PerCore", false),
+            per_core: registry::read_flag(KEY, "EveryThread", false),
             startup: None,
             services: None,
+            services_by: (By::Title, false),
+            origin: (0.0, 0.0),
             chosen: None,
             pause,
-            on_top: registry::read_flag(KEY, "OnTop", false),
+            on_top: registry::read_flag(KEY, "StayOnTop", false),
             elevated,
             notice: None,
             notice_area: canvas.notice_box(),
@@ -265,7 +304,10 @@ impl Tasks {
         self.filter = Field::default();
         cx.stop_timer(SERVICES);
         match tab {
-            Tab::Startup => cx.poster.run(|| Message::Startup(startup::list())),
+            Tab::Startup => cx.poster.run(|| {
+                let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+                Message::Startup(startup::list())
+            }),
             Tab::Services => {
                 cx.poster.run(|| Message::Services(services::list(false)));
                 cx.timer(SERVICES, 2000);
@@ -284,12 +326,21 @@ impl Tasks {
         self.rows = table::rows(&self.now.processes, &self.now.groups, &view);
     }
 
+    /// How many seconds the graphs show.
+    fn span(&self) -> f32 {
+        (KEPT * self.pause) as f32 / 1000.0
+    }
+
     fn remember(&mut self, key: String, value: f32) {
+        let (now, span) = (self.looked, self.span());
         let kept = self.history.entry(key).or_default();
-        if kept.len() >= KEPT {
+        // one older than that stays: the line comes in from outside
+        while kept.len() > 4 * KEPT as usize
+            || kept.get(1).is_some_and(|k| now.duration_since(k.0).as_secs_f32() > span)
+        {
             kept.pop_front();
         }
-        kept.push_back(value);
+        kept.push_back((now, value));
     }
 
     fn take(&mut self, mut now: Snapshot) {
@@ -304,6 +355,7 @@ impl Tasks {
             return;
         }
         if !now.first {
+            self.looked = Instant::now();
             let memory = &now.memory;
             let mut new = vec![
                 ("cpu".to_string(), now.cpu.load / 100.0),
@@ -549,8 +601,8 @@ impl Tasks {
         let items = vec![
             Item::info(format!("{}\t{}", s.title.replace('&', "&&"), s.name)),
             Item::line(),
-            Item::new("Start", Job::Start).symbol("\u{E768}").when(!s.running && !s.changing),
-            Item::new("Stop", Job::Stop).symbol("\u{E71A}").when(s.running && s.can_stop),
+            Item::new("Start", Job::Start).symbol("\u{E768}").when(!s.running && !s.paused && !s.changing),
+            Item::new("Stop", Job::Stop).symbol("\u{E71A}").when((s.running || s.paused) && s.can_stop),
             Item::new("Restart", Job::Restart).symbol("\u{E72C}").when(s.running && s.can_stop),
         ];
         let poster = cx.poster.clone();
@@ -559,6 +611,74 @@ impl Tasks {
                 poster.post(Message::ServiceJob(s.name, job));
             }
         });
+    }
+
+    fn entry_menu(&self, cx: Context, at: usize) {
+        let Some((e, _)) = self.startup.as_ref().and_then(|s| s.get(at)).cloned() else { return };
+        let there = e.program.is_absolute();
+        let mut items = vec![
+            Item::info(format!("{}\t{}", e.title.replace('&', "&&"), e.place)),
+            Item::line(),
+            Item::new("Show in folder", Do::Locate).symbol("\u{E838}").when(there || e.file.is_some()),
+        ];
+        if e.file.is_some() && there {
+            items.push(Item::new("Show the shortcut", Do::ShowShortcut).symbol("\u{E71B}"));
+        }
+        items.extend([
+            Item::new("Copy path", Do::CopyPath).symbol("\u{E8C8}").when(there),
+            Item::new("Properties", Do::Properties).symbol("\u{E946}").when(there),
+            Item::line(),
+            Item::new(if e.on { "Turn off" } else { "Turn on" }, Do::Switch).symbol("\u{E7E8}"),
+        ]);
+        let poster = cx.poster.clone();
+        cx.later(move |hwnd| {
+            if let Some(what) = window::menu(hwnd, items) {
+                poster.post(Message::Entry(what, Box::new(e)));
+            }
+        });
+    }
+
+    /// Shows a file or a folder in its folder, or says that it is gone.
+    fn locate(cx: Context, path: std::path::PathBuf) {
+        let poster = cx.poster.clone();
+        std::thread::spawn(move || {
+            if path.exists() {
+                actions::show_file(&path.to_string_lossy());
+            } else {
+                poster.post(Message::Say(format!("{} is not there anymore", path.display())));
+            }
+        });
+    }
+
+    fn with_entry(&mut self, cx: Context, what: Do, e: &Entry) {
+        match what {
+            Do::Locate if e.program.is_absolute() => Self::locate(cx, e.program.clone()),
+            Do::Locate | Do::ShowShortcut => match &e.file {
+                Some(file) => Self::locate(cx, file.clone()),
+                None => self.notify(cx, "Windows doesn’t say where this is".into(), Offer::Nothing),
+            },
+            Do::CopyPath => shell::copy_text(&e.program.to_string_lossy()),
+            Do::Properties => {
+                let path = e.program.to_string_lossy().into_owned();
+                cx.later(move |hwnd| actions::properties(hwnd, &path));
+            }
+            // the list may have been read again since the menu was opened
+            Do::Switch => {
+                if let Some(at) = self.startup.iter().flatten().position(|s| s.0 == *e) {
+                    self.press(cx, Hit::Switch(at), false);
+                }
+            }
+        }
+    }
+
+    /// Puts other services in the place of the ones that are shown. What was chosen stays chosen, wherever it goes.
+    fn change_services(&mut self, change: impl FnOnce(&mut Vec<Service>)) {
+        let chosen = self.chosen.and_then(|at| self.shown_services().get(at).map(|s| s.name.clone()));
+        let mut list = self.services.take().unwrap_or_default();
+        change(&mut list);
+        services::sort(&mut list, self.services_by.0, self.services_by.1);
+        self.services = Some(list);
+        self.chosen = chosen.and_then(|name| self.shown_services().iter().position(|s| s.name == name));
     }
 
     fn shown_services(&self) -> Vec<&Service> {
@@ -612,9 +732,31 @@ impl Tasks {
             Hit::Device(device) => self.device = device,
             Hit::PerCore => {
                 self.per_core = !self.per_core;
-                registry::write_number(KEY, "PerCore", self.per_core as u32);
+                registry::write_number(KEY, "EveryThread", self.per_core as u32);
             }
-            Hit::Entry(at) | Hit::Service(at) => self.chosen = Some(at),
+            Hit::Entry(at) => {
+                self.chosen = Some(at);
+                if double {
+                    self.press(cx, Hit::Locate, false);
+                }
+            }
+            Hit::Locate => {
+                let chosen = self.chosen.and_then(|at| self.startup.as_ref()?.get(at)).map(|e| e.0.clone());
+                match chosen {
+                    Some(entry) => self.with_entry(cx, Do::Locate, &entry),
+                    None => self.notify(cx, "Choose an app in the list first".into(), Offer::Nothing),
+                }
+            }
+            Hit::StartupFolder => {
+                if let Some(folder) = startup::startup_folder() {
+                    std::thread::spawn(move || actions::open_folder(&folder));
+                }
+            }
+            Hit::Service(at) => self.chosen = Some(at),
+            Hit::SortServices(by) => {
+                self.services_by = (by, self.services_by.0 == by && !self.services_by.1);
+                self.change_services(|_| ());
+            }
             Hit::Switch(at) => {
                 let Some((entry, _)) = self.startup.as_mut().and_then(|s| s.get_mut(at)) else { return };
                 let on = !entry.on;
@@ -630,11 +772,10 @@ impl Tasks {
                 self.pause = pause;
                 registry::write_number(KEY, "Pause", pause);
                 self.sampler.set_pause(pause);
-                self.history.clear(); // its times would be wrong
             }
             Hit::OnTop => {
                 self.on_top = !self.on_top;
-                registry::write_number(KEY, "OnTop", self.on_top as u32);
+                registry::write_number(KEY, "StayOnTop", self.on_top as u32);
                 let on = self.on_top;
                 cx.later(move |hwnd| on_top(hwnd, on));
             }
@@ -717,6 +858,7 @@ impl Tasks {
             VK_APPS => match (self.tab, self.picked, self.chosen) {
                 (Tab::Processes, Some(pick), _) => self.menu(cx, pick),
                 (Tab::Services, _, Some(at)) => self.service_menu(cx, at),
+                (Tab::Startup, _, Some(at)) => self.entry_menu(cx, at),
                 _ => {}
             },
             VK_RETURN | VK_SPACE if self.hot.is_some() && self.filter.is_empty() => {
@@ -756,17 +898,21 @@ impl Tasks {
                 let names: Vec<&str> = COLUMNS.iter().filter(|c| self.columns.contains(&c.0)).map(|c| c.1).collect();
                 registry::write_text(KEY, "Columns", &names.join(","));
             }
+            Message::Entry(what, entry) => self.with_entry(cx, what, &entry),
+            Message::Say(words) => self.notify(cx, words, Offer::Nothing),
             Message::Startup(list) => {
-                let icon = |e: &Entry| e.program.to_string_lossy().as_ref().into();
+                let icon = |e: &Entry| e.icon.as_str().into();
                 self.startup = Some(list.into_iter().map(|e| (e.clone(), icon(&e))).collect());
             }
             Message::Services(list) => {
+                let mut list = list;
+                services::sort(&mut list, self.services_by.0, self.services_by.1);
                 if self.services.as_ref() == Some(&list) {
                     return;
                 }
-                let mut list = list;
-                list.sort_by_key(|s| s.title.to_lowercase());
-                self.services = Some(list);
+                if self.tab == Tab::Services {
+                    self.change_services(|s| *s = list);
+                }
             }
             Message::ServiceJob(name, job) => cx.poster.run(move || Message::ServiceDone(services::run(&name, job))),
             Message::ServiceDone(result) => {
@@ -789,6 +935,18 @@ impl Tasks {
 fn on_top(hwnd: windows::Win32::Foundation::HWND, on: bool) {
     let place = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
     let _ = unsafe { SetWindowPos(hwnd, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+}
+
+/// Brings the window that is open already to the front. False if there is none, or if it doesn't come.
+fn show_other() -> bool {
+    unsafe {
+        let Ok(other) = FindWindowW(windows::core::w!("FastTaskManager"), None) else { return false };
+        if IsIconic(other).as_bool() {
+            let _ = ShowWindow(other, SW_RESTORE);
+        }
+        window::to_front(other);
+        IsWindowVisible(other).as_bool() && !IsIconic(other).as_bool() && GetForegroundWindow() == other
+    }
 }
 
 fn open_launcher() {
@@ -830,13 +988,30 @@ impl App for Tasks {
             }
             Event::Move(x, y) => {
                 self.mouse = (x, y);
+                if let Some(at) = self.line.drag(y) {
+                    self.scroll.to(at);
+                    return cx.redraw();
+                }
+                if self.line.point(x, y) {
+                    cx.redraw();
+                }
                 let hot = page::hit(&self.spots, x, y);
                 if hot != self.hot {
                     self.hot = hot;
                     cx.redraw();
                 }
             }
+            Event::Up { button: Button::Left, .. } if self.line.let_go() => {
+                cx.release();
+                cx.redraw();
+            }
+            Event::Lost => {
+                self.line.let_go();
+            }
             Event::Leave => {
+                if self.line.point(-1.0, -1.0) {
+                    cx.redraw();
+                }
                 if self.hot.take().is_some() {
                     cx.redraw();
                 }
@@ -853,6 +1028,11 @@ impl App for Tasks {
                     }
                     return cx.redraw();
                 }
+                if let Some(at) = self.line.grab(x, y) {
+                    self.scroll.to(at);
+                    cx.capture();
+                    return cx.redraw();
+                }
                 if let Some(hit) = page::hit(&self.spots, x, y) {
                     self.press(cx, hit, double);
                 }
@@ -860,7 +1040,7 @@ impl App for Tasks {
             Event::Down { button: Button::Right, x, y, .. } => {
                 match page::hit(&self.spots, x, y) {
                     Some(Hit::Row(pick) | Hit::Arrow(pick)) => self.picked = Some(pick),
-                    Some(Hit::Service(at)) => self.chosen = Some(at),
+                    Some(Hit::Service(at) | Hit::Entry(at) | Hit::Switch(at)) => self.chosen = Some(at),
                     _ => {}
                 }
                 cx.redraw();
@@ -869,6 +1049,7 @@ impl App for Tasks {
                 Some(Hit::Row(pick) | Hit::Arrow(pick)) => self.menu(cx, pick),
                 Some(Hit::Sort(_)) => self.column_menu(cx),
                 Some(Hit::Service(at)) => self.service_menu(cx, at),
+                Some(Hit::Entry(at) | Hit::Switch(at)) => self.entry_menu(cx, at),
                 _ => {}
             },
             Event::Wheel { by, .. } => {
@@ -898,6 +1079,10 @@ fn main() {
     };
     let tab = TABS.iter().find(named).map_or(Tab::Processes, |t| t.0);
     let report_time = first == "--time";
+    // one is enough, as with Windows' own. Started again as administrator, it takes the place of the one before.
+    if !report_time && !shell::elevated() && show_other() {
+        return;
+    }
     let options =
         Options { name: "Fast Task Manager", key: KEY, size: (1120, 760), smallest: (760, 480), video: false };
     window::run(options, |cx, canvas| Tasks::new(cx, canvas, tab, report_time))

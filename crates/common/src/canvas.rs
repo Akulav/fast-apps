@@ -134,6 +134,11 @@ pub struct Canvas {
     time: Cell<f32>,
     /// Something is still on its way: another frame follows this one.
     moving: Cell<bool>,
+    /// The highlights as they were before this frame.
+    before: RefCell<HashMap<&'static str, Glow>>,
+    /// One of them has to go somewhere else than it knew, and this frame is drawn again for it.
+    late: Cell<bool>,
+    again: Cell<bool>,
     /// Animations are turned off in Windows.
     still: Cell<bool>,
     pub context: ID2D1DeviceContext,
@@ -234,6 +239,9 @@ impl Canvas {
                 clock: Cell::new(Instant::now()),
                 time: Default::default(),
                 moving: Default::default(),
+                before: Default::default(),
+                late: Default::default(),
+                again: Default::default(),
                 still: Default::default(),
                 context,
                 swapchain,
@@ -321,19 +329,51 @@ impl Canvas {
 
     pub fn begin(&self, background: u32) {
         self.frame.set(self.frame.get().wrapping_add(1));
-        // after a rest the first step is a small one
-        let most = if self.moving.replace(false) { 1.0 / 30.0 } else { 1.0 / 120.0 };
+        // after a rest the first step is as long as a frame: what is lit answers at once
+        let most = if self.moving.replace(false) { 1.0 / 30.0 } else { 1.0 / 60.0 };
         self.time.set(self.clock.replace(Instant::now()).elapsed().as_secs_f32().min(most));
         let mut on = BOOL(1);
         let _ =
             unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&raw mut on as _), Default::default()) };
         self.still.set(!on.as_bool());
+        self.again.set(false);
+        self.before.borrow_mut().clear();
         unsafe {
             self.context.BeginDraw();
             self.context.SetTransform(&Matrix3x2::identity());
             let solid = if self.composed.is_some() { 0.0 } else { 1.0 };
             self.context.Clear(Some(&self.color(background, solid)));
         }
+    }
+
+    /// Highlights are drawn before the things that say where they should be. If one of them has to go somewhere else,
+    /// that came out only now: true once, and then everything is drawn again in the same frame. Otherwise every
+    /// highlight would be a frame late.
+    pub fn once_more(&self, background: u32) -> bool {
+        let gone = |(group, target): (&&'static str, &Glow)| {
+            target.target.is_some() && self.glows.borrow().get(*group).is_some_and(|g| g.value.target.is_none())
+        };
+        if self.again.get() || !(self.late.take() || self.before.borrow().iter().any(gone)) {
+            self.late.set(false);
+            return false;
+        }
+        self.again.set(true);
+        unsafe {
+            self.context.SetTransform(&Matrix3x2::identity());
+            let solid = if self.composed.is_some() { 0.0 } else { 1.0 };
+            self.context.Clear(Some(&self.color(background, solid)));
+        }
+        true
+    }
+
+    /// How long ago the last frame was, in seconds: for what moves by itself. Nothing when a frame is drawn again.
+    pub fn passed(&self) -> f32 {
+        if self.again.get() { 0.0 } else { self.time.get() }
+    }
+
+    /// Something of the app's own is on its way: another frame follows this one.
+    pub fn keep_moving(&self) {
+        self.moving.set(true);
     }
 
     pub fn end(&self) -> Result<()> {
@@ -376,6 +416,15 @@ impl Canvas {
         let kept = glows.entry(group).or_insert_with(|| Kept { value: Glow::default(), seen: 0 });
         kept.seen = self.frame.get();
         let glow = &mut kept.value;
+        if self.again.get()
+            && let Some(before) = self.before.borrow().get(group)
+        {
+            // the same step once more, now that it is known where to
+            let target = glow.target;
+            *glow = before.towards(target);
+        } else {
+            self.before.borrow_mut().insert(group, glow.clone());
+        }
         if !glow.step(self.time.get(), look.bouncy, self.dpi, self.still.get()) {
             self.moving.set(true);
         }
@@ -400,6 +449,10 @@ impl Canvas {
                 [area.left - there.left, area.top - there.top, area.right - there.right, area.bottom - there.bottom];
             if glow.alpha < 1.0 || far.iter().any(|f| f.abs() > 0.1) {
                 self.moving.set(true);
+            }
+            let known = self.before.borrow().get(group).and_then(|b| b.target);
+            if known.is_none_or(|k| k.0 != area) {
+                self.late.set(true);
             }
             glow.target = Some((area, radius));
         }
@@ -471,25 +524,23 @@ impl Canvas {
     }
 
     /// A line through values between 0 and 1, from the left edge of a box to the right one, with its colour below it.
-    pub fn graph(&self, area: Rect, values: &[f32], rgb: u32, width: f32) -> Result<()> {
-        if values.len() < 2 {
-            return Ok(());
-        }
-        let (across, down) = ((area.right - area.left) / (values.len() - 1) as f32, area.bottom - area.top);
-        let point = |(i, v): (usize, &f32)| Vector2 {
-            x: area.left + across * i as f32,
+    pub fn graph(&self, area: Rect, values: &[(f32, f32)], rgb: u32, width: f32) -> Result<()> {
+        let ([(first, _), .., (last, _)], down) = (values, area.bottom - area.top) else { return Ok(()) };
+        let along = |x: f32| area.left + (area.right - area.left) * x;
+        let point = |(x, v): &(f32, f32)| Vector2 {
+            x: along(*x),
             y: area.bottom - down * if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 },
         };
-        let points: Vec<Vector2> = values.iter().enumerate().map(point).collect();
+        let points: Vec<Vector2> = values.iter().map(point).collect();
         let shape = |filled: bool| unsafe {
             let path = self.context.GetFactory()?.CreatePathGeometry()?;
             let sink = path.Open()?;
             let begin = if filled { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW };
             let corner = |x| Vector2 { x, y: area.bottom };
-            sink.BeginFigure(if filled { corner(area.left) } else { points[0] }, begin);
+            sink.BeginFigure(if filled { corner(along(*first)) } else { points[0] }, begin);
             sink.AddLines(&points);
             if filled {
-                sink.AddLine(corner(area.right));
+                sink.AddLine(corner(along(*last)));
             }
             sink.EndFigure(if filled { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
             sink.Close()?;

@@ -18,6 +18,9 @@ use crate::shell::{Pixels, bitmap_pixels};
 /// Something Windows has an icon for (a path, or a name like `shell:AppsFolder\…`), and how large it should be.
 pub type Key = (Arc<str>, u32);
 
+/// More than any window shows. Beyond that it starts over.
+const MOST: usize = 4000;
+
 type Queue = Arc<(Mutex<Vec<Key>>, Condvar)>;
 
 pub struct Pictures {
@@ -58,6 +61,10 @@ impl Pictures {
         let mut ready = self.ready.borrow_mut();
         if let Some(image) = ready.get(&key) {
             return image.clone();
+        }
+        // programs that are built, updated or unpacked again and again have a new path each time
+        if ready.len() >= MOST {
+            ready.clear();
         }
         ready.insert(key.clone(), None);
         self.queue.0.lock().unwrap().push(key);

@@ -276,7 +276,8 @@ enum Message {
     Done {
         result: Result<Option<Undo>, String>,
         select: Vec<String>,
-        rename: bool,
+        /// Something new that can be named right away.
+        rename: Option<PathBuf>,
         /// Said when it went well.
         words: Option<String>,
     },
@@ -317,8 +318,20 @@ struct Ask {
     task: Task,
 }
 
+/// %name% is a variable of Windows. A single % is only a letter of a name.
+fn with_variables(typed: &str) -> String {
+    let (mut text, mut rest) = (String::new(), typed);
+    while let Some((before, after)) = rest.split_once('%') {
+        text += before;
+        match after.split_once('%').and_then(|(name, end)| Some((std::env::var(name).ok()?, end))) {
+            Some((value, end)) => (text, rest) = (text + &value, end),
+            None => (text, rest) = (text + "%", after),
+        }
+    }
+    text + rest
+}
+
 struct Files {
-    hwnd: HWND,
     pick: Option<Pick>,
     ask: Option<Ask>,
     facts: Option<Facts>,
@@ -413,7 +426,6 @@ impl Files {
         });
 
         let mut files = Files {
-            hwnd: cx.hwnd,
             pick: None,
             ask: None,
             facts: None,
@@ -676,15 +688,7 @@ impl Files {
     /// What was typed as an address.
     fn go_to(&mut self, cx: Context, typed: &str) {
         let typed = typed.trim().trim_matches('"');
-        // %name% is a variable of Windows
-        let mut text = String::new();
-        for (i, part) in typed.split('%').enumerate() {
-            match std::env::var(part) {
-                Ok(value) if i % 2 == 1 => text += &value,
-                _ if i % 2 == 1 => text += &format!("%{part}%"),
-                _ => text += part,
-            }
-        }
+        let mut text = with_variables(typed);
         if text.is_empty() || text.eq_ignore_ascii_case("home") {
             return self.go(cx, Place::Home);
         }
@@ -871,11 +875,13 @@ impl Files {
         let (hwnd, name) =
             (cx.hwnd.0 as isize, |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned());
         let (select, rename) = match &op {
-            Op::Copy { files, .. } | Op::Move { files, .. } => (files.iter().map(name).collect(), false),
-            Op::Rename { name, .. } => (vec![name.clone()], false),
-            Op::RenameAll { .. } => (Vec::new(), false),
-            Op::NewFolder { name, .. } | Op::NewFile { name, .. } => (vec![name.clone()], true),
-            Op::Delete { .. } => (Vec::new(), false),
+            Op::Copy { files, .. } | Op::Move { files, .. } => (files.iter().map(name).collect(), None),
+            Op::Rename { name, .. } => (vec![name.clone()], None),
+            Op::RenameAll { .. } => (Vec::new(), None),
+            Op::NewFolder { inside, name } | Op::NewFile { inside, name } => {
+                (vec![name.clone()], Some(inside.join(name)))
+            }
+            Op::Delete { .. } => (Vec::new(), None),
         };
         let poster = cx.poster.clone();
         let shown = Transfer::of(&op, move || drop_bool(poster.post(Message::Further)));
@@ -903,7 +909,7 @@ impl Files {
         cx.poster.run(move || {
             let result = work(HWND(hwnd as _)).map(|_| None);
             drop(busy);
-            Message::Done { result, select: Vec::new(), rename: false, words: None }
+            Message::Done { result, select: Vec::new(), rename: None, words: None }
         });
     }
 
@@ -1137,7 +1143,7 @@ impl Files {
                         let result = ops::undo(&undo, &shown).map(|_| None);
                         shown.finish();
                         drop(busy);
-                        Message::Done { result, select, rename: false, words: None }
+                        Message::Done { result, select, rename: None, words: None }
                     });
                 } else {
                     self.notify(cx, "Nothing to undo. Deleted files are in the recycle bin.".into());
@@ -1386,17 +1392,17 @@ impl Files {
     }
 
     /// Moves the list a part of the way to where it should be, with every drawing.
-    fn glide(&mut self) {
+    fn glide(&mut self, c: &Canvas) {
         let most = self.layout.most_scroll();
-        let hwnd = self.hwnd;
         let tab = self.tab_mut();
         tab.target = tab.target.clamp(0.0, most);
         let way = tab.target - tab.scroll;
         if way.abs() < 1.0 {
             tab.scroll = tab.target;
         } else {
-            tab.scroll += way * 0.35;
-            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            // the same on every screen, however often it is drawn
+            tab.scroll += way * (1.0 - (-c.passed() / 0.03).exp());
+            c.keep_moving();
         }
     }
 
@@ -2221,13 +2227,14 @@ impl Files {
                 match result {
                     Ok(undo) => {
                         self.undo.extend(undo);
-                        self.tab_mut().wanted = select.clone();
+                        // unless another folder is shown by now
+                        let new = rename.filter(|new| new.parent() == self.tab().place.folder());
+                        if let (Some(new), Some(name)) = (new, select.first()) {
+                            self.editing = Editing::Rename(new, Field::new(name));
+                        }
+                        self.tab_mut().wanted = select;
                     }
                     Err(e) => self.notify(cx, e),
-                }
-                if rename && let (Some(folder), Some(name)) = (self.tab().place.folder(), select.first()) {
-                    // a new folder can be named right away
-                    self.editing = Editing::Rename(folder.join(name), Field::new(name));
                 }
                 self.refresh(cx);
             }
@@ -2614,4 +2621,19 @@ fn main() {
         }
         files
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_variables;
+
+    #[test]
+    fn variables() {
+        let windows = std::env::var("SystemRoot").unwrap();
+        assert_eq!(with_variables("%SystemRoot%\\Temp"), format!("{windows}\\Temp"));
+        for plain in ["C:\\50% off", "%no such thing%", "100%", "%%", ""] {
+            assert_eq!(with_variables(plain), plain);
+        }
+        assert_eq!(with_variables("5% of %SystemRoot%"), format!("5% of {windows}"));
+    }
 }

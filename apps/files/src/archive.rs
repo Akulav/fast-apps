@@ -406,10 +406,16 @@ fn part(name: &str) -> String {
     if crate::ops::bad_name(&name).is_some() { format!("_{name}") } else { name }
 }
 
+const DEEP: usize = 200;
+
 /// A name from an archive without anything that leads out of it.
 fn clean(name: &str) -> String {
-    let parts = name.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".");
-    parts.map(part).collect::<Vec<_>>().join("\\")
+    let mut parts: Vec<String> = name.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".").map(part).collect();
+    if parts.len() > DEEP {
+        // nobody has folders this deep: it was made to bring programs down
+        parts.drain(DEEP - 1..parts.len() - 1);
+    }
+    parts.join("\\")
 }
 
 fn parent(name: &str) -> &str {

@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::System::Ioctl::FSCTL_GET_EXTERNAL_BACKING;
 use windows::Win32::UI::Shell::*;
 use windows::core::{GUID, HSTRING};
 
@@ -232,6 +234,8 @@ impl Guard {
 struct About {
     names: u32,
     attributes: u32,
+    /// Windows moves what is in it to a new place once it is written to.
+    compressed: bool,
 }
 
 fn about(path: &Path) -> Result<About> {
@@ -239,7 +243,14 @@ fn about(path: &Path) -> Result<About> {
     let file = OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path)?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }?;
-    Ok(About { names: info.nNumberOfLinks, attributes: info.dwFileAttributes })
+    let marked = info.dwFileAttributes & (FILE_ATTRIBUTE_COMPRESSED.0 | FILE_ATTRIBUTE_SPARSE_FILE.0) != 0;
+    // the newer kind for programs ("compact /exe") has no attribute
+    let (mut out, mut size) = ([0u8; 256], 0);
+    let handle = HANDLE(file.as_raw_handle());
+    let into = Some(out.as_mut_ptr().cast());
+    let backed =
+        unsafe { DeviceIoControl(handle, FSCTL_GET_EXTERNAL_BACKING, None, 0, into, 256, Some(&mut size), None) };
+    Ok(About { names: info.nNumberOfLinks, attributes: info.dwFileAttributes, compressed: marked || backed.is_ok() })
 }
 
 /// The names of the data that hides next to a file's own, such as where a download came from.
@@ -356,7 +367,7 @@ fn erase_file(path: &Path, passes: Passes, verify: bool, progress: &Progress) ->
     }
     overwrite_all(path, passes, verify, progress)?;
     delete(path, |p| std::fs::remove_file(p))?;
-    Ok(about.attributes & (FILE_ATTRIBUTE_COMPRESSED.0 | FILE_ATTRIBUTE_SPARSE_FILE.0) != 0)
+    Ok(about.compressed)
 }
 
 /// Erases exactly what was found.
@@ -478,6 +489,25 @@ mod tests {
         drop(file);
         let now = std::fs::read(&path).unwrap();
         assert!(now.len() == 73_728 && now.iter().all(|b| *b == 0), "the end of the last block, too");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn compressed_is_said() {
+        let folder = scratch("compressed");
+        for (kind, name) in [("/exe:xpress4k", "new"), ("", "old")] {
+            let path = folder.join(name);
+            std::fs::write(&path, vec![b'a'; 1 << 20]).unwrap();
+            assert!(!about(&path).unwrap().compressed);
+            let mut compact = std::process::Command::new("compact");
+            compact.arg("/c").args((!kind.is_empty()).then_some(kind)).arg(&path);
+            if !compact.output().is_ok_and(|o| o.status.success()) {
+                continue; // not on every drive
+            }
+            assert!(about(&path).unwrap().compressed, "{name}");
+            let outcome = run(std::slice::from_ref(&path), Passes::Once);
+            assert_eq!((outcome.files, outcome.compressed), (1, 1), "{:?}", outcome.failures);
+        }
         std::fs::remove_dir_all(folder).unwrap();
     }
 

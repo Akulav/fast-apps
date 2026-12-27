@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use fast_common::canvas::{Align, Canvas, Image, Rect, inset, inside, rect};
 use fast_common::page::{self, Page, Spot, TabItem};
+use fast_common::scroll::{Line, Wheel};
 use fast_common::search::Node;
 use fast_common::shell::{self, Drive};
 use fast_common::theme::Choice;
@@ -122,6 +123,8 @@ struct DiskSpace {
     hot_tile: Option<usize>,
     /// Rows of the list that are scrolled away.
     scroll: usize,
+    wheel: Wheel,
+    line: Line,
     rows: usize,
     section: Option<Section>,
     service: service::State,
@@ -149,6 +152,8 @@ impl DiskSpace {
             hot: None,
             hot_tile: None,
             scroll: 0,
+            wheel: Wheel::default(),
+            line: Line::default(),
             rows: 0,
             section: None,
             service: service::State::Working,
@@ -530,7 +535,8 @@ impl DiskSpace {
             let area = rect(left, y, left + width, y + 82.0 * d);
             let hit = Hit::Drive(drive.path.clone());
             let hot = self.hot.as_ref() == Some(&hit);
-            c.round_box(area, 14.0, if hot { t.raised } else { t.surface }, 1.0);
+            c.round_box(area, 14.0, t.surface, 1.0);
+            c.round_box(area, 14.0, t.raised, c.fade("drive", area, hot));
             let symbol = if drive.removable { "\u{E88E}" } else { "\u{EDA2}" };
             c.symbol(symbol, rect(area.left + 14.0 * d, area.top, area.left + 58.0 * d, area.bottom), 22.0, t.accent)?;
             let inner = rect(area.left + 72.0 * d, area.top + 14.0 * d, area.right - 20.0 * d, area.top + 36.0 * d);
@@ -657,6 +663,7 @@ impl DiskSpace {
         y += 8.0 * d;
         c.fill(rect(area.left, y, area.right, y + 1.0), t.line, 1.0);
         y += 6.0 * d;
+        let y0 = y;
         self.rows = ((area.bottom - y - 4.0 * d) / (ROW * d)).max(0.0) as usize;
         self.scroll = self.scroll.min(open.children.len().saturating_sub(self.rows));
         let pointed = self.hot_tile.and_then(|i| self.tiles.get(i)).map(|t| t.steps[0].as_str());
@@ -690,6 +697,10 @@ impl DiskSpace {
             y += ROW * d;
         }
         self.spots.extend(spots);
+        let (count, list) = (open.children.len(), rect(area.left, y0, area.right, area.bottom - 4.0 * d));
+        let most = count.saturating_sub(self.rows).max(1) as f32;
+        let shown = self.rows as f32 / count as f32;
+        self.line.draw(c, list, area.right - 7.0 * d, shown, self.scroll as f32 / most, t.dim);
         Ok(())
     }
 
@@ -770,6 +781,18 @@ impl DiskSpace {
     }
 }
 
+impl DiskSpace {
+    /// How many things the list has.
+    fn listed(&self) -> usize {
+        self.top.as_ref().and_then(Top::open).map_or(0, |n| n.children.len())
+    }
+
+    fn scroll_to(&mut self, cx: Context, part: f32) {
+        self.scroll = (part * self.listed().saturating_sub(self.rows) as f32).round() as usize;
+        cx.redraw();
+    }
+}
+
 impl App for DiskSpace {
     type Message = Message;
 
@@ -799,9 +822,23 @@ impl App for DiskSpace {
             Event::Key(key) => self.key(cx, key),
             Event::Move(x, y) => {
                 self.mouse = (x, y);
+                if let Some(at) = self.line.drag(y) {
+                    return self.scroll_to(cx, at);
+                }
+                if self.line.point(x, y) {
+                    cx.redraw();
+                }
                 self.point(cx);
             }
+            Event::Up { button: Button::Left, .. } if self.line.let_go() => {
+                cx.release();
+                cx.redraw();
+            }
+            Event::Lost => {
+                self.line.let_go();
+            }
             Event::Leave => {
+                self.line.point(-1.0, -1.0);
                 (self.hot, self.hot_tile) = (None, None);
                 cx.redraw();
             }
@@ -815,6 +852,11 @@ impl App for DiskSpace {
                             self.notice = None;
                             return apps::open_launcher();
                         }
+                        let listed = self.section.is_none() && self.top.is_some();
+                        if let Some(at) = self.line.grab(x, y).filter(|_| listed) {
+                            cx.capture();
+                            return self.scroll_to(cx, at);
+                        }
                         if let Some(hit) = self.hot.clone() {
                             self.press(cx, hit);
                         } else if let Some(name) = self.pointed().and_then(|s| s.into_iter().next()) {
@@ -826,8 +868,7 @@ impl App for DiskSpace {
             }
             Event::Up { button: Button::Right, .. } if self.section.is_none() => self.menu(cx),
             Event::Wheel { by, .. } => {
-                let rows = self.scroll as f32 - by * 3.0;
-                self.scroll = rows.max(0.0) as usize; // the end is known while drawing
+                self.scroll = self.wheel.scroll(by, self.scroll, self.listed(), self.rows);
                 cx.redraw();
             }
             Event::Timer(NOTICE) => {

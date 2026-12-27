@@ -118,6 +118,13 @@ pub fn show_file(path: &str) {
     }
 }
 
+pub fn open_folder(path: &Path) {
+    let text = path.to_string_lossy();
+    if shell::elevated() || !apps::FILES.start([&*text]) {
+        shell::open_plainly(&text);
+    }
+}
+
 pub fn properties(hwnd: HWND, path: &str) {
     let path = HSTRING::from(path);
     let mut info = SHELLEXECUTEINFOW {

@@ -33,6 +33,34 @@ pub fn middle(canvas: &Canvas, side: f32, widest: f32) -> (f32, f32) {
     (left, left + width)
 }
 
+/// What a window shows while nothing is open: the app's icon, what to do, and a button for it.
+pub fn start<A: Clone + PartialEq>(
+    c: &Canvas,
+    spots: &mut Vec<Spot<A>>,
+    icon: Option<&Image>,
+    (title, words): (&str, &str),
+    (button, open, hot): (&str, A, bool),
+) -> Result<()> {
+    let (d, t) = (c.dpi, c.theme);
+    let (middle, across) = ((c.height / 2.0).round(), (c.width / 2.0).round());
+    if let Some(icon) = icon.filter(|_| c.height > 420.0 * d) {
+        let side = (84.0 * d).round();
+        c.draw_image(
+            icon,
+            rect(across - side / 2.0, middle - 164.0 * d, across + side / 2.0, middle - 164.0 * d + side),
+            1.0,
+        );
+    }
+    c.message(rect(0.0, 0.0, c.width, c.height - 60.0 * d), title, words)?;
+    let half = c.measure(button, 14.0, true)?.max(116.0 * d) / 2.0 + 22.0 * d;
+    let area = rect(across - half, middle + 40.0 * d, across + half, middle + 78.0 * d);
+    c.round_box(area, 10.0, t.accent, 1.0);
+    c.round_box(area, 10.0, t.on_accent, 0.14 * c.fade("start", area, hot));
+    c.line_in(button, area, 14.0, true, Align::Centre, t.on_accent)?;
+    spots.push((area, open));
+    Ok(())
+}
+
 const SIDE: &str = "side";
 
 /// The highlight that follows the mouse along a side bar: before its `side_item`s.
@@ -167,6 +195,8 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
     pub fn switch(&mut self, title: &str, detail: &str, on: bool, action: A) -> Result<()> {
         let card = self.card(title, detail, 60.0)?;
         let (d, t) = (self.d(), self.canvas.theme);
+        // all of it can be pressed, so all of it answers
+        self.canvas.round_box(card, 12.0, t.text, 0.035 * self.canvas.fade("card", card, self.is_hot(&action)));
         let y = (card.top + card.bottom) / 2.0;
         let area = rect(card.right - 60.0 * d, y - 12.0 * d, card.right - 16.0 * d, y + 12.0 * d);
         self.ring(area, 12.0, &action);
@@ -193,6 +223,10 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
             let area = rect(left, whole.top, left + each * d, whole.bottom);
             self.canvas.round_box(area, 10.0, t.accent, self.canvas.fade("chosen", area, *chosen));
             self.ring(area, 10.0, action);
+            if !chosen {
+                let light = self.canvas.fade("choice", area, self.is_hot(action));
+                self.canvas.round_box(area, 10.0, t.text, 0.09 * light);
+            }
             let ink = if *chosen { t.on_accent } else { t.text };
             self.canvas.line_in(name, area, 13.0, true, Align::Centre, ink)?;
             self.spots.push((area, action.clone()));
@@ -226,6 +260,9 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
         let area = rect(left, top, left + width, top + 34.0 * d);
         self.ring(area, 10.0, &action);
         self.canvas.round_box(area, 10.0, if accent { t.accent } else { t.raised }, 1.0);
+        // and it gets a little lighter, or darker in the light theme
+        let light = self.canvas.fade("button", area, self.is_hot(&action));
+        self.canvas.round_box(area, 10.0, if accent { t.on_accent } else { t.text }, 0.09 * light);
         self.canvas.line_in(text, area, 13.0, true, Align::Centre, if accent { t.on_accent } else { t.text })?;
         self.spots.push((area, action));
         Ok(area.right + 10.0 * d)

@@ -11,6 +11,7 @@ pub mod pictures;
 pub mod query;
 pub mod registry;
 pub mod resident;
+pub mod scroll;
 pub mod search;
 pub mod service;
 pub mod shell;

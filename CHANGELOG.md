@@ -4,6 +4,34 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-27
+
+### Added
+
+- Fast Task Manager: the graphs have a scale at the left, the time below, and the name and colour of each line.
+- Fast Task Manager: services can be sorted by name, status and the other headings.
+- Fast Task Manager: a startup app can be found in its folder, with buttons above the list or a right click, which also copies its path and shows its properties. Apps from the store have their real name and icon.
+- Fast Start: icons for This PC, Settings, Run and the other places on the right.
+
+### Changed
+
+- The scroll line of Fast Start, Fast Task Manager and Fast Disk Space can be dragged and clicked.
+- Highlights and scrolling answer sooner, in the same frame as the mouse. Buttons, cards and choices light up softly everywhere.
+- Fast Photo Viewer and Fast Video Viewer start with a page that has a button to open something.
+- Starting Fast Task Manager again shows the window that is open already.
+
+### Fixed
+
+- Fast Task Manager no longer stays on top of other windows unless you turn that on. The switch starts off again for everyone.
+- With the mouse on a process, the highlight stays under the mouse when the list sorts itself, instead of flying after the process. That also cost many times the processor time.
+- Closing Fast Photo Viewer while it saves a picture no longer cuts the saving off.
+- Fast File Recovery no longer freezes while it finds names for many thousands of files called the same, and a damaged exFAT folder can't fill the memory anymore.
+- Fast Disk Eraser says so when a file was compressed by Windows with `compact /exe`: its old contents may be elsewhere on the disk.
+- Fast Files, set to open instead of Explorer, no longer takes an older address of its own for what was there before. Turning it off leaves no empty keys behind.
+- The search service refuses impossible sizes from a damaged drive instead of asking for that much memory.
+- Fast Files: archives with extremely deep folders, and renaming a new folder after you went elsewhere.
+- Fast Start: quick clicks on its switch can no longer overtake each other, and holding `Ctrl+Shift+Esc` opens Fast Task Manager only once.
+
 ## [2.4.0] - 2026-12-27
 
 ### Added

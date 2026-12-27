@@ -11,9 +11,59 @@ pub struct Service {
     pub title: String,
     pub process: u32,
     pub running: bool,
+    /// Holds still, but is there: it goes on or stops, and can't be started.
+    pub paused: bool,
     /// Between running and stopped.
     pub changing: bool,
     pub can_stop: bool,
+}
+
+impl Service {
+    pub fn state(&self) -> &'static str {
+        match () {
+            _ if self.changing => "Changing…",
+            _ if self.running => "Running",
+            _ if self.paused => "Paused",
+            _ => "Stopped",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum By {
+    Title,
+    Name,
+    Process,
+    State,
+}
+
+/// Those that are equal stay in the order of their names, whichever way the rest goes.
+pub fn sort(list: &mut [Service], by: By, down: bool) {
+    // what runs comes first
+    let rank = |s: &Service| match () {
+        _ if s.running => 0,
+        _ if s.changing => 1,
+        _ if s.paused => 2,
+        _ => 3,
+    };
+    // the running ones have a number, and those come first
+    let process = |s: &Service| if s.process == 0 { u32::MAX } else { s.process };
+    list.sort_by_cached_key(|s| (s.title.to_lowercase(), s.name.to_lowercase()));
+    match by {
+        By::Title if !down => {}
+        By::Title => list.reverse(),
+        By::Name => list.sort_by_cached_key(|s| s.name.to_lowercase()),
+        By::Process => list.sort_by_key(process),
+        By::State => list.sort_by_key(rank),
+    }
+    if down {
+        match by {
+            By::Title => {}
+            By::Name => list.reverse(),
+            By::Process => list.sort_by_key(|s| std::cmp::Reverse(s.process)),
+            By::State => list.sort_by_key(|s| std::cmp::Reverse(rank(s))),
+        }
+    }
 }
 
 struct Handle(SC_HANDLE);
@@ -62,6 +112,7 @@ pub fn list(only_running: bool) -> Vec<Service> {
                 title: unsafe { e.lpDisplayName.to_string() }.unwrap_or_default(),
                 process: s.dwProcessId,
                 running: s.dwCurrentState == SERVICE_RUNNING,
+                paused: s.dwCurrentState == SERVICE_PAUSED,
                 changing: !matches!(s.dwCurrentState, SERVICE_RUNNING | SERVICE_STOPPED | SERVICE_PAUSED),
                 can_stop: s.dwControlsAccepted & SERVICE_ACCEPT_STOP != 0,
             });
@@ -114,4 +165,29 @@ fn wait(service: &Handle, state: SERVICE_STATUS_CURRENT_STATE) -> Result<(), Str
         std::thread::sleep(Duration::from_millis(100));
     }
     Err("The service did not answer in time.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sorting() {
+        let one = |title: &str, name: &str, process: u32| Service {
+            title: title.into(),
+            name: name.into(),
+            process,
+            running: process > 0,
+            ..Default::default()
+        };
+        let mut list = [one("beta", "Z", 0), one("Delta", "a", 9), one("alpha", "k", 0), one("Gamma", "b", 4)];
+        let mut order = |by, down| {
+            sort(&mut list, by, down);
+            list.iter().map(|s| s.title.chars().next().unwrap()).collect::<String>()
+        };
+        assert_eq!((order(By::Title, false), order(By::Title, true)), ("abDG".into(), "GDba".into()));
+        assert_eq!((order(By::State, false), order(By::State, true)), ("DGab".into(), "abDG".into()));
+        assert_eq!((order(By::Process, false), order(By::Process, true)), ("GDab".into(), "DGab".into()));
+        assert_eq!((order(By::Name, false), order(By::Name, true)), ("DGab".into(), "baGD".into()));
+    }
 }

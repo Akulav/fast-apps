@@ -724,9 +724,7 @@ impl Viewer {
         let (d, t) = (c.dpi, c.theme);
         let area = rect(x, y - 18.0 * d, x + 36.0 * d, y + 18.0 * d);
         if enabled {
-            if self.hot == Some(hit) {
-                c.round_box(area, 8.0, t.raised, 1.0);
-            }
+            c.round_box(area, 8.0, t.raised, c.fade("button", area, self.hot == Some(hit)));
             self.spots.push((area, hit));
         }
         c.symbol(symbol, area, 15.0, if enabled { t.text } else { t.line })?;
@@ -842,16 +840,11 @@ impl Viewer {
 
     fn paint_start(&mut self, c: &Canvas, title: &str, words: &str) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        let middle = c.height / 2.0;
-        c.message(rect(0.0, 0.0, c.width, c.height - 60.0 * d), title, words)?;
-        let area = rect(c.width / 2.0 - 80.0 * d, middle + 34.0 * d, c.width / 2.0 + 80.0 * d, middle + 72.0 * d);
-        c.round_box(area, 10.0, t.accent, if self.hot == Some(Hit::Open) { 0.85 } else { 1.0 });
-        c.line_in("Open a video", area, 14.0, true, Align::Centre, t.on_accent)?;
-        self.spots.push((area, Hit::Open));
+        let hot = self.hot == Some(Hit::Open);
+        let button = ("Open a video", Hit::Open, hot);
+        page::start(c, &mut self.spots, self.icon.as_ref(), (title, words), button)?;
         let gear = rect(16.0 * d, c.height - 52.0 * d, 52.0 * d, c.height - 16.0 * d);
-        if self.hot == Some(Hit::Settings) {
-            c.round_box(gear, 8.0, t.raised, 1.0);
-        }
+        c.round_box(gear, 8.0, t.raised, c.fade("gear", gear, self.hot == Some(Hit::Settings)));
         c.symbol("\u{E713}", gear, 15.0, t.dim)?;
         self.spots.push((gear, Hit::Settings));
         Ok(())

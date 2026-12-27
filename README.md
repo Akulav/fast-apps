@@ -161,10 +161,10 @@ SSDs and USB sticks decide themselves where they write, so an old copy can stay 
 | --- | --- |
 | **There at once** | The first list is on the screen about 0.1 s after the start, and watching it takes less than a tenth of a percent of the processor. |
 | **Processes** | Processor, memory, disk, network and graphics of each, together with those that belong to it. End it or the whole tree, change its priority, pause it, find its file. |
-| **Performance** | Processor (all cores too), memory, every disk, network and graphics card, with graphs. |
+| **Performance** | Processor (all cores too), memory, every disk, network and graphics card, with graphs that have a scale and a time axis. |
 | **Temperatures** | Of disks and graphics cards. That of the processor too, if HWiNFO or MSI Afterburner shares it: Windows keeps it for itself. |
 | **Wear of disks** | How much of an SSD's life is used, what was written in all, hours, errors and warnings. Some of it needs an administrator. |
-| **Startup apps, services** | Turn off what starts with Windows, start and stop services. |
+| **Startup apps, services** | Turn off what starts with Windows and see where it is. Start, stop and sort services. |
 
 ## Fast Start
 

@@ -112,7 +112,13 @@ impl Eraser {
         c.round_box(area, 12.0, t.surface, 1.0);
         if empty {
             let words = if self.adding > 0 { "Looking at the files…" } else { "Drop files and folders here" };
-            c.line_in(words, area, 14.0, false, Align::Centre, t.dim)?;
+            let middle = (area.top + area.bottom) / 2.0;
+            let tall = area.bottom - area.top > 120.0 * d;
+            let line = if tall { rect(area.left, middle + 8.0 * d, area.right, middle + 32.0 * d) } else { area };
+            if tall {
+                c.symbol("\u{E838}", rect(area.left, middle - 40.0 * d, area.right, middle), 30.0, t.dim)?;
+            }
+            c.line_in(words, line, 14.0, false, Align::Centre, t.dim)?;
         }
         for (i, entry) in self.entries.iter().enumerate().skip(self.first).take(self.rows) {
             let y = area.top + (6.0 + (i - self.first) as f32 * ROW) * d;
@@ -205,6 +211,7 @@ impl Eraser {
         }
         p.ring(area, 10.0, &Hit::Erase);
         c.round_box(area, 10.0, t.accent, 1.0);
+        c.round_box(area, 10.0, t.on_accent, 0.09 * c.fade("erase", area, p.is_hot(&Hit::Erase)));
         if let Some(held) = self.held {
             let part = (held.elapsed().as_secs_f32() / HELD.as_secs_f32()).min(1.0);
             let filled = rect(area.left, area.top, area.left + width * part, area.bottom);
