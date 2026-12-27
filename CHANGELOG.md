@@ -4,6 +4,17 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.5.2] - 2026-12-27
+
+### Changed
+
+- Right-click menus are rounder, with a softer shadow, and open at once. The photo viewer has the same menu with symbols now.
+- Fast Files has more colours: places, drives and tabs have coloured symbols, file types have a coloured dot, and a drive that is soon full turns orange before it turns red.
+
+### Fixed
+
+- Fast Start always closes when you click next to it. After it was opened with a click on Start, it could stay open.
+
 ## [2.5.1] - 2026-12-27
 
 ### Changed

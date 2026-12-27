@@ -3,6 +3,7 @@
 
 mod archive;
 mod bin;
+mod colours;
 mod dialogs;
 mod facts;
 mod find;

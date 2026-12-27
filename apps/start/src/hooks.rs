@@ -29,7 +29,14 @@ pub enum Heard {
     Button(RECT),
     /// Ctrl+Shift+Esc.
     Tasks,
+    /// A click next to the menu while it is open.
+    Outside,
+    /// Another program came to the front while it is open.
+    Other,
 }
+
+/// Is the menu open? Windows doesn't always tell it that the user is somewhere else by now.
+pub static OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Should Ctrl+Shift+Esc come to us?
 pub static TASKS: AtomicBool = AtomicBool::new(false);
@@ -163,6 +170,13 @@ fn class_of(window: HWND) -> String {
     String::from_utf16_lossy(&name[..length])
 }
 
+/// Windows of this program, which includes the menus it opens.
+pub fn is_ours(window: HWND) -> bool {
+    let mut process = 0;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    process == std::process::id()
+}
+
 fn is_taskbar(window: HWND) -> bool {
     matches!(class_of(window).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
 }
@@ -188,6 +202,12 @@ fn over_start(at: POINT) -> Option<RECT> {
     along.then_some(area)
 }
 
+fn outside(at: POINT) {
+    if OPEN.load(Relaxed) && !is_ours(unsafe { WindowFromPoint(at) }) {
+        tell(Heard::Outside);
+    }
+}
+
 unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && w.0 as u32 != WM_MOUSEMOVE {
         match w.0 as u32 {
@@ -200,9 +220,17 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     && let Some(area) = over_start(at)
                 {
                     TAKEN.set(true);
+                    // Windows lets the program with the last key or click come to the front, and this click goes nowhere
+                    let inputs = [press(NOTHING, false), press(NOTHING, true)];
+                    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
                     tell(Heard::Button(area));
                     return LRESULT(1);
                 }
+                outside(at);
+            }
+            WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
+                KEYS.with_borrow_mut(Keys::disturb);
+                outside(unsafe { (*(l.0 as *const MSLLHOOKSTRUCT)).pt });
             }
             WM_LBUTTONUP if TAKEN.take() => return LRESULT(1),
             _ => KEYS.with_borrow_mut(Keys::disturb),
@@ -254,7 +282,10 @@ fn renew() {
     }
 }
 
-unsafe extern "system" fn other_window(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+unsafe extern "system" fn other_window(_: HWINEVENTHOOK, _: u32, window: HWND, _: i32, _: i32, _: u32, _: u32) {
+    if OPEN.load(Relaxed) && !is_ours(window) {
+        tell(Heard::Other);
+    }
     renew();
     // some programs fill the screen only a moment after they came to the front
     unsafe { SetTimer(None, 0, 1500, Some(look_again)) };

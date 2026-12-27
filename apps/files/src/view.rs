@@ -7,11 +7,13 @@ use std::path::{Path, PathBuf};
 use fast_common::canvas::{Align, Canvas, Rect, inset, inside, rect};
 use fast_common::glow::Look;
 use fast_common::page::{Page, TabItem, side_glow};
+use fast_common::theme::Tint;
 use fast_common::window::{BUTTONS, TITLE};
 use fast_common::{service, text};
 use windows::core::Result;
 
 use crate::archive::{self, INSIDE};
+use crate::colours;
 use crate::dialogs::Kind;
 use crate::facts::Bit;
 use crate::icons::Key;
@@ -471,7 +473,16 @@ impl Files {
                 Place::Folder(p) if archive::opens(&p.to_string_lossy()) => "\u{F012}",
                 _ => "\u{ED25}",
             };
-            c.symbol(symbol, rect(area.left + 6.0 * d, area.top, area.left + 30.0 * d, area.bottom), 12.0, ink)?;
+            let own = |p: &Path| self.known.iter().find(|k| k.2 == p).map_or(Tint::Yellow, |k| colours::known(k.0));
+            let tint = match &tab.place {
+                _ if tab.searching() => Tint::Blue,
+                Place::Home => Tint::Orange,
+                Place::Bin => Tint::Red,
+                Place::Folder(p) if archive::opens(&p.to_string_lossy()) => Tint::Orange,
+                Place::Folder(p) => own(p),
+            };
+            let at = rect(area.left + 6.0 * d, area.top, area.left + 30.0 * d, area.bottom);
+            c.symbol(symbol, at, 12.0, t.tint(tint))?;
             let right = area.right - 28.0 * d;
             c.line_in(&name, rect(area.left + 34.0 * d, area.top, right, area.bottom), 13.0, open, Align::Left, ink)?;
             self.spots.push((area, Hit::Tab(i)));
@@ -592,18 +603,19 @@ impl Files {
 
     fn side(&mut self, c: &Canvas) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        let mut places = vec![("\u{E80F}", "Home".to_string(), Place::Home, None)];
+        let mut places = vec![("\u{E80F}", "Home".to_string(), Place::Home, None, Tint::Orange)];
         for (name, symbol, path) in &self.known {
-            places.push((symbol, name.to_string(), Place::Folder(path.clone()), None));
+            places.push((symbol, name.to_string(), Place::Folder(path.clone()), None, colours::known(name)));
         }
         for path in &self.preferences.pinned {
             let path = PathBuf::from(path);
-            places.push(("\u{E718}", name_of(&path), Place::Folder(path), None));
+            places.push(("\u{E718}", name_of(&path), Place::Folder(path), None, Tint::Yellow));
         }
         for drive in &self.drives {
             let symbol = if drive.removable { "\u{E88E}" } else { "\u{EDA2}" };
             let name = format!("{} ({})", drive.label, name_of(&drive.path));
-            places.push((symbol, name, Place::Folder(drive.path.clone()), Some(drive.clone())));
+            let tint = if drive.removable { Tint::Orange } else { Tint::Sky };
+            places.push((symbol, name, Place::Folder(drive.path.clone()), Some(drive.clone()), tint));
         }
         let here = self.tab().place.clone();
         let hot = self.hot.clone();
@@ -611,7 +623,7 @@ impl Files {
         let bottom = c.height - 52.0 * d;
         side_glow(c);
         let first_drive = places.iter().position(|p| p.3.is_some());
-        for (i, (symbol, name, place, drive)) in places.iter().enumerate() {
+        for (i, (symbol, name, place, drive, tint)) in places.iter().enumerate() {
             if i > 0 && (i == 1 || Some(i) == first_drive || i == 1 + self.known.len()) {
                 page.y += 9.0 * d;
             }
@@ -627,7 +639,7 @@ impl Files {
                 // the highlight goes around the bar too
                 c.round_box(area, 9.0, t.raised, c.fade("drive", area, open));
             }
-            page.side_item(row, &TabItem { symbol, name, open, action: hit })?;
+            page.side_item_in(row, &TabItem { symbol, name, open, action: hit }, t.tint(*tint))?;
             if hot {
                 c.light("side", (0.0, 0.0), area, 9.0);
             }
@@ -635,7 +647,7 @@ impl Files {
                 let used = 1.0 - drive.free as f32 / drive.total.max(1) as f32;
                 let bar = rect(area.left + 42.0 * d, area.top + 33.0 * d, area.right - 12.0 * d, area.top + 37.0 * d);
                 c.round_box(bar, 2.0, t.line, 1.0);
-                page.bar(bar, used, if used > 0.92 { t.bad } else { t.accent });
+                page.bar(bar, used, colours::used(&t, used));
             }
             if let Some(folder) = place.folder() {
                 self.drops.areas.lock().unwrap().push((area, 9.0, folder.into()));
@@ -647,7 +659,11 @@ impl Files {
         let bin = TabItem { symbol: "\u{E74D}", name: crate::bin::NAME, open, action: Hit::Go(Place::Bin) };
         // nothing in the bin can be opened, so while a file is chosen for another program this has its place
         let own = TabItem { symbol: "\u{E8A7}", name: "Windows’ own", open: false, action: Hit::WindowsDialog };
-        page.side_item(foot, if self.pick.is_some() { &own } else { &bin })?;
+        if self.pick.is_some() {
+            page.side_item(foot, &own)?;
+        } else {
+            page.side_item_in(foot, &bin, t.tint(Tint::Red))?;
+        }
         self.spots.extend(page.spots);
         Ok(())
     }
@@ -668,8 +684,9 @@ impl Files {
             let card = rect(x, top, x + width, top + 60.0 * d);
             self.card(c, card, Hit::Go(Place::Folder(path.clone())), &path);
             let chip = rect(x + 12.0 * d, top + 12.0 * d, x + 48.0 * d, top + 48.0 * d);
-            c.round_box(chip, 10.0, t.accent, 0.16);
-            c.symbol(symbol, chip, 17.0, t.accent)?;
+            let colour = t.tint(colours::known(name));
+            c.round_box(chip, 10.0, colour, 0.18);
+            c.symbol(symbol, chip, 17.0, colour)?;
             let words = rect(x + 60.0 * d, top, card.right - 8.0 * d, card.bottom);
             c.line_in(name, words, 14.0, true, Align::Left, t.text)?;
         }
@@ -685,12 +702,16 @@ impl Files {
             self.card(c, card, Hit::Go(Place::Folder(drive.path.clone())), &drive.path);
             let words = |from: f32, to: f32| rect(x + 16.0 * d, top + from * d, card.right - 16.0 * d, top + to * d);
             let name = format!("{} ({})", drive.label, name_of(&drive.path));
-            c.line_in(&name, words(10.0, 32.0), 14.0, true, Align::Left, t.text)?;
+            let (symbol, tint) = if drive.removable { ("\u{E88E}", Tint::Orange) } else { ("\u{EDA2}", Tint::Sky) };
+            let mut line = words(10.0, 32.0);
+            c.symbol(symbol, rect(line.left, line.top, line.left + 20.0 * d, line.bottom), 16.0, t.tint(tint))?;
+            line.left += 30.0 * d;
+            c.line_in(&name, line, 14.0, true, Align::Left, t.text)?;
             let used = 1.0 - drive.free as f32 / drive.total.max(1) as f32;
             c.round_box(words(40.0, 48.0), 4.0, t.raised, 1.0);
             let bar = words(40.0, 48.0);
             let filled = rect(bar.left, bar.top, bar.left + (bar.right - bar.left) * used, bar.bottom);
-            c.round_box(filled, 4.0, if used > 0.92 { t.bad } else { t.accent }, 1.0);
+            c.round_box(filled, 4.0, colours::used(&t, used), 1.0);
             let free = format!("{} free of {}", text::size(drive.free), text::size(drive.total));
             c.line_in(&free, words(54.0, 76.0), 13.0, false, Align::Left, t.dim)?;
         }
@@ -716,7 +737,7 @@ impl Files {
         let mut columns = Vec::new();
         for (column, width, least) in [
             (Column::Size, 92.0, 0.0),
-            (Column::Kind, 104.0, if searching { 860.0 } else { 620.0 }),
+            (Column::Kind, 118.0, if searching { 860.0 } else { 620.0 }),
             (Column::Modified, 144.0, 460.0),
         ] {
             if room >= least {
@@ -942,7 +963,14 @@ impl Files {
                     c.line_in(&item.name, name, 13.0, false, Align::Left, ink)?;
                 }
                 Column::Modified => c.line_in(&text::date(item.modified), cell, 12.5, false, Align::Left, t.dim)?,
-                Column::Kind => c.line_in(&item.kind(), cell, 12.5, false, Align::Left, t.dim)?,
+                Column::Kind => {
+                    let (x, y, r) = (cell.left + 3.5 * d, (cell.top + cell.bottom) / 2.0, 3.5 * d);
+                    if let Some(tint) = colours::kind(&item) {
+                        c.round_box(rect(x - r, y - r, x + r, y + r), 3.5, t.tint(tint), strength);
+                    }
+                    let words = rect(cell.left + 15.0 * d, cell.top, cell.right, cell.bottom);
+                    c.line_in(&item.kind(), words, 12.5, false, Align::Left, t.dim)?;
+                }
                 Column::Size => {
                     let size = item.size.map(text::size).unwrap_or_default();
                     c.line_in(&size, cell, 12.5, false, Align::Right, t.dim)?;

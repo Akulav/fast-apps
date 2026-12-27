@@ -64,6 +64,20 @@ pub struct Theme {
     pub heart: u32,
 }
 
+/// A little colour to tell things apart at a glance: symbols and dots, never text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tint {
+    Blue,
+    Sky,
+    Teal,
+    Green,
+    Yellow,
+    Orange,
+    Red,
+    Pink,
+    Violet,
+}
+
 pub const DARK: Theme = Theme {
     dark: true,
     background: 0x0a0c11,
@@ -95,6 +109,21 @@ pub const LIGHT: Theme = Theme {
 };
 
 impl Theme {
+    pub fn tint(&self, tint: Tint) -> u32 {
+        let (dark, light) = match tint {
+            Tint::Blue => (0x6aa5ff, 0x2563d9),
+            Tint::Sky => (0x4fc3f7, 0x0a76a8),
+            Tint::Teal => (0x45cfc0, 0x0b7a70),
+            Tint::Green => (0x4fd18b, 0x0f7f50),
+            Tint::Yellow => (0xf4cc52, 0x946b00),
+            Tint::Orange => (0xffab5c, 0xb75608),
+            Tint::Red => (0xff7d7d, 0xc42b2b),
+            Tint::Pink => (0xff86b3, 0xbf2f74),
+            Tint::Violet => (0xb794ff, 0x7a45d6),
+        };
+        if self.dark { dark } else { light }
+    }
+
     pub fn current() -> Theme {
         let dark = match Choice::load() {
             Choice::Dark => true,
@@ -159,6 +188,12 @@ mod tests {
             assert!(contrast(t.on_accent, t.accent) >= 4.5);
             for ink in [t.good, t.bad] {
                 assert!(contrast(ink, t.surface) >= 4.5);
+            }
+            use Tint::*;
+            for tint in [Blue, Sky, Teal, Green, Yellow, Orange, Red, Pink, Violet] {
+                for behind in [t.background, t.surface, t.raised] {
+                    assert!(contrast(t.tint(tint), behind) >= 3.0, "{tint:?} on {behind:x}"); // for symbols
+                }
             }
         }
     }

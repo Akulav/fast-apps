@@ -129,6 +129,12 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
 
     /// A line of a side bar: a symbol and a name.
     pub fn side_item(&mut self, area: Rect, item: &TabItem<A>) -> Result<()> {
+        let t = self.canvas.theme;
+        self.side_item_in(area, item, if item.open { t.accent } else { t.dim })
+    }
+
+    /// The same with a symbol in a colour of its own.
+    pub fn side_item_in(&mut self, area: Rect, item: &TabItem<A>, colour: u32) -> Result<()> {
         let (d, t, c) = (self.d(), self.canvas.theme, self.canvas);
         if self.is_hot(&item.action) {
             c.light(SIDE, (0.0, 0.0), area, 9.0);
@@ -137,7 +143,7 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
         c.round_box(area, 9.0, t.raised, open);
         let ink = if item.open { t.text } else { t.dim };
         let symbol = rect(area.left + 4.0 * d, area.top, area.left + 36.0 * d, area.bottom);
-        c.symbol(item.symbol, symbol, 15.0, if item.open { t.accent } else { ink })?;
+        c.symbol(item.symbol, symbol, 15.0, colour)?;
         let name = rect(area.left + 42.0 * d, area.top, area.right - 6.0 * d, area.bottom);
         c.line_in(item.name, name, 14.0, item.open, Align::Left, ink)?;
         self.spots.push((area, item.action.clone()));

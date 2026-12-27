@@ -31,6 +31,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use edit::{Area, Grip};
 use fast_common::canvas::Image;
+use fast_common::menu;
 use fast_common::page::{self, Spot};
 use fast_common::theme::{self, Theme};
 use fast_common::update::{self, State};
@@ -98,22 +99,22 @@ enum Command {
 }
 
 /// The menu: `None` is a separator.
-const MENU: &[Option<(Command, PCWSTR)>] = &[
-    Some((Command::Open, w!("Open…\tCtrl+O"))),
-    Some((Command::Copy, w!("Copy\tCtrl+C"))),
-    Some((Command::ShowInFolder, w!("Show in folder\tE"))),
+const MENU: &[Option<(Command, &str, &str)>] = &[
+    Some((Command::Open, "Open…\tCtrl+O", "\u{E8E5}")),
+    Some((Command::Copy, "Copy\tCtrl+C", "\u{E8C8}")),
+    Some((Command::ShowInFolder, "Show in folder\tE", "\u{E838}")),
     None,
-    Some((Command::TurnRight, w!("Turn right\tR"))),
-    Some((Command::TurnLeft, w!("Turn left\tShift+R"))),
-    Some((Command::Crop, w!("Crop…\tC"))),
-    Some((Command::Save, w!("Save turned copy\tCtrl+S"))),
-    Some((Command::FullScreen, w!("Full screen\tF"))),
+    Some((Command::TurnRight, "Turn right\tR", "\u{E7AD}")),
+    Some((Command::TurnLeft, "Turn left\tShift+R", "\u{E7A7}")),
+    Some((Command::Crop, "Crop…\tC", "\u{E7A8}")),
+    Some((Command::Save, "Save turned copy\tCtrl+S", "\u{E74E}")),
+    Some((Command::FullScreen, "Full screen\tF", "\u{E740}")),
     None,
-    Some((Command::Delete, w!("Delete\tDel"))),
+    Some((Command::Delete, "Delete\tDel", "\u{E74D}")),
     None,
-    Some((Command::Details, w!("Details\tI"))),
-    Some((Command::Keys, w!("Keys\tF1"))),
-    Some((Command::Settings, w!("Settings…\tS"))),
+    Some((Command::Details, "Details\tI", "\u{E946}")),
+    Some((Command::Keys, "Keys\tF1", "\u{E765}")),
+    Some((Command::Settings, "Settings…\tS", "\u{E713}")),
 ];
 
 #[derive(Clone, Copy)]
@@ -1047,26 +1048,19 @@ fn toggle_fullscreen(hwnd: HWND) {
 }
 
 fn menu(hwnd: HWND, mut at: POINT) {
-    unsafe {
-        if at.x == -1 && at.y == -1 {
-            at = POINT { x: 24, y: 24 }; // opened with the keyboard
-            let _ = ClientToScreen(hwnd, &mut at);
-        }
-        let Ok(menu) = CreatePopupMenu() else { return };
-        for item in MENU {
-            let _ = match item {
-                Some((command, label)) => AppendMenuW(menu, MF_STRING, *command as usize, *label),
-                None => AppendMenuW(menu, MF_SEPARATOR, 0, None),
-            };
-        }
-        let about = HSTRING::from(format!("Version {VERSION}, made with ♥ by Akulav"));
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &about);
-        let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, None, hwnd, None).0 as usize;
-        let _ = DestroyMenu(menu);
-        if let Some((command, _)) = MENU.iter().flatten().find(|(c, _)| *c as usize == chosen) {
-            run(hwnd, *command);
-        }
+    if at.x == -1 && at.y == -1 {
+        at = POINT { x: 24, y: 24 }; // opened with the keyboard
+        let _ = unsafe { ClientToScreen(hwnd, &mut at) };
+    }
+    let item = |item: &Option<(Command, &str, &'static str)>| match *item {
+        Some((command, name, symbol)) => menu::Item::new(name, command).symbol(symbol),
+        None => menu::Item::line(),
+    };
+    let mut items: Vec<_> = MENU.iter().map(item).collect();
+    items.push(menu::Item::line());
+    items.push(menu::Item::info(format!("Version {VERSION}, made with ♥ by Akulav")));
+    if let Some(command) = menu::menu_at(hwnd, items, at) {
+        run(hwnd, command);
     }
 }
 
@@ -1083,6 +1077,9 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             });
         }
         return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+    }
+    if let Some(done) = menu::message(message, wparam, lparam) {
+        return done;
     }
     match message {
         WM_WAKE => {

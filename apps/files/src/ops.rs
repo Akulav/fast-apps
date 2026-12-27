@@ -684,6 +684,9 @@ pub fn full_menu(hwnd: HWND, files: &[PathBuf]) -> Result<()> {
         }
         let (newer, new): (Option<IContextMenu3>, Option<IContextMenu2>) = (offered.cast().ok(), offered.cast().ok());
         let hook = move |message: u32, wparam: WPARAM, lparam: LPARAM| {
+            if message == WM_ENTERIDLE {
+                return None; // not for other programs
+            }
             let mut result = Default::default();
             if let Some(menu) = &newer {
                 menu.HandleMenuMsg2(message, wparam, lparam, Some(&mut result)).ok()?;

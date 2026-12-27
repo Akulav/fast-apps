@@ -1,7 +1,7 @@
 //! Right-click menus. Windows opens, places and closes them and handles the keyboard; every line is painted here, in
 //! the colours of the app and with a symbol.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use windows::Win32::Foundation::*;
@@ -59,7 +59,7 @@ pub fn with_hook<R>(hook: Hook, show: impl FnOnce() -> R) -> R {
 
 /// For the window procedure: messages that belong to the open menu.
 pub fn message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
-    if !matches!(message, WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR) {
+    if !matches!(message, WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR | WM_ENTERIDLE) {
         return None;
     }
     HOOK.with_borrow(|h| h.as_ref()?(message, w, l))
@@ -103,12 +103,163 @@ const LIGHT: Colours = Colours {
     faint: 0xa0a0a0,
 };
 
-/// Round corners and a thin edge, as Windows 11 gives its own menus. Older ones refuse, and nothing happens.
+/// How round a menu is, and the line the mouse is on in it, at 96 dpi.
+const ROUND: f32 = 14.0;
+const ROUND_LINE: f32 = 9.0;
+/// Room for the shadow, and how far it falls.
+const SHADOW: f32 = 18.0;
+const FALLS: f32 = 4.0;
+
+/// The small round corners and the thin edge that Windows 11 gives its own menus. Older ones refuse, and nothing happens.
 fn shape(menu: HWND, edge: u32) {
     let (corners, edge) = (DWMWCP_ROUND, colour(edge));
     unsafe {
         let _ = DwmSetWindowAttribute(menu, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const corners).cast(), 4);
         let _ = DwmSetWindowAttribute(menu, DWMWA_BORDER_COLOR, (&raw const edge).cast(), 4);
+    }
+}
+
+/// How far a point is outside a box with round corners that starts at 0, 0. Inside it is less than nothing.
+fn away(x: f32, y: f32, size: (f32, f32), radius: f32) -> f32 {
+    let (x, y) = ((x - size.0 / 2.0).abs() - size.0 / 2.0 + radius, (y - size.1 / 2.0).abs() - size.1 / 2.0 + radius);
+    x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0) - radius
+}
+
+/// The rounder box behind a menu with its edge and shadow, as pixels with their transparency, and its size.
+fn paint_behind(menu: (i32, i32), d: f32, t: &Colours, shadow: f32) -> (i32, i32, Vec<u32>) {
+    let room = (SHADOW * d).round();
+    let (w, h) = (menu.0 + 2 * room as i32, menu.1 + 2 * room as i32);
+    let (size, radius, edge) = ((menu.0 as f32, menu.1 as f32), ROUND * d, d.round().max(1.0));
+    let mut pixels = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (x, y) = (x as f32 + 0.5 - room, y as f32 + 0.5 - room);
+            let far = away(x, y, size, radius);
+            let part = (0.5 - far).clamp(0.0, 1.0);
+            let dark = if part < 1.0 {
+                let falls = FALLS * d;
+                let near = (1.0 - (away(x, y - falls, size, radius) + falls) / room).clamp(0.0, 1.0);
+                shadow * near * near * (1.0 - part)
+            } else {
+                0.0
+            };
+            let rgb = mix(t.edge, t.behind, (0.5 - far - edge).clamp(0.0, 1.0));
+            let one = |shift: u32| (((rgb >> shift & 255) as f32 * part).round() as u32) << shift;
+            pixels.push((((part + dark) * 255.0).round() as u32) << 24 | one(16) | one(8) | one(0));
+        }
+    }
+    (w, h, pixels)
+}
+
+/// Windows can't make its menus rounder, only cut them, which leaves rough corners. So the menu is cut a little smaller,
+/// and this window right behind it shows the smooth edge and the shadow. Clicks go through it.
+struct Behind {
+    window: HWND,
+    menu: HWND,
+}
+
+impl Behind {
+    fn new(menu: HWND, look: &Look) -> Option<Behind> {
+        unsafe {
+            let mut area = RECT::default();
+            GetWindowRect(menu, &mut area).ok()?;
+            let (w, h) = (area.right - area.left, area.bottom - area.top);
+            if !(1..8192).contains(&w) || !(1..8192).contains(&h) {
+                return None;
+            }
+            let shadow = if look.theme.dark { 0.45 } else { 0.22 };
+            let (width, height, pixels) = paint_behind((w, h), look.d, &look.colours, shadow);
+
+            let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+            let window =
+                CreateWindowExW(style, w!("Static"), None, WS_POPUP, 0, 0, 0, 0, None, None, None, None).ok()?;
+            let behind = Behind { window, menu };
+
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height, // from the top
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+            if !bits.is_null() {
+                // it was made with this many pixels
+                std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u32>(), pixels.len());
+            }
+            let dc = CreateCompatibleDC(None);
+            let old = SelectObject(dc, bitmap.into());
+            let room = (SHADOW * look.d).round() as i32;
+            let (at, size) = (POINT { x: area.left - room, y: area.top - room }, SIZE { cx: width, cy: height });
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+                ..Default::default()
+            };
+            let (from, none) = (POINT::default(), COLORREF(0));
+            let shown = UpdateLayeredWindow(
+                window,
+                None,
+                Some(&at),
+                Some(&size),
+                Some(dc),
+                Some(&from),
+                none,
+                Some(&blend),
+                ULW_ALPHA,
+            );
+            SelectObject(dc, old);
+            let _ = DeleteDC(dc);
+            let _ = DeleteObject(bitmap.into());
+            shown.ok()?;
+            SetWindowPos(window, Some(menu), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)
+                .ok()?;
+
+            // inside the edge, so that its rough corners lie on the same colour
+            let (edge, round) = (look.d.round().max(1.0) as i32, (2.0 * ROUND * look.d) as i32);
+            let inner = CreateRoundRectRgn(edge, edge, w - edge + 1, h - edge + 1, round, round);
+            if SetWindowRgn(menu, Some(inner), true) == 0 {
+                let _ = DeleteObject(inner.into()); // otherwise it is Windows' now
+                return None;
+            }
+            Some(behind)
+        }
+    }
+}
+
+impl Behind {
+    /// Windows lays a hard shadow of its own under a menu, in a window right behind it.
+    fn hide_old_shadow(&self) {
+        let mut window = self.window;
+        for _ in 0..3 {
+            let Ok(next) = (unsafe { GetWindow(window, GW_HWNDNEXT) }) else { return };
+            let mut name = [0u16; 16];
+            let length = unsafe { GetClassNameW(next, &mut name) }.max(0) as usize;
+            let ours = unsafe { GetWindowThreadProcessId(next, None) == GetWindowThreadProcessId(self.window, None) };
+            if ours && String::from_utf16_lossy(&name[..length]) == "SysShadow" {
+                let _ = unsafe { ShowWindow(next, SW_HIDE) };
+                return;
+            }
+            window = next;
+        }
+    }
+}
+
+impl Drop for Behind {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.window);
+            // Windows may use the same window for the next menu
+            if IsWindow(Some(self.menu)).as_bool() {
+                SetWindowRgn(self.menu, None, false);
+            }
+        }
     }
 }
 
@@ -121,6 +272,8 @@ struct Look {
     symbols: HFONT,
     /// Room for the symbols, if there are any.
     indent: i32,
+    behind: RefCell<Option<Behind>>,
+    shaped: Cell<bool>,
 }
 
 impl Drop for Look {
@@ -195,6 +348,8 @@ impl Look {
             font: font(13.0, w!("Segoe UI")),
             symbols: font(15.0, w!("Segoe MDL2 Assets")),
             indent: if items.iter().any(|i| !i.symbol.is_empty()) { (28.0 * d) as i32 } else { 0 },
+            behind: RefCell::new(None),
+            shaped: Cell::new(false),
         }
     }
 
@@ -233,9 +388,7 @@ impl Look {
         let (width, height) = (at.right - at.left, at.bottom - at.top);
         let area = RECT { left: 0, top: 0, right: width, bottom: height };
         unsafe {
-            if item.itemData == 0 {
-                shape(WindowFromDC(item.hDC), t.edge);
-            }
+            self.shape(WindowFromDC(item.hDC));
             // first in memory, so that nothing flickers
             let dc = CreateCompatibleDC(Some(item.hDC));
             let bitmap = CreateCompatibleBitmap(item.hDC, width, height);
@@ -250,7 +403,7 @@ impl Look {
                 if item.itemState.0 & ODS_SELECTED.0 != 0 && !grey {
                     let (x, y) = (self.px(4.0), self.px(1.0));
                     let inner = RECT { left: x, top: y, right: width - x, bottom: height - y };
-                    round(dc, inner, 4.0 * self.d, t.hot, t.behind);
+                    round(dc, inner, ROUND_LINE * self.d, t.hot, t.behind);
                 }
                 SetBkMode(dc, TRANSPARENT);
                 let flags = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
@@ -287,6 +440,18 @@ impl Look {
         }
     }
 
+    /// Once, as soon as the menu's window is known.
+    fn shape(&self, menu: HWND) {
+        if menu.is_invalid() || self.shaped.replace(true) {
+            return;
+        }
+        let behind = Behind::new(menu, self);
+        if behind.is_none() {
+            shape(menu, self.colours.edge);
+        }
+        self.behind.replace(behind);
+    }
+
     /// The line a typed letter means, and if it is the only one with it.
     fn letter(&self, menu: HMENU, letter: char) -> Option<(usize, bool)> {
         let first = |l: &Line| char::decode_utf16(l.name.iter().copied()).next()?.ok()?.to_lowercase().next();
@@ -314,6 +479,14 @@ impl Look {
                 let what = if only { MNC_EXECUTE } else { MNC_SELECT };
                 return Some(LRESULT((what << 16) as isize | at as isize));
             }
+            // the menu is open and waits
+            WM_ENTERIDLE if w.0 == MSGF_MENU as usize => {
+                self.shape(HWND(l.0 as _));
+                if let Some(behind) = &*self.behind.borrow() {
+                    behind.hide_old_shadow();
+                }
+                return Some(LRESULT(0));
+            }
             _ => return None,
         }
         Some(LRESULT(1))
@@ -322,6 +495,13 @@ impl Look {
 
 /// Shows a menu at the mouse and waits for a choice. Only from `Cx::later`.
 pub fn menu<T>(hwnd: HWND, items: Vec<Item<T>>) -> Option<T> {
+    let mut at = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut at) };
+    menu_at(hwnd, items, at)
+}
+
+/// The same at another place on the screen.
+pub fn menu_at<T>(hwnd: HWND, items: Vec<Item<T>>, at: POINT) -> Option<T> {
     let look = Rc::new(Look::new(hwnd, &items));
     look.theme.apply_to_menus(); // its frame
     unsafe {
@@ -352,13 +532,36 @@ pub fn menu<T>(hwnd: HWND, items: Vec<Item<T>>) -> Option<T> {
             };
             let _ = InsertMenuItemW(menu, i as u32, true, &info);
         }
-        let mut at = POINT::default();
-        let _ = GetCursorPos(&mut at);
         let hook = move |message, w, l| look.message(message, w, l);
-        let flags = TPM_RETURNCMD | TPM_RIGHTBUTTON;
+        let flags = TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NOANIMATION; // at once, and drawn right into its window
         let chosen = with_hook(Box::new(hook), || TrackPopupMenu(menu, flags, at.x, at.y, None, hwnd, None).0 as usize);
         let _ = DestroyMenu(menu);
         let _ = DeleteObject(behind.into());
         items.into_iter().nth(chosen.checked_sub(1)?)?.value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn behind_a_menu() {
+        for d in [1.0, 1.25, 2.0] {
+            let (w, h, pixels) = paint_behind((200, 120), d, &DARK, 0.45);
+            assert_eq!(pixels.len(), (w * h) as usize);
+            let at = |x: i32, y: i32| pixels[(y * w + x) as usize];
+            let room = (SHADOW * d).round() as i32;
+            // the menu's colour in the middle and its edge around it
+            assert_eq!(at(w / 2, h / 2), 0xff00_0000 | DARK.behind);
+            assert_eq!(at(w / 2, room), 0xff00_0000 | DARK.edge);
+            // the shadow ends before the window does
+            for x in 0..w {
+                assert!(at(x, 0) >> 24 <= 2 && at(x, h - 1) >> 24 <= 2);
+            }
+            // the corner is round, and no colour is brighter than its transparency allows
+            assert!(at(room, room) >> 24 < 128);
+            assert!(pixels.iter().all(|p| (0..3).all(|i| p >> (8 * i) & 255 <= p >> 24)));
+        }
     }
 }

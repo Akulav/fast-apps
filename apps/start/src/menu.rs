@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 use fast_common::canvas::{Align, Canvas, Image, Rect, inset, inside, rect};
@@ -45,6 +46,8 @@ const SMALL: f32 = 34.0;
 const PLACE: f32 = 36.0;
 /// So many files are shown, chosen from so many.
 const FILES: usize = 7;
+/// Until the menu is really in front, news about other windows is not believed.
+const SETTLED: Duration = Duration::from_millis(250);
 const ASKED: u32 = 80;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -185,6 +188,7 @@ pub struct Menu {
     open: bool,
     /// When it was hidden last: a click that hid it must not open it again.
     hidden: Instant,
+    shown: Instant,
     view: View,
     all: Vec<Program>,
     read: Option<Instant>,
@@ -335,7 +339,7 @@ fn area(screen: RECT, work: RECT, button: Option<RECT>, d: f32) -> RECT {
 impl Menu {
     fn new(cx: Context, mode: Mode) -> Self {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        hooks::TASKS.store(crate::wants_tasks(), std::sync::atomic::Ordering::Relaxed);
+        hooks::TASKS.store(crate::wants_tasks(), Relaxed);
         let poster = cx.poster.clone();
         if mode == Mode::Stay {
             hooks::listen(move |heard| {
@@ -349,6 +353,7 @@ impl Menu {
         let mut menu = Menu {
             open: false,
             hidden: Instant::now(),
+            shown: Instant::now(),
             view: View::Home,
             all: Vec::new(),
             read: None,
@@ -406,7 +411,8 @@ impl Menu {
 
     fn show(&mut self, cx: Context, button: Option<RECT>) {
         (self.open, self.view, self.scroll, self.hot) = (true, View::Home, 0.0, None);
-        self.asked = Some(Instant::now());
+        hooks::OPEN.store(true, Relaxed);
+        (self.asked, self.shown) = (Some(Instant::now()), Instant::now());
         self.pressed = None;
         self.field = Field::default();
         self.files.clear();
@@ -423,7 +429,9 @@ impl Menu {
     }
 
     fn hide(&mut self, cx: Context) {
-        if std::mem::replace(&mut self.open, false) {
+        hooks::OPEN.store(false, Relaxed);
+        // whatever happened, what can be seen can be closed
+        if std::mem::replace(&mut self.open, false) || unsafe { IsWindowVisible(cx.hwnd) }.as_bool() {
             self.hidden = Instant::now();
             cx.later(|hwnd| {
                 let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
@@ -797,6 +805,15 @@ impl Menu {
         match message {
             Message::Heard(Heard::Tasks) => {
                 apps::TASKS.start::<&str>([]);
+                return;
+            }
+            Message::Heard(Heard::Outside) => return self.hide(cx),
+            Message::Heard(Heard::Other) => {
+                // news of what was in front before it opened can be late
+                let front = unsafe { GetForegroundWindow() };
+                if self.shown.elapsed() > SETTLED && !front.is_invalid() && !hooks::is_ours(front) {
+                    self.hide(cx);
+                }
                 return;
             }
             Message::Heard(heard) => {
@@ -1208,7 +1225,10 @@ impl App for Menu {
                 self.scroll = (self.scroll - by * 3.0 * SMALL * self.dpi).clamp(0.0, self.most);
                 cx.redraw();
             }
-            Event::Active(false) if self.mode == Mode::Stay => self.hide(cx),
+            // while it opens, Windows may take it back and forth: it is still in front then
+            Event::Active(false) if self.mode == Mode::Stay && unsafe { GetForegroundWindow() } != cx.hwnd => {
+                self.hide(cx);
+            }
             Event::Timer(1) => {
                 cx.stop_timer(1);
                 if !self.open {
