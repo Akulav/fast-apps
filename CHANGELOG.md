@@ -15,6 +15,7 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 ### Changed
 
 - Fast File Recovery writes its notes about a long search much less often, so that it doesn't wear out the drive they are on. Saving them no longer needs a copy of everything in memory.
+- Minimized windows are not drawn anymore, and every app keeps less text ready in memory.
 
 ### Fixed
 

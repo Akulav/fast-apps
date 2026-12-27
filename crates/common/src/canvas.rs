@@ -113,7 +113,7 @@ struct Laid {
 }
 
 /// More lines than on any screen. Beyond that those are dropped that are not on it.
-const LINES: usize = 1500;
+const LINES: usize = 600;
 
 /// What a kept line is, where it is not a line with an alignment.
 const MEASURED: u8 = 10;

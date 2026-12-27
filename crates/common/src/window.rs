@@ -514,7 +514,10 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         WM_PAINT => {
             // validate first: anything that changes while drawing asks for another WM_PAINT
             let _ = unsafe { ValidateRect(Some(hwnd), None) };
-            with(|r| r.paint());
+            // nobody sees a minimized window; WM_SIZE draws it once it is back
+            if !unsafe { IsIconic(hwnd) }.as_bool() {
+                with(|r| r.paint());
+            }
         }
         WM_ERASEBKGND => return LRESULT(1),
         WM_GETMINMAXINFO => {
