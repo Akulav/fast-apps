@@ -120,6 +120,8 @@ pub enum Choice {
     Document(String),
     Power(Power),
     Account,
+    /// Ctrl and this key, in the search.
+    Edit(VIRTUAL_KEY),
 }
 
 pub enum Message {
@@ -131,6 +133,8 @@ pub enum Message {
     User(Option<Pixels>),
     /// The answer to the question with this number.
     Files(u32, Vec<search::Item>),
+    /// What was typed for this question begins with something on a disk that exists.
+    Exists(u32, String),
     Chose(Choice, String),
 }
 
@@ -203,6 +207,7 @@ pub struct Menu {
     /// The number of the last question to the search service, and what it found.
     question: u32,
     files: Vec<search::Item>,
+    exists: Option<String>,
     lines: Vec<Line>,
     scroll: f32,
     /// How far it can be scrolled, known once it was drawn.
@@ -367,6 +372,7 @@ impl Menu {
             field: Field::default(),
             question: 0,
             files: Vec::new(),
+            exists: None,
             lines: Vec::new(),
             scroll: 0.0,
             most: 0.0,
@@ -416,6 +422,8 @@ impl Menu {
         self.pressed = None;
         self.field = Field::default();
         self.files.clear();
+        self.exists = None;
+        self.question = self.question.wrapping_add(1); // answers from last time are late
         self.pinned = load_pinned(); // the settings may have changed them
         self.arrange();
         self.refresh(cx);
@@ -433,6 +441,9 @@ impl Menu {
         // whatever happened, what can be seen can be closed
         if std::mem::replace(&mut self.open, false) || unsafe { IsWindowVisible(cx.hwnd) }.as_bool() {
             self.hidden = Instant::now();
+            if self.field.let_go() {
+                cx.release();
+            }
             cx.later(|hwnd| {
                 let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
             });
@@ -444,6 +455,11 @@ impl Menu {
         self.all.iter().find(|p| p.id == id)
     }
 
+    /// Is something typed? Spaces alone mean nothing.
+    fn searching(&self) -> bool {
+        !self.field.text().trim().is_empty()
+    }
+
     /// Makes the lines that are shown now.
     fn arrange(&mut self) {
         let typed = self.field.text();
@@ -453,15 +469,21 @@ impl Menu {
             let (command, arguments) = find::split_command(&typed);
             let found = find::programs(&self.all, &typed, shell::now(), if self.files.is_empty() { 9 } else { 6 });
             let pages = find::settings(&typed, 3);
+            // whoever writes down a place that exists means that, not an app with a similar name
+            let mut after = Vec::new();
+            let place = power::is_path(command) && self.runs(command);
+            let run = [Line::Heading("Run".into()), Line::Command(typed.trim().into())];
+            if place {
+                lines.extend(run);
+            } else if (found.is_empty() || !arguments.is_empty()) && self.runs(command) {
+                after.extend(run);
+            }
             if !found.is_empty() {
                 lines.push(Line::Heading("Apps".into()));
                 lines.extend(found.iter().filter_map(|p| at(p)).map(Line::Program));
             }
             // an app by its name is above already; with arguments, or without an app, it is a command
-            if (found.is_empty() || !arguments.is_empty()) && power::runs(command) {
-                lines.push(Line::Heading("Run".into()));
-                lines.push(Line::Command(typed.trim().into()));
-            }
+            lines.append(&mut after);
             if !pages.is_empty() {
                 lines.push(Line::Heading("Settings".into()));
                 lines.extend(pages.iter().map(|p| Line::Setting(p.0, p.2)));
@@ -501,10 +523,23 @@ impl Menu {
         self.lines = lines;
     }
 
+    fn runs(&self, command: &str) -> bool {
+        if power::is_path(command) { self.exists.as_deref() == Some(command) } else { power::runs(command) }
+    }
+
     fn typed(&mut self, cx: Context) {
         (self.scroll, self.view) = (0.0, View::Home);
         self.question = self.question.wrapping_add(1);
         let (number, query) = (self.question, self.field.text().trim().to_string());
+        let command = find::split_command(&query).0.to_string();
+        if power::is_path(&command) && !self.runs(&command) {
+            let poster = cx.poster.clone();
+            std::thread::spawn(move || {
+                if power::runs(&command) {
+                    poster.post(Message::Exists(number, command));
+                }
+            });
+        }
         if query.chars().count() < 2 || !crate::wants_files() {
             self.files.clear();
         } else {
@@ -519,7 +554,7 @@ impl Menu {
                     .into_iter()
                     .filter(|i| !["\\Start Menu\\", "\\WinSxS\\"].iter().any(|p| i.path.contains(p)))
                     .collect();
-                items.sort_by_key(|i| find::is_inner(&i.path));
+                items.sort_by_cached_key(|i| find::is_inner(&i.path));
                 Message::Files(number, items)
             });
         }
@@ -529,8 +564,17 @@ impl Menu {
 
     /// Enter opens the best one.
     fn choose_first(&mut self) {
-        self.hot = if self.field.is_empty() { None } else { self.lines.iter().find_map(|l| self.hit_of(l)) };
+        self.hot = if !self.searching() { None } else { self.lines.iter().find_map(|l| self.hit_of(l)) };
         self.chosen = true;
+    }
+
+    /// Something more was found. What the user chose stays chosen.
+    fn found(&mut self) {
+        let first = self.lines.iter().find_map(|l| self.hit_of(l));
+        self.arrange();
+        if self.hot.is_none() || self.hot == first {
+            self.choose_first();
+        }
     }
 
     fn hit_of(&self, line: &Line) -> Option<Hit> {
@@ -590,7 +634,10 @@ impl Menu {
                 });
             }
             Hit::MoreFiles => {
-                apps::FILES.start(["--find", self.field.text().trim()]);
+                let words = self.field.text();
+                aside(move || {
+                    apps::FILES.start(["--find", words.trim()]);
+                });
             }
             Hit::Place(Place::Recent) => {
                 let item = |d: &Document| Item::new(d.name.replace('&', "&&"), Choice::Document(d.path.clone()));
@@ -681,6 +728,7 @@ impl Menu {
                 ];
                 (path.clone(), items)
             }
+            Hit::Search => (String::new(), self.field.menu(Choice::Edit)),
             _ => return,
         };
         let poster = cx.poster.clone();
@@ -727,6 +775,12 @@ impl Menu {
             Choice::Document(path) => aside(move || programs::open(&path, "", false)),
             Choice::Power(power) => aside(move || power::run(power)),
             Choice::Account => aside(|| programs::open("ms-settings:yourinfo", "", false)),
+            Choice::Edit(key) => {
+                if self.field.edit(key) == Edited::Text {
+                    self.typed(cx);
+                }
+                return cx.redraw();
+            }
         }
         self.hide(cx);
     }
@@ -741,7 +795,7 @@ impl Menu {
     fn step(&mut self, back: bool) {
         let list: Vec<Spot<Hit>> = {
             let mut hits: Vec<Hit> = self.lines.iter().filter_map(|l| self.hit_of(l)).collect();
-            if self.field.is_empty() {
+            if !self.searching() {
                 hits.push(if self.view == View::All { Hit::Back } else { Hit::AllPrograms });
             }
             hits.into_iter().map(|h| (Rect::default(), h)).collect()
@@ -758,6 +812,9 @@ impl Menu {
     fn key(&mut self, cx: Context, key: Key) {
         match key.code {
             VK_ESCAPE if !self.field.is_empty() => {
+                if self.field.let_go() {
+                    cx.release();
+                }
                 self.field = Field::default();
                 self.typed(cx);
             }
@@ -767,7 +824,9 @@ impl Menu {
             VK_UP => self.step(true),
             VK_DOWN => self.step(false),
             VK_TAB => {
-                self.hot = page::next_spot(&self.spots, self.hot.as_ref(), key.shift);
+                // the search has the keyboard anyway
+                let spots: Vec<_> = self.spots.iter().filter(|s| s.1 != Hit::Search).cloned().collect();
+                self.hot = page::next_spot(&spots, self.hot.as_ref(), key.shift);
                 self.chosen = true;
             }
             VK_RIGHT if self.field.is_empty() => {
@@ -804,8 +863,9 @@ impl Menu {
     fn receive(&mut self, cx: Context, message: Message) {
         match message {
             Message::Heard(Heard::Tasks) => {
-                apps::TASKS.start::<&str>([]);
-                return;
+                return aside(|| {
+                    apps::TASKS.start::<&str>([]);
+                });
             }
             Message::Heard(Heard::Outside) => return self.hide(cx),
             Message::Heard(Heard::Other) => {
@@ -845,12 +905,15 @@ impl Menu {
                 if number != self.question {
                     return; // something else was typed meanwhile
                 }
-                let first = self.lines.iter().find_map(|l| self.hit_of(l));
                 self.files = files;
-                self.arrange();
-                if self.hot.is_none() || self.hot == first {
-                    self.choose_first();
+                self.found();
+            }
+            Message::Exists(number, command) => {
+                if number != self.question {
+                    return;
                 }
+                self.exists = Some(command);
+                self.found();
             }
             Message::Chose(choice, id) => return self.chose(cx, choice, id),
         }
@@ -876,7 +939,7 @@ impl Menu {
 
     fn paint_line(&self, c: &Canvas, k: &Colours, line: &Line, area: Rect, spots: &mut Vec<Spot<Hit>>) -> Result<()> {
         let d = c.dpi;
-        let home = self.field.is_empty() && self.view == View::Home;
+        let home = !self.searching() && self.view == View::Home;
         let hit = self.hit_of(line);
         if let Some(hit) = &hit {
             self.light(c, hit, inset(area, 1.0 * d));
@@ -947,7 +1010,7 @@ impl Menu {
 
     fn paint_list(&mut self, c: &Canvas, k: &Colours, area: Rect, spots: &mut Vec<Spot<Hit>>) -> Result<()> {
         let d = c.dpi;
-        let home = self.field.is_empty() && self.view == View::Home;
+        let home = !self.searching() && self.view == View::Home;
         let height = |l: &Line| match l {
             Line::Heading(_) => 26.0 * d,
             Line::Separator => 9.0 * d,
@@ -1020,7 +1083,7 @@ impl Menu {
         c.glow("start", (0.0, 0.0), Look { rgb: k.hover, alpha: 1.0, line: false, bouncy: false });
 
         let mut spots = Vec::new();
-        let searching = !self.field.is_empty();
+        let searching = self.searching();
         let (pad, strip) = (PAD * d, panel.bottom - STRIP * d);
         let split = panel.left + COLUMN * d;
         let mut list =
@@ -1135,9 +1198,7 @@ impl App for Menu {
             self.user = c.image(w, h, &data).ok();
         }
         if !self.open {
-            // hidden: only what the graphics card needs is let go
-            c.rest();
-            return Ok(());
+            return Ok(()); // hidden
         }
         self.paint(c)?;
         if let Some(asked) = self.asked.take()
@@ -1158,6 +1219,7 @@ impl App for Menu {
     fn event(&mut self, event: Event<Message>, cx: &Cx<Message>) {
         match event {
             Event::Key(key) => self.key(cx, key),
+            Event::Char(' ') if self.field.is_empty() => {}
             Event::Char(letter) => {
                 if self.field.typed(letter) {
                     self.typed(cx);
@@ -1168,6 +1230,9 @@ impl App for Menu {
                 if std::mem::replace(&mut self.mouse, (x, y)) == (x, y) {
                     return;
                 }
+                if self.field.drag(x) {
+                    return cx.redraw();
+                }
                 if let Some(at) = self.line.drag(y) {
                     self.scroll = at * self.most;
                     return cx.redraw();
@@ -1175,7 +1240,8 @@ impl App for Menu {
                 if self.line.point(x, y) {
                     cx.redraw();
                 }
-                let hot = page::hit(&self.spots, x, y).filter(|_| !self.line.is_hot());
+                // over the search, what Enter opens stays chosen
+                let hot = page::hit(&self.spots, x, y).filter(|h| !self.line.is_hot() && *h != Hit::Search);
                 if hot != self.hot && hot.is_some() {
                     self.hot = hot;
                     cx.redraw();
@@ -1185,11 +1251,11 @@ impl App for Menu {
                 if self.line.point(-1.0, -1.0) {
                     cx.redraw();
                 }
-                if self.field.is_empty() && self.hot.take().is_some() {
+                if !self.searching() && self.hot.take().is_some() {
                     cx.redraw();
                 }
             }
-            Event::Down { button: Button::Left, x, y, .. } => {
+            Event::Down { button: Button::Left, x, y, double } => {
                 let picture = self.spots.iter().any(|s| s.1 == Hit::User && inside(&s.0, x, y));
                 if !inside(&self.panel, x, y) && !picture {
                     return self.hide(cx); // a click next to it
@@ -1200,13 +1266,19 @@ impl App for Menu {
                     return cx.redraw();
                 }
                 self.pressed = page::hit(&self.spots, x, y);
+                if self.pressed == Some(Hit::Search) {
+                    self.field.press(x, double, unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0);
+                    cx.capture();
+                    cx.redraw();
+                }
             }
-            Event::Up { button: Button::Left, .. } if self.line.let_go() => {
+            Event::Up { button: Button::Left, .. } if self.line.let_go() | self.field.let_go() => {
                 cx.release();
                 cx.redraw();
             }
             Event::Lost => {
                 self.line.let_go();
+                self.field.let_go();
             }
             Event::Up { button: Button::Left, x, y } => {
                 let pressed = self.pressed.take();
@@ -1232,7 +1304,7 @@ impl App for Menu {
             Event::Timer(1) => {
                 cx.stop_timer(1);
                 if !self.open {
-                    cx.redraw(); // `draw` lets go of what isn't needed
+                    cx.later(|_| window::rest());
                 }
             }
             Event::Message(message) => self.receive(cx, message),

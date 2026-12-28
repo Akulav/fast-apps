@@ -62,12 +62,17 @@ pub fn user() -> Option<String> {
     }
 }
 
+/// Is it written as a place on a disk? Looking there can take seconds, if the disk sleeps or is in the network.
+pub fn is_path(command: &str) -> bool {
+    command.contains(['\\', '/']) || command.ends_with(':')
+}
+
 /// Can this be started, as in Windows' Run window: a program Windows finds by its name, or something that exists?
 pub fn runs(command: &str) -> bool {
     if command.len() < 2 {
         return false;
     }
-    if command.contains(['\\', '/']) || command.ends_with(':') {
+    if is_path(command) {
         return Path::new(command).is_absolute() && Path::new(command).exists();
     }
     let mut path = [0u16; 1024];

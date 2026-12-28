@@ -24,7 +24,7 @@ use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDR
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, Result};
 
-use crate::canvas::{Canvas, Rect, inside, rect};
+use crate::canvas::{self, Canvas, Rect, inside, rect};
 pub use crate::menu::{Item, menu};
 use crate::theme::{self, Theme};
 use crate::{menu, registry};
@@ -490,6 +490,13 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> u32 {
     }
 }
 
+/// Is the mouse where text can be written?
+fn over_text(hwnd: HWND) -> bool {
+    let mut at = POINT::default();
+    let known = unsafe { GetCursorPos(&mut at).is_ok() && ScreenToClient(hwnd, &mut at).as_bool() };
+    known && with(|r| r.canvas().is_writable(at.x as f32, at.y as f32)).unwrap_or(false)
+}
+
 /// The window's buttons follow the mouse. True if one of them is meant.
 fn over_button(code: u32) -> bool {
     let button = matches!(code, HTMINBUTTON | HTMAXBUTTON | HTCLOSE);
@@ -607,11 +614,13 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             return other();
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
+            // Windows makes Ctrl and Alt out of AltGr, which writes letters: ą is neither Ctrl+A nor Alt+A
+            let (ctrl, alt) = (down(VK_CONTROL), down(VK_MENU));
             let key = Key {
                 code: VIRTUAL_KEY(wparam.0 as u16),
-                ctrl: down(VK_CONTROL),
+                ctrl: ctrl && !alt,
                 shift: down(VK_SHIFT),
-                alt: message == WM_SYSKEYDOWN && down(VK_MENU),
+                alt: alt && !ctrl,
             };
             dispatch(hwnd, Event::Key(key));
             // Alt+F4 and Alt+Space. A window that waits hidden isn't ended by them.
@@ -668,6 +677,18 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             unsafe { SetCursor(None) };
             return LRESULT(1);
         }
+        WM_SETCURSOR if lparam.0 as u32 & 0xffff == HTCLIENT && over_text(hwnd) => {
+            unsafe { SetCursor(LoadCursorW(None, IDC_IBEAM).ok()) };
+            return LRESULT(1);
+        }
+        // the caret is only there while the window has the keyboard
+        WM_SETFOCUS | WM_KILLFOCUS => {
+            with(|r| {
+                r.canvas().wake_caret();
+                r.cx_redraw();
+            });
+            return other();
+        }
         WM_DROPFILES => {
             let drop = HDROP(wparam.0 as _);
             let count = unsafe { DragQueryFileW(drop, u32::MAX, None) };
@@ -687,6 +708,11 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
                 // opened again from the taskbar: it stays
                 let _ = unsafe { KillTimer(Some(hwnd), WAIT) };
             }
+        }
+        WM_TIMER if wparam.0 == canvas::BLINK => {
+            // drawing starts it again, if the caret is still there
+            let _ = unsafe { KillTimer(Some(hwnd), canvas::BLINK) };
+            redraw();
         }
         WM_TIMER => dispatch(hwnd, Event::Timer(wparam.0)),
         WM_CLOSE => {
@@ -813,6 +839,12 @@ pub fn to_front(hwnd: HWND) {
             }
         }
     }
+}
+
+/// Lets go of what a hidden window doesn't need. Windows has nothing drawn in it, so this can't wait for that. Only from
+/// `Cx::later`.
+pub fn rest() {
+    with(|r| r.canvas().rest());
 }
 
 /// Shows such a window at a place on the screen, already drawn, and gives it the keyboard. Only from `Cx::later`.

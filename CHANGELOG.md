@@ -4,6 +4,18 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+### Changed
+
+- The search in Fast Start is a real text field: the caret blinks and goes where you click, the mouse becomes a text cursor, dragging selects, two clicks take a word and three everything, and a right click offers cut, copy and paste. All but the right click also work in the fields of Fast Files, Fast Task Manager and Fast File Recovery.
+
+### Fixed
+
+- Letters written with AltGr, such as ą or ă, no longer select, copy or replace what is in a text field.
+- A text that is longer than its field no longer jumps when you click into it.
+- Fast Start: with the mouse over the search, Enter opens the first thing that was found again. Typing only a space no longer makes Enter open a pinned app.
+- Fast Start: a path that exists, such as `C:\Windows`, comes first, also when an app has a similar name.
+- Fast Start no longer stops for a moment when you type a path on a network drive or a sleeping disk.
+
 ## [2.5.2] - 2026-12-27
 
 ### Changed

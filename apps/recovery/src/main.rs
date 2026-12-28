@@ -775,6 +775,9 @@ impl Recovery {
         if self.typing && self.section.is_none() && self.card.is_none() {
             match key.code {
                 VK_ESCAPE if !self.field.is_empty() => {
+                    if self.field.let_go() {
+                        cx.release();
+                    }
                     self.field = Field::new("");
                     self.look_up(cx);
                 }
@@ -1017,6 +1020,9 @@ impl App for Recovery {
                 if self.held.is_some() {
                     return self.drag(cx);
                 }
+                if self.field.drag(x) {
+                    return cx.redraw();
+                }
                 self.point(cx);
             }
             Event::Leave => {
@@ -1046,6 +1052,12 @@ impl App for Recovery {
                                 cx.capture();
                                 self.drag(cx);
                             }
+                            Some(Hit::Field) => {
+                                self.typing = true;
+                                self.field.press(x, double, shift());
+                                cx.capture();
+                                cx.redraw();
+                            }
                             Some(Hit::Row(row)) if double => self.tick_row(cx, row, false),
                             Some(hit) => self.press(cx, hit, shift()),
                             None => cx.redraw(),
@@ -1055,8 +1067,11 @@ impl App for Recovery {
                 }
             }
             Event::Up { button: Button::Right, .. } if self.section.is_none() => self.menu(cx),
-            Event::Up { button: Button::Left, .. } if self.held.take().is_some() => cx.release(),
-            Event::Lost => self.held = None,
+            Event::Up { button: Button::Left, .. } if self.held.take().is_some() | self.field.let_go() => cx.release(),
+            Event::Lost => {
+                self.held = None;
+                self.field.let_go();
+            }
             Event::Wheel { by, .. } if self.screen == Screen::Found => {
                 self.scroll = self.wheel.scroll(by, self.scroll, self.list.rows.len(), self.rows);
                 cx.redraw();

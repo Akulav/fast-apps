@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -15,8 +15,10 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconFromResourceEx, DestroyIcon, LR_DEFAULTCOLOR, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    CreateIconFromResourceEx, DestroyIcon, GetCaretBlinkTime, LR_DEFAULTCOLOR, SPI_GETCLIENTAREAANIMATION, SetTimer,
+    SystemParametersInfoW,
 };
 use windows::core::{BOOL, Interface, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
@@ -138,6 +140,19 @@ const LINES: usize = 600;
 const MEASURED: u8 = 10;
 const SYMBOL: u8 = 11;
 
+/// The window's timer for the next blink of the caret.
+pub const BLINK: usize = 0xFA58;
+/// A caret that nothing happens to stops blinking after this, as Windows' own do: an idle window draws nothing.
+const BLINKS: Duration = Duration::from_secs(5);
+
+/// Can a caret be seen that has been where it is for so long, and when does that change? `half`: how long it is there
+/// and how long it is gone, None if it shouldn't blink.
+fn blink(since: Duration, half: Option<Duration>) -> (bool, Option<Duration>) {
+    let Some(half) = half.filter(|h| !h.is_zero() && since < BLINKS) else { return (true, None) };
+    let times = (since.as_nanos() / half.as_nanos()) as u32;
+    (times.is_multiple_of(2), Some(half * (times + 1) - since))
+}
+
 /// Something between two states, and the frame it was last seen in.
 struct Kept<T> {
     value: T,
@@ -160,6 +175,12 @@ pub struct Canvas {
     again: Cell<bool>,
     /// Animations are turned off in Windows.
     still: Cell<bool>,
+    /// Where text can be written in this frame: the mouse looks different there.
+    writable: RefCell<Vec<Rect>>,
+    /// The caret as it was last drawn, and since when it is like that.
+    caret: Cell<Option<(u64, Instant)>>,
+    /// When it blinks next.
+    blink: Cell<Option<Duration>>,
     pub context: ID2D1DeviceContext,
     pub swapchain: IDXGISwapChain1,
     /// What puts a see-through window on the screen. Has to stay as long as the window.
@@ -262,6 +283,9 @@ impl Canvas {
                 late: Default::default(),
                 again: Default::default(),
                 still: Default::default(),
+                writable: Default::default(),
+                caret: Default::default(),
+                blink: Default::default(),
                 context,
                 swapchain,
                 composed,
@@ -357,6 +381,7 @@ impl Canvas {
         self.still.set(!on.as_bool());
         self.again.set(false);
         self.before.borrow_mut().clear();
+        self.writable.borrow_mut().clear();
         unsafe {
             self.context.BeginDraw();
             self.context.SetTransform(&Matrix3x2::identity());
@@ -377,6 +402,7 @@ impl Canvas {
             return false;
         }
         self.again.set(true);
+        self.writable.borrow_mut().clear();
         unsafe {
             self.context.SetTransform(&Matrix3x2::identity());
             let solid = if self.composed.is_some() { 0.0 } else { 1.0 };
@@ -407,6 +433,9 @@ impl Canvas {
         if self.moving.get() {
             let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
         }
+        if let Some(next) = self.blink.take() {
+            unsafe { SetTimer(Some(self.hwnd), BLINK, next.as_millis() as u32 + 1, None) };
+        }
         unsafe {
             self.context.EndDraw(None, None)?;
             self.swapchain.Present(1, DXGI_PRESENT(0)).ok()
@@ -424,6 +453,39 @@ impl Canvas {
     pub fn paint(&self, rgb: u32, a: f32) -> &ID2D1SolidColorBrush {
         unsafe { self.brush.SetColor(&self.color(rgb, a)) };
         &self.brush
+    }
+
+    // ---- writing ----
+
+    /// Text can be written here.
+    pub fn writable(&self, area: Rect) {
+        self.writable.borrow_mut().push(area);
+    }
+
+    pub fn is_writable(&self, x: f32, y: f32) -> bool {
+        self.writable.borrow().iter().any(|r| inside(r, x, y))
+    }
+
+    /// Should the caret be drawn now? It blinks, and starts over whenever `what`, the text and the place in it, changes.
+    /// There is none in a window without the keyboard.
+    pub fn caret(&self, what: impl Hash) -> bool {
+        if unsafe { GetFocus() } != self.hwnd {
+            return false;
+        }
+        let mut hash = DefaultHasher::new();
+        what.hash(&mut hash);
+        let what = hash.finish();
+        let since = self.caret.get().filter(|c| c.0 == what).map_or_else(Instant::now, |c| c.1);
+        self.caret.set(Some((what, since)));
+        let half = Some(unsafe { GetCaretBlinkTime() }).filter(|t| *t != u32::MAX);
+        let (there, next) = blink(since.elapsed(), half.map(|t| Duration::from_millis(t as u64)));
+        self.blink.set(next);
+        there
+    }
+
+    /// The window got the keyboard: the caret begins to blink again.
+    pub fn wake_caret(&self) {
+        self.caret.set(None);
     }
 
     // ---- highlights ----
@@ -806,4 +868,23 @@ pub fn metrics(layout: &IDWriteTextLayout) -> Result<DWRITE_TEXT_METRICS> {
     let mut metrics = DWRITE_TEXT_METRICS::default();
     unsafe { layout.GetMetrics(&mut metrics)? };
     Ok(metrics)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blinking() {
+        let ms = Duration::from_millis;
+        let half = Some(ms(500));
+        assert_eq!(blink(ms(0), half), (true, Some(ms(500))));
+        assert_eq!(blink(ms(499), half), (true, Some(ms(1))));
+        assert_eq!(blink(ms(500), half), (false, Some(ms(500))));
+        assert_eq!(blink(ms(1200), half), (true, Some(ms(300))));
+        // it comes to rest, and can be seen then
+        assert_eq!(blink(BLINKS, half), (true, None));
+        // turned off in Windows
+        assert_eq!((blink(ms(700), None), blink(ms(700), Some(ms(0)))), ((true, None), (true, None)));
+    }
 }

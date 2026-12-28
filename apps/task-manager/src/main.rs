@@ -824,6 +824,9 @@ impl Tasks {
             }
             VK_TAB => self.hot = page::next_spot(&self.spots, self.hot.as_ref(), key.shift),
             VK_ESCAPE if !self.filter.is_empty() => {
+                if self.filter.let_go() {
+                    cx.release();
+                }
                 self.filter = Field::default();
                 self.filtered();
             }
@@ -985,6 +988,9 @@ impl App for Tasks {
             }
             Event::Move(x, y) => {
                 self.mouse = (x, y);
+                if self.filter.drag(x) {
+                    return cx.redraw();
+                }
                 if let Some(at) = self.line.drag(y) {
                     self.scroll.to(at);
                     return cx.redraw();
@@ -998,12 +1004,13 @@ impl App for Tasks {
                     cx.redraw();
                 }
             }
-            Event::Up { button: Button::Left, .. } if self.line.let_go() => {
+            Event::Up { button: Button::Left, .. } if self.line.let_go() | self.filter.let_go() => {
                 cx.release();
                 cx.redraw();
             }
             Event::Lost => {
                 self.line.let_go();
+                self.filter.let_go();
             }
             Event::Leave => {
                 if self.line.point(-1.0, -1.0) {
@@ -1031,6 +1038,11 @@ impl App for Tasks {
                     return cx.redraw();
                 }
                 if let Some(hit) = page::hit(&self.spots, x, y) {
+                    if hit == Hit::Search {
+                        self.filter.press(x, double, unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0);
+                        cx.capture();
+                        return cx.redraw();
+                    }
                     self.press(cx, hit, double);
                 }
             }

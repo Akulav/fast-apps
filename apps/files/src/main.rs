@@ -385,8 +385,6 @@ struct Files {
     report_time: bool,
     listed: bool,
     mouse: (f32, f32),
-    /// A click into a text, until the next drawing can measure where it went.
-    clicked: Option<(Rect, f32, bool)>,
     /// Icons that wait for the next drawing.
     pictures: Vec<(icons::Key, Option<Pixels>)>,
     notice_area: Rect,
@@ -467,7 +465,6 @@ impl Files {
             report_time,
             listed: false,
             mouse: (0.0, 0.0),
-            clicked: None,
             pictures: Vec::new(),
             notice_area: Rect::default(),
             dpi: canvas.dpi,
@@ -1856,28 +1853,19 @@ impl Files {
         (x - self.layout.list.left, y - self.layout.list.top + self.tab().scroll.round())
     }
 
-    fn click_text(&mut self, cx: Context, x: f32, extend: bool, all: bool) {
-        let at = self.at;
-        let area = match self.editing {
-            Editing::Rename(..) => self.layout.rename,
-            Editing::Password(_) => self.layout.password,
-            Editing::Search => self.layout.search,
-            Editing::Name => self.layout.pick,
-            _ => self.layout.address,
-        };
-        let field = match (&mut self.editing, &mut self.pick) {
+    /// The text that is being written, or the one in the search.
+    fn written(&mut self) -> &mut Field {
+        match (&mut self.editing, &mut self.pick) {
             (Editing::Address(field) | Editing::Rename(_, field) | Editing::Password(field), _) => field,
             (Editing::Name, Some(pick)) => &mut pick.name,
-            _ => &mut self.tabs[at].search,
-        };
-        if all {
-            field.select_all();
-        } else {
-            self.drag = Drag::Text;
-            cx.capture();
-            // measuring needs the canvas, which is there while drawing
-            self.clicked = Some((area, x, extend));
+            _ => &mut self.tabs[self.at].search,
         }
+    }
+
+    fn click_text(&mut self, cx: Context, x: f32, extend: bool, double: bool) {
+        self.written().press(x, double, extend);
+        self.drag = Drag::Text;
+        cx.capture();
         cx.redraw();
     }
 
@@ -1955,23 +1943,12 @@ impl Files {
                 return self.drag_scroll(cx, y, grab);
             }
             Drag::Text => {
-                self.clicked = self.clicked_area().map(|area| (area, x, true));
+                self.written().drag(x);
                 return cx.redraw();
             }
             Drag::None => {}
         }
         self.point(cx);
-    }
-
-    fn clicked_area(&self) -> Option<Rect> {
-        match self.editing {
-            Editing::Rename(..) => Some(self.layout.rename),
-            Editing::Password(_) => Some(self.layout.password),
-            Editing::Search => Some(self.layout.search),
-            Editing::Address(_) => Some(self.layout.address),
-            Editing::Name => Some(self.layout.pick),
-            Editing::None => None,
-        }
     }
 
     /// Finds what is under the mouse.
@@ -2304,15 +2281,6 @@ impl App for Files {
         self.notice_area = canvas.notice_box();
         for (key, pixels) in std::mem::take(&mut self.pictures) {
             self.icons.loaded(canvas, key, pixels);
-        }
-        if let Some((area, x, extend)) = self.clicked.take() {
-            let at = self.at;
-            let field = match (&mut self.editing, &mut self.pick) {
-                (Editing::Address(field) | Editing::Rename(_, field) | Editing::Password(field), _) => field,
-                (Editing::Name, Some(pick)) => &mut pick.name,
-                _ => &mut self.tabs[at].search,
-            };
-            field.click(canvas, area, 13.0, x, extend)?;
         }
         self.paint(canvas)?;
         if self.listed {
