@@ -4,6 +4,8 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.5.3] - 2026-12-28
+
 ### Changed
 
 - The search in Fast Start is a real text field: the caret blinks and goes where you click, the mouse becomes a text cursor, dragging selects, two clicks take a word and three everything, and a right click offers cut, copy and paste. All but the right click also work in the fields of Fast Files, Fast Task Manager and Fast File Recovery.
