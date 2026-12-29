@@ -15,18 +15,14 @@ use fast_common::canvas::{Align, Canvas, Image, Rect, inside, rect};
 use fast_common::page::{self, Page, Spot, TabItem};
 use fast_common::theme::Choice;
 use fast_common::window::{self, App, BUTTONS, Button, Buttons, Cx, Event, Item, Key, Options, TITLE};
-use fast_common::{apps, registry, shell, update};
+use fast_common::{apps, dialog, registry, shell, update};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER;
 use windows::Win32::Graphics::Gdi::InvalidateRect;
-use windows::Win32::System::Com::*;
 use windows::Win32::System::Power::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::KillTimer;
-use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows::core::Result;
 use windows_numerics::Matrix3x2;
 
 use player::{News, Player, Sound};
@@ -165,14 +161,10 @@ fn is_video(path: &Path) -> bool {
 /// The videos of a folder in the order Explorer shows them.
 fn videos(folder: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
-    let mut files: Vec<(HSTRING, PathBuf)> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| is_video(p))
-        .map(|p| (HSTRING::from(p.file_name().unwrap_or_default()), p))
-        .collect();
-    files.sort_by(|a, b| unsafe { StrCmpLogicalW(PCWSTR(a.0.as_ptr()), PCWSTR(b.0.as_ptr())) }.cmp(&0));
-    files.into_iter().map(|f| f.1).collect()
+    let file = |e: &std::fs::DirEntry| e.file_type().is_ok_and(|t| !t.is_dir());
+    let mut files: Vec<PathBuf> = entries.flatten().filter(file).map(|e| e.path()).filter(|p| is_video(p)).collect();
+    shell::sort_by_name(&mut files, |f| f.file_name().unwrap_or_default());
+    files
 }
 
 fn clock(seconds: f64) -> String {
@@ -185,21 +177,8 @@ fn clock(seconds: f64) -> String {
 }
 
 fn choose(hwnd: HWND) -> Option<PathBuf> {
-    unsafe {
-        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let all: String = EXTENSIONS.iter().map(|e| format!("*.{e};")).collect();
-        let all = HSTRING::from(all.trim_end_matches(';'));
-        let types = [
-            COMDLG_FILTERSPEC { pszName: w!("Videos"), pszSpec: PCWSTR(all.as_ptr()) },
-            COMDLG_FILTERSPEC { pszName: w!("All files"), pszSpec: w!("*.*") },
-        ];
-        dialog.SetFileTypes(&types).ok()?;
-        dialog.Show(Some(hwnd)).ok()?;
-        let name = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let path = name.to_string().ok().map(PathBuf::from);
-        CoTaskMemFree(Some(name.0 as _));
-        path
-    }
+    let videos = EXTENSIONS.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";");
+    dialog::file(hwnd, "Open a video", None, &[("Videos", &videos), ("All files", "*.*")])
 }
 
 impl Viewer {
@@ -245,10 +224,7 @@ impl Viewer {
             viewer.open(cx, path);
         }
         if viewer.report.is_none() {
-            cx.poster.run(|| {
-                std::thread::sleep(Duration::from_millis(3000));
-                Message::Update(update::daily())
-            });
+            cx.poster.run(|| Message::Update(update::soon()));
         }
         viewer
     }
@@ -360,7 +336,9 @@ impl Viewer {
     }
 
     fn louder(&mut self, cx: Context, by: f32) {
-        self.set_volume(((self.volume + by) * 20.0).round() / 20.0, false);
+        let volume = self.volume + by;
+        // whole steps end at whole fives; the small ones of a touchpad would be rounded away
+        self.set_volume(if by.abs() < 0.05 { volume } else { (volume * 20.0).round() / 20.0 }, false);
         self.save_volume();
         self.notify(cx, format!("Volume {:.0} %", self.volume * 100.0));
     }
@@ -489,6 +467,7 @@ impl Viewer {
         let Some((hit, _)) = self.held else { return };
         let Some(part) = self.along(hit) else { return };
         match hit {
+            Hit::Time if self.length <= 0.0 => {} // nobody knows how long it is
             Hit::Time => {
                 let to = part as f64 * self.length;
                 // one after the other, or the picture never arrives
@@ -565,7 +544,7 @@ impl Viewer {
             VK_LEFT => self.jump(cx, time - far),
             VK_RIGHT => self.jump(cx, time + far),
             VK_HOME => self.jump(cx, 0.0),
-            VK_END => self.jump(cx, self.length),
+            VK_END if self.length > 0.0 => self.jump(cx, self.length),
             VK_UP => self.louder(cx, 0.05),
             VK_DOWN => self.louder(cx, -0.05),
             VK_PRIOR => self.go(cx, -1),
@@ -583,7 +562,7 @@ impl Viewer {
                     p.step(key.code == VK_OEM_PERIOD);
                 }
             }
-            VIRTUAL_KEY(digit @ 0x30..=0x39) if !key.ctrl && !key.shift => {
+            VIRTUAL_KEY(digit @ 0x30..=0x39) if !key.ctrl && !key.shift && self.length > 0.0 => {
                 self.jump(cx, self.length * (digit - 0x30) as f64 / 10.0);
             }
             _ => {}
@@ -592,12 +571,12 @@ impl Viewer {
     }
 
     fn menu(&self, cx: Context) {
-        let i = |name: String, symbol, hit| Item::new(name, hit).symbol(symbol);
+        let i = |name: String, symbol, hit| Item::new(name, Message::Press(hit)).symbol(symbol);
         let open = self.stage == Stage::Open;
         let subtitle = self.subtitle.map_or("off", |s| self.subtitles[s].0.as_str()).replace('&', "&&");
         let sound = self.sounds.get(self.sound).map_or(String::new(), |s| format!(": {}", s.name));
         let play = if self.playing() { ("Pause", "\u{E769}") } else { ("Play", "\u{E768}") };
-        let items = vec![
+        let mut items = vec![
             i(format!("{}\tSpace", play.0), play.1, Hit::Play).when(open),
             i("Next video\tPage ↓".into(), "\u{E893}", Hit::After).when(self.neighbour(1).is_some()),
             i("Video before\tPage ↑".into(), "\u{E892}", Hit::Before).when(self.neighbour(-1).is_some()),
@@ -611,17 +590,12 @@ impl Viewer {
             i("Open…\tCtrl+O".into(), "\u{E8E5}", Hit::Open),
             i("Settings".into(), "\u{E713}", Hit::Settings),
         ];
-        let folder = Item { name: "Show in its folder".into(), symbol: "\u{E838}", enabled: true, value: None };
-        let poster = cx.poster.clone();
-        let mut all: Vec<Item<Message>> = items
-            .into_iter()
-            .map(|i| Item { name: i.name, symbol: i.symbol, enabled: i.enabled, value: i.value.map(Message::Press) })
-            .collect();
         if self.path.is_some() {
-            all.insert(all.len() - 1, Item { value: Some(Message::Show), ..folder });
+            items.insert(items.len() - 1, Item::new("Show in its folder", Message::Show).symbol("\u{E838}"));
         }
+        let poster = cx.poster.clone();
         cx.later(move |hwnd| {
-            if let Some(message) = window::menu(hwnd, all) {
+            if let Some(message) = window::menu(hwnd, items) {
                 poster.post(message);
             }
         });
@@ -1054,7 +1028,6 @@ impl App for Viewer {
                 self.notice = None;
                 cx.redraw();
             }
-            Event::Timer(id) => drop(unsafe { KillTimer(Some(cx.hwnd), id) }),
             Event::Dropped(files) => {
                 if let Some(path) = files.into_iter().next() {
                     cx.poster.post(Message::Open(path));

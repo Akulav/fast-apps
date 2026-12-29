@@ -76,6 +76,32 @@ pub(crate) fn clean_name(s: &str) -> String {
                 }
             })
             .collect();
-    let t = t.trim().trim_end_matches('.').to_string();
-    if t.is_empty() { "_".into() } else { t }
+    let t = t.trim_start().trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    // a disk written by another system can have files with the names of Windows' devices: writing to "NUL" would
+    // succeed, and the file would be nowhere
+    let stem = t.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem.strip_prefix("COM").or(stem.strip_prefix("LPT")).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']));
+    if t.is_empty() || device { format!("_{t}") } else { t.into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_windows_takes() {
+        for (name, clean) in [
+            ("a:b?.txt", "a_b_.txt"),
+            (" a .", "a"),
+            ("..", "_"),
+            ("NUL", "_NUL"),
+            ("com1.tar.gz", "_com1.tar.gz"),
+            ("aux .txt", "_aux .txt"),
+            ("com10", "com10"),
+            ("console.log", "console.log"),
+        ] {
+            assert_eq!(clean_name(name), clean, "{name}");
+        }
+    }
 }

@@ -346,7 +346,7 @@ impl Files {
     /// Above the files of an archive: what it is, and taking everything out. Returns where the list starts.
     fn archive_bar(&mut self, c: &Canvas, area: Rect) -> Result<f32> {
         let (d, t) = (c.dpi, c.theme);
-        let Some((path, _)) = self.tab().place.folder().and_then(archive::split) else { return Ok(area.top) };
+        let Some(path) = self.inside.clone() else { return Ok(area.top) };
         let (top, bottom) = (area.top + 8.0 * d, area.top + 42.0 * d);
         let right = area.right - 14.0 * d;
         let left = self.word_button(c, right, top, "Extract to…", false, Hit::ExtractAll(true))?;
@@ -754,7 +754,7 @@ impl Files {
         let mut top = area.top;
         if self.tab().searching() {
             top = self.scope(c, area)?;
-        } else if self.inside {
+        } else if self.inside.is_some() {
             top = self.archive_bar(c, area)?;
         } else if self.tab().in_bin() {
             top = self.bin_bar(c, area)?;
@@ -869,7 +869,7 @@ impl Files {
             self.spots.push((chip, hit));
             x += width + 8.0 * d;
         }
-        if !self.inside && !self.tab().instant && !matches!(self.service, service::State::Running(_)) {
+        if self.inside.is_none() && !self.tab().instant && !matches!(self.service, service::State::Running(_)) {
             let name = "Turn on instant search";
             let width = c.measure(name, 13.0, true)? + 28.0 * d;
             let link = rect(area.right - width - 14.0 * d, top, area.right - 14.0 * d, bottom);

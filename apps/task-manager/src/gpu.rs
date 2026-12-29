@@ -2,7 +2,7 @@
 //! maker's card, needs no library of theirs and no administrator.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Wdk::Graphics::Direct3D::*;
 use windows::Win32::Foundation::{HANDLE, LUID};
@@ -50,6 +50,7 @@ pub struct Use {
 pub struct Gpus {
     adapters: Vec<Adapter>,
     asked: Instant,
+    listed: Instant,
 }
 
 fn info<T: Default>(adapter: u32, kind: KMTQUERYADAPTERINFOTYPE, mut data: T) -> Option<T> {
@@ -73,6 +74,12 @@ fn statistics(
     ask.Anonymous.QueryNode = D3DKMT_QUERYSTATISTICS_QUERY_NODE { NodeId: number };
     // Windows writes the answer into the question
     unsafe { D3DKMTQueryStatistics(&raw mut ask) }.is_ok().then_some(ask.QueryResult)
+}
+
+/// How long an engine was at work until now, in 100 ns.
+fn running(luid: LUID, node: u32) -> Option<i64> {
+    let answer = statistics(luid, HANDLE::default(), D3DKMT_QUERYSTATISTICS_NODE, node)?;
+    Some(unsafe { answer.NodeInformation.GlobalInformation.RunningTime })
 }
 
 fn text(units: &[u16]) -> String {
@@ -124,7 +131,7 @@ fn adapters() -> Vec<Adapter> {
                     kinds.push(name);
                     kinds.len() - 1
                 });
-                nodes.push(Node { kind, running: 0 });
+                nodes.push(Node { kind, running: running(luid, number).unwrap_or(0) });
             }
             let mut gpu = Gpu::default();
             if let Some(names) = info(handle, KMTQAITYPE_ADAPTERREGISTRYINFO, D3DKMT_ADAPTERREGISTRYINFO::default()) {
@@ -147,26 +154,26 @@ fn adapters() -> Vec<Adapter> {
 
 impl Gpus {
     pub fn new() -> Self {
-        let mut gpus = Gpus { adapters: adapters(), asked: Instant::now() };
-        gpus.measure();
-        gpus
+        Gpus { adapters: adapters(), asked: Instant::now(), listed: Instant::now() }
     }
 
     /// How the cards are now, and what they did since the last time.
     pub fn measure(&mut self) -> Vec<Gpu> {
         let time = self.asked.elapsed().as_nanos() as f32 / 100.0;
         self.asked = Instant::now();
+        let mut gone = false;
         for a in &mut self.adapters {
+            let mut answers = 0;
             let mut kinds = vec![0f32; a.kinds.len()];
             for (number, node) in a.nodes.iter_mut().enumerate() {
-                let answer = statistics(a.luid, HANDLE::default(), D3DKMT_QUERYSTATISTICS_NODE, number as u32);
-                let Some(answer) = answer else { continue };
-                let running = unsafe { answer.NodeInformation.GlobalInformation.RunningTime };
+                let Some(running) = running(a.luid, number as u32) else { continue };
+                answers += 1;
                 let load = running.saturating_sub(node.running) as f32 / time * 100.0;
                 node.running = running;
                 // several engines of a kind: the busiest one counts
                 kinds[node.kind] = kinds[node.kind].max(load.clamp(0.0, 100.0));
             }
+            gone |= answers == 0 && !a.nodes.is_empty();
             a.gpu.load = kinds.iter().copied().fold(0.0, f32::max);
             a.gpu.engines = a.kinds.iter().cloned().zip(kinds).collect();
             (a.gpu.memory, a.gpu.shared) = (0, 0);
@@ -179,6 +186,10 @@ impl Gpus {
             a.gpu.temperature = state.map(|s| s.Temperature as f32 / 10.0).filter(|t| (1.0..150.0).contains(t));
             a.gpu.fan = state.map(|s| s.FanRPM).filter(|f| (1..20_000).contains(f));
             a.gpu.power = state.map(|s| s.Power as f32 / 10.0).filter(|p| (0.1..1000.0).contains(p));
+        }
+        // a new driver gives the cards new numbers, and some cards can be pulled out
+        if gone && self.listed.elapsed() > Duration::from_secs(5) {
+            *self = Gpus::new();
         }
         self.adapters.iter().map(|a| a.gpu.clone()).collect()
     }

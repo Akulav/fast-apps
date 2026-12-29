@@ -105,12 +105,6 @@ impl Preset {
     }
 }
 
-/// Longest magic end (`magic_offset + len`) of the enabled set.
-pub fn max_magic_len(sigs: &[usize]) -> usize {
-    let all = all();
-    sigs.iter().flat_map(|&i| all[i].magic.iter().map(|m| m.len())).max().unwrap_or(1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

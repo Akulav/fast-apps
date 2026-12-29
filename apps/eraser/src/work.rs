@@ -11,7 +11,7 @@ use windows::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThread
 
 use crate::erase::{self, Failure, Guard};
 use crate::write::{Passes, Progress};
-use crate::{Message, disk, plural, space};
+use crate::{Message, disk, space};
 
 /// A file or folder on the list.
 #[derive(Clone, Debug)]
@@ -172,12 +172,12 @@ pub fn erase(poster: &Poster<Message>, paths: Vec<PathBuf>, passes: Passes, chec
 fn report(done: erase::Outcome) -> Report {
     let mut words = match (done.files, done.folders) {
         (0, 0) => "No file was erased.".to_string(),
-        (0, folders) => format!("{} removed.", plural(folders, "folder")),
-        (files, 0) => format!("{}, {}, overwritten and deleted.", plural(files, "file"), text::size(done.bytes)),
+        (0, folders) => format!("{} removed.", text::plural(folders, "folder")),
+        (files, 0) => format!("{}, {}, overwritten and deleted.", text::plural(files, "file"), text::size(done.bytes)),
         (files, folders) => format!(
             "{} in {}, {}, overwritten and deleted.",
-            plural(files, "file"),
-            plural(folders, "folder"),
+            text::plural(files, "file"),
+            text::plural(folders, "folder"),
             text::size(done.bytes)
         ),
     };
@@ -192,7 +192,7 @@ fn report(done: erase::Outcome) -> Report {
     }
     let failed = done.failures.len() as u64;
     if failed > 0 {
-        words += &format!(" {} could not be erased:", plural(failed, "item"));
+        words += &format!(" {} could not be erased:", text::plural(failed, "item"));
     }
     let title = match (done.stopped, failed) {
         (true, _) => "Stopped",

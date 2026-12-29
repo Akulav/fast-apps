@@ -437,6 +437,18 @@ impl Index {
         (0..count.div_ceil(CHUNK)).into_par_iter().map(move |c| (c * CHUNK, ((c + 1) * CHUNK).min(count)))
     }
 
+    /// The entry whose name is at this place of the text, which is at or after `at`. Mostly it is one of the next: takes
+    /// larger and larger steps, and looks more closely only at the last one.
+    fn entry_at(&self, place: usize, mut at: usize, to: usize) -> usize {
+        let mut step = 1;
+        while at + step < to && self.entries[at + step].name as usize <= place {
+            at += step;
+            step *= 2;
+        }
+        let end = (at + step).min(to);
+        at + self.entries[at..end].partition_point(|e| e.name as usize <= place) - 1
+    }
+
     /// Looks for a text in the names of some entries, and asks `check` about each entry that has it.
     fn named<T>(&self, finder: &Finder, from: usize, to: usize, mut check: impl FnMut(usize) -> Option<T>) -> Vec<T> {
         let start = |at: usize| self.entries.get(at).map_or(self.names.folded.len(), |e| e.name as usize);
@@ -445,7 +457,7 @@ impl Index {
         while let Some(offset) = finder.find(&text[position..end]) {
             let place = position + offset;
             // the entry this position is in
-            at += self.entries[at..to].partition_point(|e| e.name as usize <= place) - 1;
+            at = self.entry_at(place, at, to);
             found.extend(check(at));
             at += 1;
             if at >= to {

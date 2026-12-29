@@ -5,13 +5,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use fast_common::{query, registry, shell};
-use windows::Win32::Foundation::{HWND, PROPERTYKEY};
-use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::Common::IObjectArray;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, SW_SHOWNORMAL};
-use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, Result, w};
+use windows::core::{HSTRING, Interface, PCWSTR, Result, w};
 
 const ASSIST: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist";
 /// Programs, and shortcuts to them.
@@ -85,15 +83,6 @@ fn uses() -> HashMap<String, Used> {
     found
 }
 
-/// Takes a text that Windows made and frees it.
-unsafe fn take(text: PWSTR) -> String {
-    unsafe {
-        let copy = String::from_utf16_lossy(text.as_wide());
-        CoTaskMemFree(Some(text.0 as _));
-        copy
-    }
-}
-
 fn is_minor(name: &str, id: &str) -> bool {
     let (name, id) = (name.to_lowercase(), id.to_lowercase());
     let end = [".chm", ".htm", ".html", ".url", ".txt", ".rtf", ".pdf", ".md"].iter().any(|e| id.ends_with(e));
@@ -113,35 +102,16 @@ fn file_of(id: &str) -> String {
 /// All apps by name. Takes some tens of milliseconds; needs COM.
 pub fn list() -> Vec<Program> {
     let used = uses();
-    let mut found = Vec::new();
-    let mut read = || unsafe {
-        let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
-        let items: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
-        loop {
-            let mut some = [const { None }; 32];
-            let mut count = 0;
-            items.Next(&mut some, Some(&mut count))?;
-            for item in some.into_iter().flatten() {
-                let Ok(name) = item.GetDisplayName(SIGDN_NORMALDISPLAY) else { continue };
-                let name = take(name);
-                let Ok(id) = item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING) else { continue };
-                let id = take(id);
-                found.push(Program {
-                    place: format!("shell:AppsFolder\\{id}").into(),
-                    folded: query::fold(&name),
-                    file: file_of(&id),
-                    used: used.get(&id.to_lowercase()).copied().unwrap_or_default(),
-                    minor: is_minor(&name, &id),
-                    name,
-                    id,
-                });
-            }
-            if count == 0 {
-                return Ok::<_, windows::core::Error>(());
-            }
-        }
+    let program = |(id, name): (String, String)| Program {
+        place: format!("shell:AppsFolder\\{id}").into(),
+        folded: query::fold(&name),
+        file: file_of(&id),
+        used: used.get(&id.to_lowercase()).copied().unwrap_or_default(),
+        minor: is_minor(&name, &id),
+        name,
+        id,
     };
-    let _ = read();
+    let mut found: Vec<Program> = shell::installed_apps(|_| true).into_iter().map(program).collect();
     found.sort_by(|a, b| a.folded.cmp(&b.folded).then_with(|| a.id.cmp(&b.id)));
     found
 }
@@ -164,15 +134,6 @@ pub fn open(place: &str, arguments: &str, administrator: bool) {
     }
 }
 
-/// The program behind an app, where there is one.
-pub fn target(place: &str) -> Option<String> {
-    unsafe {
-        let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(place), None).ok()?;
-        let key: *const PROPERTYKEY = &PKEY_Link_TargetParsingPath;
-        Some(take(item.GetString(key).ok()?)).filter(|p| p.contains('\\'))
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Document {
     pub name: String,
@@ -191,10 +152,10 @@ pub fn documents(id: &str, most: u32) -> Vec<Document> {
             let Ok(item) = array.GetAt::<windows::core::IUnknown>(i).and_then(|i| i.cast::<IShellItem>()) else {
                 continue;
             };
-            let Ok(path) = item.GetDisplayName(SIGDN_FILESYSPATH) else { continue };
-            let path = take(path);
-            let Ok(name) = item.GetDisplayName(SIGDN_NORMALDISPLAY) else { continue };
-            found.push(Document { name: take(name), path });
+            let text = |kind| item.GetDisplayName(kind).map(|t| shell::take_text(t).to_string_lossy().into_owned());
+            if let (Ok(path), Ok(name)) = (text(SIGDN_FILESYSPATH), text(SIGDN_NORMALDISPLAY)) {
+                found.push(Document { name, path });
+            }
         }
         Result::Ok(found)
     };
@@ -219,21 +180,6 @@ pub fn recent(most: usize) -> Vec<Document> {
     links.truncate(200);
     let documents = links.into_iter().map(|l| Document { name: name(&l.1), path: l.1.to_string_lossy().into_owned() });
     documents.filter(|d| file(&d.name)).take(most).collect()
-}
-
-/// Windows' own window about an app or a file.
-pub fn properties(hwnd: HWND, place: &str) {
-    let file = HSTRING::from(place);
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_INVOKEIDLIST,
-        hwnd,
-        lpVerb: w!("properties"),
-        lpFile: PCWSTR(file.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
-    };
-    let _ = unsafe { ShellExecuteExW(&mut info) };
 }
 
 /// The most used ones first, without those that are left out.

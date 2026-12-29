@@ -161,6 +161,8 @@ pub struct Row {
     pub at: usize,
     /// How many processes a group has.
     pub count: usize,
+    /// One of the processes below its open group.
+    pub inside: bool,
     pub sum: Sum,
 }
 
@@ -231,6 +233,9 @@ fn cmp_names(a: &str, b: &str) -> Ordering {
 
 /// All words must be in the name, the program, the title of the window, the services or the number.
 fn found(p: &Process, words: &[String]) -> bool {
+    if words.is_empty() {
+        return true;
+    }
     let number = p.id.0.to_string();
     let places = [p.title(), &p.name, p.window.as_deref().unwrap_or(""), &p.services, &number, p.path()];
     let places = places.map(str::to_lowercase);
@@ -242,7 +247,7 @@ pub fn rows(list: &[Process], groups: &[Group], view: &View) -> Vec<Row> {
     let one = |at: usize| {
         let mut sum = Sum::default();
         sum.add(&list[at]);
-        Row { pick: Pick::One(list[at].id), at, count: 1, sum }
+        Row { pick: Pick::One(list[at].id), at, count: 1, inside: view.grouped, sum }
     };
     let mut out = Vec::new();
     if !view.grouped {
@@ -262,14 +267,14 @@ pub fn rows(list: &[Process], groups: &[Group], view: &View) -> Vec<Row> {
             g.members.iter().for_each(|m| sum.add(&list[*m]));
             let (at, count) = (g.members[0], g.members.len());
             let pick = if count > 1 { Pick::Group(list[at].id) } else { Pick::One(list[at].id) };
-            tops.push((Row { pick, at, count, sum }, g));
+            tops.push((Row { pick, at, count, inside: false, sum }, g));
         }
         if tops.is_empty() {
             continue;
         }
         tops.sort_by(|a, b| order(list, &a.0, &b.0, view.sort));
         let pick = Pick::Head(kind);
-        out.push(Row { pick, at: tops.len(), count: 0, sum: Sum::default() });
+        out.push(Row { pick, at: tops.len(), count: 0, inside: false, sum: Sum::default() });
         if view.closed.contains(&kind) && words.is_empty() {
             continue;
         }

@@ -126,10 +126,6 @@ struct Eraser {
     notice_area: Rect,
 }
 
-fn plural(count: u64, one: &str) -> String {
-    format!("{} {one}{}", text::count(count), if count == 1 { "" } else { "s" })
-}
-
 impl Eraser {
     fn new(cx: Context, canvas: &Canvas) -> Self {
         window::at_the_end(work::end);
@@ -163,10 +159,7 @@ impl Eraser {
         app.add(cx, paths);
         cx.poster.run(|| Message::Drives(work::drives()));
         cx.poster.run(|| Message::Cleaned(space::clean()));
-        cx.poster.run(|| {
-            std::thread::sleep(Duration::from_millis(1500));
-            Message::Update(update::daily())
-        });
+        cx.poster.run(|| Message::Update(update::soon()));
         app
     }
 
@@ -228,8 +221,8 @@ impl Eraser {
             Screen::Files => {
                 let (files, bytes) = self.entries.iter().fold((0, 0), |sum, e| (sum.0 + e.files, sum.1 + e.bytes));
                 Some(match files {
-                    0 => plural(self.entries.len() as u64, "item"),
-                    _ => format!("{}, {}", plural(files, "file"), text::size(bytes)),
+                    0 => text::plural(self.entries.len() as u64, "item"),
+                    _ => format!("{}, {}", text::plural(files, "file"), text::size(bytes)),
                 })
             }
             Screen::Space => {
@@ -480,7 +473,7 @@ impl App for Eraser {
                 }
             }
             Event::Lost | Event::Active(false) => self.let_go(cx),
-            Event::Wheel { by, .. } => {
+            Event::Wheel { by, .. } if self.section.is_none() && self.card.is_none() => {
                 let count = self.report.as_ref().map_or(self.entries.len(), |r| r.failures.len());
                 self.first = self.wheel.scroll(by, self.first, count, self.rows);
                 cx.redraw();

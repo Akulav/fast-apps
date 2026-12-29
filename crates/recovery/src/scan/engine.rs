@@ -12,8 +12,7 @@
 //! duplicates, tracks progress and writes checkpoints.
 
 use super::{
-    Hit, HitExtra, HitsBatch, Phase, SECTOR_MAP_CELLS, ScanEvent, ScanHandle, ScanMode, ScanOptions, Session,
-    SourceSpec, Summary, flags,
+    Hit, HitExtra, HitsBatch, Phase, ScanEvent, ScanHandle, ScanMode, ScanOptions, Session, SourceSpec, Summary, flags,
 };
 use crate::carve::{self, Confidence, Reader};
 use crate::device::{self, DeviceKind, LockMode, SourceHandle};
@@ -345,9 +344,6 @@ struct Agg<'a> {
     tx: &'a Sender<ScanEvent>,
     s: Session,
     pending: HitsBatch,
-    pending_bad: Vec<Range<u64>>,
-    map: Vec<u8>,
-    map_dirty: bool,
     range: Range<u64>,
     bytes_done: u64,
     rate: VecDeque<(Instant, u64)>,
@@ -375,9 +371,6 @@ impl<'a> Agg<'a> {
             tx,
             s,
             pending: HitsBatch::default(),
-            pending_bad: Vec::new(),
-            map: vec![0; SECTOR_MAP_CELLS],
-            map_dirty: true,
             range,
             bytes_done: 0,
             rate: VecDeque::new(),
@@ -400,8 +393,7 @@ impl<'a> Agg<'a> {
 
     /// Re-send hits from a resumed session and mark its progress.
     fn emit_existing(&mut self) {
-        let hits = self.s.hits.clone();
-        for hit in &hits {
+        for hit in &self.s.hits {
             if hit.has(flags::QUICK) {
                 if !hit.has(flags::RESIDENT) {
                     self.quick_starts.insert(hit.offset);
@@ -409,37 +401,12 @@ impl<'a> Agg<'a> {
             } else if hit.confidence >= Confidence::Medium {
                 self.covered.insert(hit.sig, hit.end());
             }
-            self.mark(hit.offset..hit.end(), 2);
         }
-        let scanned: Vec<_> = self.s.scanned.clone();
-        for r in scanned {
-            self.mark(r.clone(), 1);
-            self.bytes_done += r.end - r.start;
+        self.bytes_done += self.s.scanned.iter().map(|r| r.end - r.start).sum::<u64>();
+        if !self.s.hits.is_empty() {
+            let batch = HitsBatch { hits: self.s.hits.clone(), extras: self.s.extras.clone() };
+            let _ = self.tx.send(ScanEvent::Hits(batch));
         }
-        for r in self.s.bad_ranges.clone() {
-            self.mark(r, 3);
-        }
-        if !hits.is_empty() {
-            let _ = self.tx.send(ScanEvent::Hits(HitsBatch { hits, extras: self.s.extras.clone() }));
-        }
-    }
-
-    fn mark(&mut self, r: Range<u64>, state: u8) {
-        let total = self.total().max(1);
-        if r.end <= self.range.start || r.start >= self.range.end {
-            return;
-        }
-        let a = r.start.max(self.range.start) - self.range.start;
-        let b = r.end.min(self.range.end) - self.range.start;
-        let n = SECTOR_MAP_CELLS as u64;
-        let c0 = (a as u128 * n as u128 / total as u128) as usize;
-        let c1 = ((b as u128 * n as u128).div_ceil(total as u128) as usize).max(c0 + 1);
-        for c in &mut self.map[c0..c1.min(SECTOR_MAP_CELLS)] {
-            if state == 3 || (*c != 3 && state > *c) {
-                *c = state;
-            }
-        }
-        self.map_dirty = true;
     }
 
     fn push_hit(&mut self, mut hit: Hit, extra: Option<HitExtra>) {
@@ -453,7 +420,6 @@ impl<'a> Agg<'a> {
         if self.s.bad_ranges.iter().rev().take(64).any(|b| b.start < hit.end() && hit.offset < b.end) {
             hit.flags |= flags::BAD_SECTORS;
         }
-        self.mark(hit.offset..hit.end(), 2);
         self.pending.hits.push(hit);
         self.s.hits.push(hit);
     }
@@ -499,7 +465,6 @@ impl<'a> Agg<'a> {
             Some(last) if last.end >= r.start && last.start <= r.start => last.end = last.end.max(end),
             _ => self.s.scanned.push(r.start..end),
         }
-        self.mark(r.start..end, 1);
         for b in r.bad {
             let sector = 512u64;
             if b.start == self.bad_run.1 {
@@ -513,8 +478,7 @@ impl<'a> Agg<'a> {
                     "The disk has many unreadable sectors in a row. Stop the scan and create a disk image first, then scan the image.".into(),
                 ));
             }
-            self.mark(b.clone(), 3);
-            self.pending_bad.push(b.clone());
+
             match self.s.bad_ranges.last_mut() {
                 Some(last) if last.end == b.start => last.end = b.end,
                 _ => self.s.bad_ranges.push(b),
@@ -569,13 +533,6 @@ impl<'a> Agg<'a> {
         });
         if !self.pending.hits.is_empty() {
             let _ = self.tx.send(ScanEvent::Hits(std::mem::take(&mut self.pending)));
-        }
-        for b in self.pending_bad.drain(..) {
-            let _ = self.tx.send(ScanEvent::BadRange(b));
-        }
-        if self.map_dirty {
-            self.map_dirty = false;
-            let _ = self.tx.send(ScanEvent::SectorMap(self.map.clone()));
         }
     }
 

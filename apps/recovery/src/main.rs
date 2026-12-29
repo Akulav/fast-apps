@@ -10,7 +10,6 @@ mod work;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::time::Duration;
 
 use fast_common::canvas::{Canvas, Image, Rect, inside};
 use fast_common::page::{self, Spot};
@@ -186,20 +185,6 @@ struct Recovery {
     notice_area: Rect,
 }
 
-fn plural(count: u64, one: &str) -> String {
-    format!("{} {one}{}", text::count(count), if count == 1 { "" } else { "s" })
-}
-
-/// "3 min 20 s"
-fn time(time: Duration) -> String {
-    match time.as_secs() {
-        0 => "less than a second".into(),
-        s @ 1..60 => format!("{s} s"),
-        s @ 60..3600 => format!("{} min {} s", s / 60, s % 60),
-        s => format!("{} h {} min", s / 3600, s / 60 % 60),
-    }
-}
-
 impl Recovery {
     fn new(cx: Context, canvas: &Canvas, begin: Begin) -> Self {
         window::at_the_end(work::end);
@@ -254,10 +239,7 @@ impl Recovery {
             Self::open(&cx.poster, image);
         }
         cx.poster.run(|| Message::Disks(work::disks()));
-        cx.poster.run(|| {
-            std::thread::sleep(Duration::from_millis(1500));
-            Message::Update(update::daily())
-        });
+        cx.poster.run(|| Message::Update(update::soon()));
         Recovery { begin: Some(begin), ..app }
     }
 
@@ -347,7 +329,10 @@ impl Recovery {
             });
         }
         let quick = self.quick;
-        cx.poster.run(move || Message::Stopped(if quick { None } else { work::stopped(&source) }));
+        cx.poster.run(move || {
+            work::delete_notes(work::KEPT); // this search makes some of its own
+            Message::Stopped(if quick { None } else { work::stopped(&source) })
+        });
     }
 
     fn search_now(&mut self, cx: Context, lock: bool, resume: Option<Box<Session>>) {
@@ -458,10 +443,14 @@ impl Recovery {
             }
             RecoverEvent::Done(done) => {
                 self.job = None;
-                let title = if done.cancelled { "Stopped" } else { "Your files are back" };
-                let mut words = format!("{}, {}.", plural(done.recovered, "file"), text::size(done.bytes));
+                let title = match () {
+                    _ if done.cancelled => "Stopped",
+                    _ if done.recovered + done.partial == 0 => "Nothing could be read",
+                    _ => "Your files are back",
+                };
+                let mut words = format!("{}, {}.", text::plural(done.recovered, "file"), text::size(done.bytes));
                 if done.partial > 0 {
-                    words += &format!(" {} with gaps, marked “partial”.", plural(done.partial, "more"));
+                    words += &format!(" {} more with gaps, marked “partial”.", text::count(done.partial));
                 }
                 if done.failed > 0 {
                     words += &format!(" {} could not be read.", text::count(done.failed));
@@ -489,7 +478,7 @@ impl Recovery {
                 self.job = None;
                 let words = match bad_ranges {
                     0 => "Every part of the disk could be read. Search in the copy from now on.".to_string(),
-                    n => format!("{} could not be read and are empty in it.", plural(n as u64, "place")),
+                    n => format!("{} could not be read and are empty in it.", text::plural(n as u64, "place")),
                 };
                 self.say("The disk is copied", words, vec![("Close", true, Hit::CloseCard)]);
                 Self::open(&cx.poster, path);
@@ -923,7 +912,7 @@ impl Recovery {
                 let words = format!(
                     "This disk was searched before and stopped after {}, with {} found.",
                     text::size(earlier.bytes_scanned()),
-                    plural(earlier.hits.len() as u64, "file")
+                    text::plural(earlier.hits.len() as u64, "file")
                 );
                 self.resume = Some(earlier);
                 let buttons = vec![
@@ -940,6 +929,8 @@ impl Recovery {
                 return;
             }
             Message::Search(..) | Message::Found(_) => return,
+            // of a search that was closed, or in another order by now
+            Message::Listed(Some(list)) if list.number != self.lists.load(Relaxed) => return,
             Message::Listed(Some(list)) => {
                 self.listing = false;
                 self.list = list;
@@ -1072,7 +1063,9 @@ impl App for Recovery {
                 self.held = None;
                 self.field.let_go();
             }
-            Event::Wheel { by, .. } if self.screen == Screen::Found => {
+            Event::Wheel { by, .. }
+                if self.screen == Screen::Found && self.section.is_none() && self.card.is_none() =>
+            {
                 self.scroll = self.wheel.scroll(by, self.scroll, self.list.rows.len(), self.rows);
                 cx.redraw();
             }

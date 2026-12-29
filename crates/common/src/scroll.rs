@@ -93,9 +93,13 @@ pub struct Wheel(f32);
 impl Wheel {
     /// How many rows further down.
     pub fn rows(&mut self, by: f32) -> isize {
-        let new = -by * 3.0;
+        self.steps(by * 3.0)
+    }
+
+    /// How many whole notches further down, for something that goes on one at a time.
+    pub fn steps(&mut self, by: f32) -> isize {
         // the other way: what is left over from before doesn't count
-        self.0 = if self.0 * new < 0.0 { new } else { self.0 + new };
+        self.0 = if self.0 * by > 0.0 { -by } else { self.0 - by };
         let whole = self.0.trunc();
         self.0 -= whole;
         whole as isize

@@ -2,6 +2,7 @@
 //! before, so it opens at once.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -22,8 +23,9 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Pictures};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Result, w};
+use windows::core::{GUID, Result, w};
 
 use crate::hooks::{self, Heard};
 use crate::power::{self, Power};
@@ -49,6 +51,8 @@ const FILES: usize = 7;
 /// Until the menu is really in front, news about other windows is not believed.
 const SETTLED: Duration = Duration::from_millis(250);
 const ASKED: u32 = 80;
+/// The timer that gives memory back once the menu was hidden for a while.
+const REST: usize = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Place {
@@ -271,28 +275,14 @@ fn aside(work: impl FnOnce() + Send + 'static) {
     });
 }
 
-fn open_folder(path: String) {
-    aside(move || {
+/// Opens one of the user's own folders.
+fn open_folder(id: &'static GUID) {
+    aside(|| {
+        let Some(path) = shell::known_folder(id) else { return };
         if !apps::FILES.start([&path]) {
-            programs::open(&path, "", false);
+            programs::open(&path.to_string_lossy(), "", false);
         }
     });
-}
-
-fn user_folder(name: &str) -> String {
-    use windows::Win32::UI::Shell::*;
-    let id = match name {
-        "Documents" => &FOLDERID_Documents,
-        "Pictures" => &FOLDERID_Pictures,
-        _ => &FOLDERID_Downloads,
-    };
-    unsafe {
-        SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_or(String::new(), |p| {
-            let path = String::from_utf16_lossy(p.as_wide());
-            windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
-            path
-        })
-    }
 }
 
 /// Where the window goes: next to the Start button, or in the middle where that is in the middle.
@@ -447,7 +437,7 @@ impl Menu {
             cx.later(|hwnd| {
                 let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
             });
-            cx.timer(1, 20_000);
+            cx.timer(REST, 20_000);
         }
     }
 
@@ -648,9 +638,9 @@ impl Menu {
                 return ask(items);
             }
             Hit::Place(place) => match place {
-                Place::Documents => open_folder(user_folder("Documents")),
-                Place::Downloads => open_folder(user_folder("Downloads")),
-                Place::Pictures => open_folder(user_folder("Pictures")),
+                Place::Documents => open_folder(&FOLDERID_Documents),
+                Place::Downloads => open_folder(&FOLDERID_Downloads),
+                Place::Pictures => open_folder(&FOLDERID_Pictures),
                 Place::Computer => aside(|| {
                     if !apps::FILES.start::<&str>([]) {
                         programs::open("shell:MyComputerFolder", "", false);
@@ -763,14 +753,14 @@ impl Menu {
                 return self.keep_pinned(cx);
             }
             Choice::ShowFile => aside(move || {
-                let path = program.map_or(Some(id), |p| programs::target(&p));
+                let path = program.map_or(Some(id.into()), |p| shell::link_target(OsStr::new(&*p)));
                 if let Some(path) = path
                     && !apps::FILES.start([&path])
                 {
-                    shell::show_in_folder(Path::new(&path));
+                    shell::show_in_folder(&path);
                 }
             }),
-            Choice::Properties => cx.later(move |hwnd| programs::properties(hwnd, &id)),
+            Choice::Properties => cx.later(move |hwnd| shell::properties(hwnd, Path::new(&id))),
             Choice::Uninstall => aside(|| programs::open("ms-settings:appsfeatures", "", false)),
             Choice::Document(path) => aside(move || programs::open(&path, "", false)),
             Choice::Power(power) => aside(move || power::run(power)),
@@ -1301,8 +1291,8 @@ impl App for Menu {
             Event::Active(false) if self.mode == Mode::Stay && unsafe { GetForegroundWindow() } != cx.hwnd => {
                 self.hide(cx);
             }
-            Event::Timer(1) => {
-                cx.stop_timer(1);
+            Event::Timer(REST) => {
+                cx.stop_timer(REST);
                 if !self.open {
                     cx.later(|_| window::rest());
                 }

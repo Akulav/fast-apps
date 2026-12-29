@@ -167,8 +167,11 @@ impl Field {
             }
             VK_V if key.ctrl => {
                 if let Some(text) = shell::clipboard_text() {
-                    self.insert(text.lines().next().unwrap_or_default());
-                    return Edited::Text;
+                    // the first line with something in it
+                    if let Some(line) = text.lines().find(|l| !l.trim().is_empty()) {
+                        self.insert(line);
+                        return Edited::Text;
+                    }
                 }
                 return Edited::Caret;
             }
@@ -313,7 +316,7 @@ impl Field {
         vec![
             Item::new("Cut\tCtrl+X", choice(VK_X)).symbol("\u{E8C6}").when(some && !self.secret),
             Item::new("Copy\tCtrl+C", choice(VK_C)).symbol("\u{E8C8}").when(some && !self.secret),
-            Item::new("Paste\tCtrl+V", choice(VK_V)).symbol("\u{E77F}").when(shell::clipboard_text().is_some()),
+            Item::new("Paste\tCtrl+V", choice(VK_V)).symbol("\u{E77F}").when(shell::has_clipboard_text()),
             Item::line(),
             Item::new("Select all\tCtrl+A", choice(VK_A)).symbol("\u{E8B3}").when(!self.is_empty()),
         ]
@@ -343,6 +346,21 @@ pub fn size(bytes: u64) -> String {
     }
     let digits = if value < 9.95 { 1 } else { 0 };
     format!("{value:.digits$} {}", ["B", "KB", "MB", "GB", "TB", "PB"][unit])
+}
+
+/// "1 file", "1 204 files"
+pub fn plural(number: u64, one: &str) -> String {
+    format!("{} {one}{}", count(number), if number == 1 { "" } else { "s" })
+}
+
+/// How long something took or will take: "3 min 20 s".
+pub fn spell(time: Duration) -> String {
+    match time.as_secs() {
+        0 => "less than a second".into(),
+        s @ 1..60 => format!("{s} s"),
+        s @ 60..3600 => format!("{} min {} s", s / 60, s % 60),
+        s => format!("{} h {} min", s / 3600, s / 60 % 60),
+    }
 }
 
 /// 1234567 as "1 234 567".

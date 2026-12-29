@@ -94,21 +94,38 @@ fn plain(text: &str) -> String {
     out
 }
 
+/// "00:01:02,500 --> 00:01:04,000". What follows the second time is where it should stand.
+fn times(row: &str) -> Option<(f64, f64)> {
+    let (from, rest) = row.split_once("-->")?;
+    time(from).zip(time(rest.split_whitespace().next()?))
+}
+
+/// A row with two times starts a line, an empty one ends it. Many files have spaces in their empty rows, or none
+/// between two lines at all: then the number of the next line is in front of its times.
 pub fn parse(text: &str) -> Vec<Line> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut lines = Vec::new();
-    for block in text.split("\n\n") {
-        let mut rows = block.lines().skip_while(|r| !r.contains("-->"));
-        let Some((from, rest)) = rows.next().and_then(|r| r.split_once("-->")) else { continue };
-        // what follows the second time is where it should stand
-        let Some((from, to)) = time(from).zip(time(rest.split_whitespace().next().unwrap_or_default())) else {
-            continue;
-        };
-        let words = plain(&rows.map(str::trim).collect::<Vec<_>>().join("\n")).trim().to_string();
+    let mut open: Option<((f64, f64), Vec<&str>)> = None;
+    let mut finish = |line: Option<((f64, f64), Vec<&str>)>| {
+        let Some(((from, to), rows)) = line else { return };
+        let words = plain(&rows.join("\n")).trim().to_string();
         if !words.is_empty() && to > from {
             lines.push(Line { from, to, text: words });
         }
+    };
+    for row in text.lines().map(str::trim) {
+        if let Some(when) = times(row) {
+            if let Some((_, rows)) = &mut open {
+                rows.pop_if(|last| last.bytes().all(|b| b.is_ascii_digit()));
+            }
+            finish(open.replace((when, Vec::new())));
+        } else if row.is_empty() {
+            finish(open.take());
+        } else if let Some((_, rows)) = &mut open {
+            rows.push(row);
+        }
     }
+    finish(open);
     lines.sort_by(|a, b| a.from.total_cmp(&b.from));
     lines
 }
@@ -136,6 +153,14 @@ mod tests {
         assert_eq!(at(&lines, 1.5), "Hello\nyou");
         assert_eq!(at(&lines, 3.0), "");
         assert_eq!(at(&lines, 0.0), "");
+    }
+
+    #[test]
+    fn untidy_files() {
+        let text = "1\n00:00:01,000 --> 00:00:02,000\nOne\n \n2\n00:00:02,000 --> 00:00:03,000\nTwo\n3\n\
+                    00:00:03,000 --> 00:00:04,000\nThree\n4";
+        let words: Vec<_> = parse(text).into_iter().map(|l| l.text).collect();
+        assert_eq!(words, ["One", "Two", "Three\n4"]);
     }
 
     #[test]

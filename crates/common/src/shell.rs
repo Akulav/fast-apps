@@ -1,10 +1,13 @@
 //! Windows things several apps need: opening, the recycle bin, the clipboard, icons.
 
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::{OsStr, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::{CloseHandle, FILETIME, GlobalFree, HANDLE, HWND};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, GlobalFree, HANDLE, HWND, LPARAM};
+use windows::Win32::Globalization::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
 use windows::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
 };
@@ -18,7 +21,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows::core::{GUID, HSTRING, PCWSTR, PWSTR, Result, w};
 
 /// Opens a web page, a file or a folder with the app Windows has for it.
 pub fn open(address: &str) {
@@ -46,6 +49,66 @@ pub fn show_in_folder(path: &Path) {
             let _ = SHOpenFolderAndSelectItems(item, None, 0);
             ILFree(Some(item));
         }
+    }
+}
+
+/// Windows' own window about a file, a folder or a drive. Not for apps of the Start menu without a file.
+pub fn properties(hwnd: HWND, path: &Path) {
+    let _ = unsafe { SHObjectProperties(Some(hwnd), SHOP_FILEPATH, &HSTRING::from(path), None) };
+}
+
+/// Takes over a text that Windows made for us, and frees Windows' copy.
+///
+/// # Safety
+/// `text` must come from a call that says to free it with `CoTaskMemFree`, and must not be used afterwards.
+pub unsafe fn take_text(text: PWSTR) -> OsString {
+    if text.is_null() {
+        return OsString::new();
+    }
+    unsafe {
+        let copy = OsString::from_wide(text.as_wide());
+        CoTaskMemFree(Some(text.0 as _));
+        copy
+    }
+}
+
+/// Where one of Windows' own folders is, such as `FOLDERID_Downloads`: the user may have moved it.
+pub fn known_folder(id: &GUID) -> Option<PathBuf> {
+    unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().map(|p| take_text(p).into()) }
+}
+
+/// The apps as the Start menu has them: what Windows calls each, and its name. `wanted` looks at the first and saves
+/// asking for the names of the others. Needs COM, and takes some tens of milliseconds.
+pub fn installed_apps(wanted: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut read = || unsafe {
+        let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
+        let items: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
+        let text =
+            |item: &IShellItem, kind| item.GetDisplayName(kind).map(|t| take_text(t).to_string_lossy().into_owned());
+        loop {
+            let (mut some, mut count) = ([const { None }; 32], 0);
+            items.Next(&mut some, Some(&mut count))?;
+            for item in some.into_iter().flatten() {
+                let Some(id) = text(&item, SIGDN_PARENTRELATIVEPARSING).ok().filter(|id| wanted(id)) else { continue };
+                let Ok(name) = text(&item, SIGDN_NORMALDISPLAY) else { continue };
+                found.push((id, name));
+            }
+            if count == 0 {
+                return Result::Ok(());
+            }
+        }
+    };
+    let _ = read(); // what was found until then is worth showing
+    found
+}
+
+/// The file or folder that a shortcut or an app of the Start menu opens. Needs COM.
+pub fn link_target(place: &OsStr) -> Option<PathBuf> {
+    unsafe {
+        let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(place), None).ok()?;
+        let path = PathBuf::from(take_text(item.GetString(&PKEY_Link_TargetParsingPath).ok()?));
+        path.is_absolute().then_some(path)
     }
 }
 
@@ -93,10 +156,22 @@ pub fn run_elevated(program: &Path, arguments: &str) -> Option<u32> {
     }
 }
 
+/// Opens the clipboard. Only one program can have it at a time, and those that keep a history look into it after every
+/// change: they are done within moments.
+fn open_clipboard(owner: Option<HWND>) -> Result<()> {
+    for _ in 0..10 {
+        if unsafe { OpenClipboard(owner) }.is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    unsafe { OpenClipboard(owner) }
+}
+
 /// Runs `fill` with an empty, open clipboard.
 pub fn set_clipboard(owner: Option<HWND>, fill: impl FnOnce() -> Result<()>) -> Result<()> {
     unsafe {
-        OpenClipboard(owner)?;
+        open_clipboard(owner)?;
         let done = EmptyClipboard().and_then(|_| fill());
         let _ = CloseClipboard();
         done
@@ -130,10 +205,22 @@ pub fn copy_text(text: &str) {
     let _ = set_clipboard(None, || put(CF_UNICODETEXT.0 as u32, &data));
 }
 
+/// Is there something of this format on the clipboard? Doesn't open it.
+pub fn on_clipboard(format: u32) -> bool {
+    unsafe { IsClipboardFormatAvailable(format) }.is_ok()
+}
+
+pub fn has_clipboard_text() -> bool {
+    on_clipboard(CF_UNICODETEXT.0 as u32)
+}
+
 /// The bytes of one format on the clipboard.
 pub fn clipboard(format: u32) -> Option<Vec<u8>> {
+    if !on_clipboard(format) {
+        return None;
+    }
     unsafe {
-        OpenClipboard(None).ok()?;
+        open_clipboard(None).ok()?;
         let data = GetClipboardData(format).ok().and_then(|handle| {
             let memory = windows::Win32::Foundation::HGLOBAL(handle.0);
             let source = GlobalLock(memory);
@@ -364,6 +451,28 @@ pub fn on_taskbar(hwnd: HWND, bar: Taskbar) {
     });
 }
 
+/// Sorts by name the way Explorer does: "a2" before "a10", and as the user's language wants it.
+///
+/// Explorer's own comparison (`StrCmpLogicalW`) skips over some signs, so three names can each come before the next in a
+/// circle. Rust's sorting may panic on that. A key for each name has a clear order, and is only made once.
+pub fn sort_by_name<T>(items: &mut [T], name: impl Fn(&T) -> &OsStr) {
+    items.sort_by_cached_key(|item| {
+        let name: Vec<u16> = name(item).encode_wide().collect();
+        (name_key(&name), name)
+    });
+}
+
+fn name_key(name: &[u16]) -> Vec<u8> {
+    const FLAGS: u32 =
+        LCMAP_SORTKEY | SORT_DIGITSASNUMBERS.0 | NORM_IGNORECASE.0 | NORM_IGNOREKANATYPE.0 | NORM_IGNOREWIDTH.0;
+    // null: the user's language
+    let map = |to| unsafe { LCMapStringEx(PCWSTR::null(), FLAGS, name, to, None, None, LPARAM(0)) }.max(0) as usize;
+    // for a key Windows counts bytes, also those of the room for it: there are two for each it asks for
+    let mut key = vec![0u16; map(None)];
+    let length = map(Some(&mut key));
+    key.iter().flat_map(|unit| unit.to_ne_bytes()).take(length).collect()
+}
+
 /// Now, in 100 ns since 1601, like the times of files.
 pub fn now() -> u64 {
     const FROM_1601: u64 = 11_644_473_600;
@@ -379,4 +488,53 @@ pub fn since_launch() -> f64 {
     let now = unsafe { GetSystemTimePreciseAsFileTime() };
     let ticks = |t: FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
     ticks(now).saturating_sub(ticks(*created)) as f64 / 10_000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The keys put names in the order Explorer has them.
+    #[test]
+    fn names_like_explorer() {
+        let names = [
+            "a1.jpg",
+            "a2.jpg",
+            "a10.jpg",
+            "A11.jpg",
+            "a 3.jpg",
+            "a_3.jpg",
+            "a-3.jpg",
+            "IMG_0002.JPG",
+            "IMG_0010 (2).JPG",
+            "IMG_0010.JPG",
+            "img_0100.jpg",
+            "ä.png",
+            "z.png",
+            "Zug.png",
+            "b.png",
+            "1.png",
+            "02.png",
+            "10.png",
+            "(1).png",
+            "[x].png",
+            "Привет.png",
+            "日本.png",
+            "2024-05-31 18.20.00.jpg",
+            "2024-05-31 18.3.00.jpg",
+            "co-op.png",
+            "coop.png",
+            "it's.png",
+            "its.png",
+            "~x.png",
+            "#1.png",
+            "a.b.png",
+            "a.png",
+        ];
+        let key = |name: &str| name_key(&name.encode_utf16().collect::<Vec<_>>());
+        for (a, b) in names.iter().flat_map(|a| names.iter().map(move |b| (a, b))) {
+            let theirs = unsafe { StrCmpLogicalW(&HSTRING::from(*a), &HSTRING::from(*b)) }.cmp(&0);
+            assert_eq!(key(a).cmp(&key(b)), theirs, "{a} {b}");
+        }
+    }
 }

@@ -8,6 +8,8 @@ use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::*;
 use windows::core::{GUID, HSTRING, Interface, PCWSTR, Result};
 
+use crate::shell;
+
 /// What a dialog lists: a name, and the patterns as in "*.img;*.iso".
 pub type Kinds<'a> = &'a [(&'a str, &'a str)];
 
@@ -69,9 +71,6 @@ fn ask(
             let _ = dialog.SetFolder(&start);
         }
         dialog.Show(Some(hwnd)).ok()?;
-        let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let chosen = path.to_string().ok().map(PathBuf::from);
-        CoTaskMemFree(Some(path.0 as _));
-        chosen
+        Some(shell::take_text(dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?).into())
     }
 }

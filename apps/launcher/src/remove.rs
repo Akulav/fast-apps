@@ -7,7 +7,6 @@ use std::time::Duration;
 use fast_common::service::{self, Job, State};
 use fast_common::{apps, explorer, registry, resident, shell, update};
 use windows::Win32::Foundation::*;
-use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -55,7 +54,7 @@ pub fn remove(component: &str) -> Result<(), String> {
     for name in [app.name, "Fast Search"] {
         // the shortcut for searching needs both Fast Files and Fast Search
         if (name == app.name || app.exe == apps::FILES.exe)
-            && let Some(menu) = start_menu()
+            && let Some(menu) = shell::known_folder(&FOLDERID_Programs)
         {
             let _ = std::fs::remove_file(menu.join(name).with_extension("lnk"));
         }
@@ -123,15 +122,6 @@ fn without(list: &str, other: &str, name: &str) -> (String, String) {
     let mut other = parts(other);
     other.push(name.into());
     (parts(list).join(","), other.join(","))
-}
-
-fn start_menu() -> Option<PathBuf> {
-    unsafe {
-        let text = SHGetKnownFolderPath(&FOLDERID_Programs, KF_FLAG_DEFAULT, None).ok()?;
-        let path = text.to_string().ok().map(PathBuf::from);
-        CoTaskMemFree(Some(text.0 as _));
-        path
-    }
 }
 
 /// A program that just ended is held by Windows for a moment longer.

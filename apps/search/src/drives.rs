@@ -161,12 +161,13 @@ pub fn follow() -> Arc<Drives> {
                 let mut wait = SOON;
                 loop {
                     let since = Instant::now();
-                    if is_ntfs(&volume.name) {
+                    let ntfs = is_ntfs(&volume.name);
+                    if ntfs {
                         let why = volume.follow_ntfs().unwrap_err();
                         println!("{}: {why}", volume.name);
                     }
-                    // not NTFS, or it can't be read as a whole: folder by folder
-                    if volume.index.read().unwrap().is_none() {
+                    // not NTFS (anymore), or it can't be read as a whole: folder by folder
+                    if !ntfs || volume.index.read().unwrap().is_none() {
                         volume.follow_other();
                     }
                     wait = next_wait(wait, since.elapsed(), volume.index.read().unwrap().is_some());

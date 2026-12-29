@@ -33,7 +33,7 @@ pub struct Found {
 /// Reads a folder. None if it was stopped or can't be read. `detail`: also list files too small to see on a whole drive.
 pub fn read(folder: &Path, detail: bool, progress: &Arc<Progress>) -> Option<Found> {
     let text = folder.to_string_lossy().into_owned();
-    if let Ok(Reply::Tree(node)) = ask(&Request::Tree { folder: text.clone(), limit: 20_000 }) {
+    if let Ok(Reply::Tree(node)) = ask(&Request::Tree { folder: text.clone(), limit: 10_000 }) {
         return Some(Found { node, instant: true });
     }
     std::fs::read_dir(folder).ok()?;

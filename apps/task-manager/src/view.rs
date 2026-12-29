@@ -12,7 +12,7 @@ use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::core::Result;
 
 use crate::disk::Disk;
-use crate::services::By;
+use crate::services::{self, By, Service};
 use crate::table::{COLUMNS, Column, Pick, Row, duration, percent, rate, status_of};
 use crate::{Device, Hit, Past, ROW, TABS, Tab, Tasks};
 
@@ -354,7 +354,6 @@ impl Tasks {
         }
         self.row_box(p, line, chosen, hit);
         let process = &self.now.processes[row.at];
-        let inside = self.grouped && row.count == 1 && matches!(row.pick, Pick::One(_)) && self.is_inside(row);
         let mut x = line.left + 6.0 * d;
         if row.count > 1 {
             let arrow = rect(x, line.top, x + 18.0 * d, line.bottom);
@@ -363,7 +362,7 @@ impl Tasks {
             p.spots.push((arrow, Hit::Arrow(row.pick)));
         }
         if self.grouped {
-            x += if inside { 44.0 } else { 20.0 } * d;
+            x += if row.inside { 44.0 } else { 20.0 } * d;
         }
         let side = (18.0 * d).round();
         let y = ((line.top + line.bottom - side) / 2.0).round();
@@ -409,11 +408,6 @@ impl Tasks {
             c.line_in(&words, area, 12.0, false, Align::Right, ink)?;
         }
         Ok(())
-    }
-
-    /// Is this a process below its open group?
-    fn is_inside(&self, row: &Row) -> bool {
-        self.now.groups.iter().any(|g| g.members.len() > 1 && g.members.contains(&row.at))
     }
 
     // ---- performance ----
@@ -864,9 +858,16 @@ impl Tasks {
     }
 
     fn paint_services(&mut self, p: &mut Page<Hit>) -> Result<()> {
-        let (c, d, t) = (p.canvas, p.canvas.dpi, p.canvas.theme);
         self.paint_search(p, "Name of a service")?;
-        let services: Vec<_> = self.shown_services().into_iter().cloned().collect();
+        let all = self.services.take();
+        let done = self.paint_service_list(p, all.as_deref());
+        self.services = all;
+        done
+    }
+
+    fn paint_service_list(&mut self, p: &mut Page<Hit>, all: Option<&[Service]>) -> Result<()> {
+        let (c, d, t) = (p.canvas, p.canvas.dpi, p.canvas.theme);
+        let services = services::found(all.unwrap_or_default(), &self.filter.text());
         let running = services.iter().filter(|s| s.running).count();
         let line = rect(p.left + 340.0 * d, p.y, p.right, p.y + 34.0 * d);
         c.line_in(&format!("{running} of {} run", services.len()), line, 13.0, false, Align::Right, t.dim)?;
@@ -889,11 +890,11 @@ impl Tasks {
         }
         c.fill(rect(p.left, head.bottom + 3.0 * d, p.right, head.bottom + 3.0 * d + 1.0), t.line, 1.0);
         let area = rect(p.left, head.bottom + 4.0 * d, p.right, c.height - 10.0 * d);
-        if services.is_empty() && self.services.is_some() {
+        if services.is_empty() && all.is_some() {
             return c.message(area, "Nothing found", "No service has this in its name.");
         }
         self.list(p, area, services.len(), |app, p, at, line| {
-            let s = &services[at];
+            let s = services[at];
             let hit = Hit::Service(at);
             app.row_box(p, line, app.chosen == Some(at), hit);
             let middle = (line.top + line.bottom) / 2.0;

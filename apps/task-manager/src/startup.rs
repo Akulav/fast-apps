@@ -4,12 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use fast_common::{registry, shell};
-use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
 use windows::Win32::Storage::FileSystem::SearchPathW;
-use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use windows::Win32::UI::Shell::*;
-use windows::core::{GUID, HSTRING, PWSTR, w};
+use windows::core::{HSTRING, w};
 
 const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_32: &str = "Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -71,17 +69,6 @@ fn whole(program: PathBuf) -> PathBuf {
     }
 }
 
-/// What a shortcut opens. Needs COM.
-fn target(file: &Path) -> Option<PathBuf> {
-    unsafe {
-        let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(file), None).ok()?;
-        let text = item.GetString(&PKEY_Link_TargetParsingPath).ok()?;
-        let path = text.to_string().ok().map(PathBuf::from);
-        CoTaskMemFree(Some(text.0 as _));
-        path.filter(|p| p.is_absolute())
-    }
-}
-
 /// An even first number means on. Without a note it is on too.
 fn is_on(note: Option<Vec<u8>>) -> bool {
     note.and_then(|n| n.first().copied()).is_none_or(|first| first.is_multiple_of(2))
@@ -101,18 +88,9 @@ fn approved(root: HKEY, place: &str, name: String, title: String, command: Strin
     Entry { title, program, file: None, icon, place, command, on, everyone, note }
 }
 
-fn folder(id: &GUID) -> Option<PathBuf> {
-    unsafe {
-        let text = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
-        let path = text.to_string().ok().map(PathBuf::from);
-        CoTaskMemFree(Some(text.0 as _));
-        path
-    }
-}
-
 /// The folder that everything in it starts from.
 pub fn startup_folder() -> Option<PathBuf> {
-    folder(&FOLDERID_Startup)
+    shell::known_folder(&FOLDERID_Startup)
 }
 
 /// The whole name of a package, with its version. One of its parts may only hold a language or pictures.
@@ -137,37 +115,6 @@ fn package_name(full: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&text[..text.iter().position(|c| *c == 0)?])).filter(|t| !t.is_empty())
 }
 
-/// The apps from the store as the Start menu has them: what Windows calls each, and its name.
-fn store_apps() -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    let take = |text: PWSTR| unsafe {
-        let copy = String::from_utf16_lossy(text.as_wide());
-        CoTaskMemFree(Some(text.0 as _));
-        copy
-    };
-    let mut read = || unsafe {
-        let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
-        let items: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
-        loop {
-            let (mut some, mut count) = ([const { None }; 32], 0);
-            items.Next(&mut some, Some(&mut count))?;
-            for item in some.into_iter().flatten() {
-                let Ok(id) = item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING).map(take) else { continue };
-                if id.contains('!')
-                    && let Ok(name) = item.GetDisplayName(SIGDN_NORMALDISPLAY).map(take)
-                {
-                    found.push((id, name));
-                }
-            }
-            if count == 0 {
-                return windows::core::Result::Ok(());
-            }
-        }
-    };
-    let _ = read();
-    found
-}
-
 /// Needs COM.
 pub fn list() -> Vec<Entry> {
     let mut found = Vec::new();
@@ -180,14 +127,14 @@ pub fn list() -> Vec<Entry> {
         }
     }
     for (root, id) in [(HKEY_CURRENT_USER, FOLDERID_Startup), (HKEY_LOCAL_MACHINE, FOLDERID_CommonStartup)] {
-        for file in folder(&id).and_then(|f| std::fs::read_dir(f).ok()).into_iter().flatten().flatten() {
+        for file in shell::known_folder(&id).and_then(|f| std::fs::read_dir(f).ok()).into_iter().flatten().flatten() {
             let name = file.file_name().to_string_lossy().into_owned();
             if !name.eq_ignore_ascii_case("desktop.ini") {
                 let title = Path::new(&name).file_stem().unwrap_or_default().to_string_lossy().into_owned();
                 let command = format!("\"{}\"", file.path().display());
                 let mut entry = approved(root, "StartupFolder", name, title, command);
                 // what it opens says more than the shortcut
-                if let Some(target) = target(&file.path()) {
+                if let Some(target) = shell::link_target(file.path().as_os_str()) {
                     entry.command = target.display().to_string();
                     entry.program = target;
                 }
@@ -197,7 +144,8 @@ pub fn list() -> Vec<Entry> {
             }
         }
     }
-    let apps = std::cell::LazyCell::new(store_apps);
+    // only those from the store have a "!" in what Windows calls them
+    let apps = std::cell::LazyCell::new(|| shell::installed_apps(|id| id.contains('!')));
     for family in registry::names_of(HKEY_CURRENT_USER, PACKAGES, true) {
         let full = std::cell::LazyCell::new(|| full_name(&family));
         for task in registry::names_of(HKEY_CURRENT_USER, &format!("{PACKAGES}\\{family}"), true) {

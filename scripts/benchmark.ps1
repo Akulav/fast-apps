@@ -4,11 +4,13 @@
 # The versions take turns, so that whatever else the PC does hits them alike.
 param(
     [Parameter(Mandatory)][string]$Folder,
-    [string]$Exe = "$PSScriptRoot\..\target\release\fast-photo-viewer.exe",
+    [string]$Exe,
     [string]$Compare,
     [int]$Runs = 9
 )
 $ErrorActionPreference = 'Stop'
+# not as a default above: Windows PowerShell doesn't know the script's folder there yet when started with -File
+if (-not $Exe) { $Exe = "$PSScriptRoot\..\target\release\fast-photo-viewer.exe" }
 
 function Invoke-Viewer([string]$Program, [string]$Option, [string]$Path) {
     $start = [Diagnostics.ProcessStartInfo]::new((Resolve-Path $Program).Path, "$Option `"$Path`"")

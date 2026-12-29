@@ -33,7 +33,7 @@ use windows::Win32::Graphics::Gdi::{InvalidateRect, ScreenToClient};
 use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SW_HIDE, SW_SHOW, ShowWindow};
+use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, ShowWindow};
 
 use archive::{Fail, Job};
 use dialogs::{Asked, Kind};
@@ -284,6 +284,13 @@ enum Message {
     },
     Chose(Command),
     Follow(PathBuf),
+    /// An address was typed in this tab while it showed `from`.
+    Typed {
+        tab: u64,
+        from: Place,
+        path: PathBuf,
+        file: bool,
+    },
     /// Chosen in the menu of a place on the left.
     ChoseFor(Command, Place),
     /// That menu is gone.
@@ -336,8 +343,8 @@ struct Files {
     pick: Option<Pick>,
     ask: Option<Ask>,
     facts: Option<Facts>,
-    /// The tab shows an archive: looked up when it goes somewhere, not with every drawing.
-    inside: bool,
+    /// The archive the tab shows, if it does: looked up when it goes somewhere, not with every drawing.
+    inside: Option<PathBuf>,
     /// Work with archives going on.
     working: usize,
     /// What the cards in the corner show.
@@ -428,7 +435,7 @@ impl Files {
             pick: None,
             ask: None,
             facts: None,
-            inside: false,
+            inside: None,
             working: 0,
             transfers: Vec::new(),
             looks: 0,
@@ -548,7 +555,7 @@ impl Files {
     fn switched(&mut self, cx: Context) {
         (self.editing, self.drag, self.hot_item) = (Editing::None, Drag::None, None);
         self.ask = None;
-        self.inside = self.tab().place.folder().is_some_and(archive::is_inside);
+        self.inside = self.tab().place.folder().and_then(archive::split).map(|s| s.0);
         match &self.pick {
             Some(pick) => cx.title(&pick.asked.title),
             None => cx.title(&format!("{} – Fast Files", self.tab().place.name())),
@@ -611,9 +618,7 @@ impl Files {
             let (poster, path) = (cx.poster.clone(), folder.clone());
             // an archive is searched by itself, and watched from the folder it is in
             let archive = archive::split(&folder).map(|s| s.0);
-            if archive.is_some() || !tab.everywhere {
-                tab.everywhere = archive.is_none();
-            }
+            tab.everywhere = archive.is_none();
             let watched = archive.as_deref().and_then(Path::parent).unwrap_or(&folder);
             let place = Place::Folder(path);
             tab.watch.extend(Watch::new(watched, move || poster.post(Message::Changed(place.clone()))));
@@ -699,7 +704,17 @@ impl Files {
         let path = self.tab().place.folder().map_or(PathBuf::from(&text), |f| f.join(&text));
         // ".." and "/" as people type them
         let path = std::path::absolute(&path).unwrap_or(path);
-        if path.is_file() && !archive::opens(&path.to_string_lossy()) {
+        // a network drive can take seconds to say what it is
+        let (tab, from) = (self.tab().id, self.tab().place.clone());
+        cx.poster.run(move || {
+            let file = path.is_file() && !archive::opens(&path.to_string_lossy());
+            Message::Typed { tab, from, path, file }
+        });
+    }
+
+    /// It is known what the typed address is. Nothing happens if the user went somewhere else meanwhile.
+    fn go_to_typed(&mut self, cx: Context, path: PathBuf, file: bool) {
+        if file {
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             self.go(cx, Place::Folder(path.parent().unwrap_or(&path).into()));
             self.tab_mut().wanted = vec![name];
@@ -1193,9 +1208,9 @@ impl Files {
         };
         let disk_space = apps::DISK_SPACE.path().is_some();
         let pinned = |path: &Path| self.preferences.pinned.iter().any(|p| Path::new(p) == path);
-        let here = tab.place.folder().and_then(archive::split).map(|s| s.0);
+        let here = self.inside.as_ref();
         let inside = here.is_some() || chosen.first().is_some_and(|f| f.attributes & archive::INSIDE != 0);
-        let changes = here.as_ref().is_none_or(|a| archive::can_change(a));
+        let changes = here.is_none_or(|a| archive::can_change(a));
         let items = if tab.in_bin() {
             if chosen.is_empty() {
                 vec![
@@ -1309,26 +1324,23 @@ impl Files {
     fn place_menu(&mut self, cx: Context, place: Place) {
         let path = place.folder().map(Path::to_path_buf).unwrap_or_default();
         let pinned = self.preferences.pinned.iter().any(|p| Path::new(p) == path);
-        let bin = [
-            MenuItem::new("Open in a new tab", Command::OpenTab).symbol(symbol(Command::OpenTab)),
-            MenuItem::line(),
-            MenuItem::new("Empty the recycle bin…", Command::EmptyBin).symbol(symbol(Command::EmptyBin)),
-        ];
-        let folder = vec![
-            MenuItem::new("Open in a new tab", Command::OpenTab).symbol(symbol(Command::OpenTab)),
-            MenuItem::new("Open terminal here", Command::Terminal).symbol(symbol(Command::Terminal)),
-            MenuItem::new("What fills it?", Command::DiskSpace)
-                .symbol(symbol(Command::DiskSpace))
-                .when(apps::DISK_SPACE.path().is_some()),
-            MenuItem::new("Copy path", Command::CopyPath).symbol(symbol(Command::CopyPath)),
-            MenuItem::new(if pinned { "Unpin" } else { "Pin to the side" }, Command::Pin)
-                .symbol(if pinned { UNPIN } else { symbol(Command::Pin) })
-                .when(pinned || !self.known.iter().any(|k| k.2 == path)),
-            MenuItem::line(),
-            MenuItem::new("Properties", Command::Properties).symbol(symbol(Command::Properties)),
-            MenuItem::new("More from other programs…", Command::FullMenu).symbol(symbol(Command::FullMenu)),
-        ];
-        let items = if place == Place::Bin { bin.into() } else { folder };
+        let item = |name: &str, command| MenuItem::new(name, command).symbol(symbol(command));
+        let mut items = vec![item("Open in a new tab", Command::OpenTab)];
+        if place == Place::Bin {
+            items.extend([MenuItem::line(), item("Empty the recycle bin…", Command::EmptyBin)]);
+        } else {
+            let known = self.known.iter().any(|k| k.2 == path);
+            let pin = item(if pinned { "Unpin" } else { "Pin to the side" }, Command::Pin).when(pinned || !known);
+            items.extend([
+                item("Open terminal here", Command::Terminal),
+                item("What fills it?", Command::DiskSpace).when(apps::DISK_SPACE.path().is_some()),
+                item("Copy path", Command::CopyPath),
+                if pinned { pin.symbol(UNPIN) } else { pin },
+                MenuItem::line(),
+                item("Properties", Command::Properties),
+                item("More from other programs…", Command::FullMenu),
+            ]);
+        }
         self.marked = Some(place.clone());
         let poster = cx.poster.clone();
         cx.later(move |hwnd| {
@@ -1715,7 +1727,7 @@ impl Files {
             Hit::WindowsProperties => {
                 if let Some(path) = self.facts.as_ref().and_then(|f| f.items.first()).map(Item::path) {
                     self.close_card(cx);
-                    cx.later(move |hwnd| ops::properties(hwnd, &path));
+                    cx.later(move |hwnd| shell::properties(hwnd, &path));
                 }
             }
         }
@@ -2169,8 +2181,8 @@ impl Files {
                 if !hidden {
                     items.retain(|i| i.attributes & listing::HIDDEN == 0);
                 }
-                (tab.total, tab.loading, tab.instant) = (answer.total, answer.more, answer.instant);
-                tab.total = if (answer.total as usize) < 5000 { items.len() as u64 } else { answer.total };
+                (tab.loading, tab.instant) = (answer.more, answer.instant);
+                tab.total = if (answer.total as usize) < find::MOST { items.len() as u64 } else { answer.total };
                 tab.set(items);
             }
             Message::Icon(key, pixels) => self.pictures.push((key, pixels)), // needs the canvas
@@ -2254,6 +2266,11 @@ impl Files {
                 let first = self.facts.is_none() && !facts.rows.is_empty() && facts::is_newest(facts.number);
                 if first || self.facts.as_ref().is_some_and(|f| f.number <= facts.number) {
                     self.facts = Some(*facts);
+                }
+            }
+            Message::Typed { tab, from, path, file } => {
+                if self.tab().id == tab && self.tab().place == from {
+                    self.go_to_typed(cx, path, file);
                 }
             }
             Message::Follow(folder) => {
@@ -2349,7 +2366,7 @@ impl App for Files {
                     cx.redraw();
                 }
             }
-            Event::Timer(id) => drop(unsafe { KillTimer(Some(cx.hwnd), id) }),
+            Event::Timer(_) => {}
             Event::Active(true) => {
                 self.in_front = Instant::now();
                 self.look_around(cx);

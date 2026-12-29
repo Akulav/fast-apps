@@ -33,10 +33,9 @@ pub struct Snapshot {
 
 pub struct Sampler {
     wake: Sender<()>,
-    /// Milliseconds between two looks.
-    pause: &'static AtomicU32,
 }
 
+/// Milliseconds between two looks.
 static PAUSE: AtomicU32 = AtomicU32::new(1000);
 
 /// The window, as the thread sees it.
@@ -66,7 +65,7 @@ impl Early {
             send: Box::new(move |s| poster.post(wrap(s))),
             minimized: Box::new(move || unsafe { IsIconic(HWND(hwnd as _)) }.as_bool()),
         });
-        Sampler { wake, pause: &PAUSE }
+        Sampler { wake }
     }
 }
 
@@ -111,7 +110,7 @@ impl AllDisks {
 
 impl Sampler {
     pub fn set_pause(&self, milliseconds: u32) {
-        self.pause.store(milliseconds, Relaxed);
+        PAUSE.store(milliseconds, Relaxed);
         self.look_now();
     }
 
@@ -138,7 +137,10 @@ fn run(opened: &Receiver<Window>) {
         list.sort_by_key(|p| p.facts.is_none() && p.window.is_none());
         processes.learn(&mut list, looked + Duration::from_millis(if looks == 0 { 30 } else { 60 }));
         let (cpu, memory) = (machine.cpu(), machine.memory());
-        let mut now = Snapshot {
+        // names are read in small steps, so that the numbers don't wait for them
+        let mut unknown = list.iter().any(|p| p.facts.is_none());
+        let mut names = if unknown { list.clone() } else { Vec::new() };
+        let now = Snapshot {
             groups: group(&list, &folder),
             cpu,
             memory,
@@ -150,14 +152,11 @@ fn run(opened: &Receiver<Window>) {
             same: false,
             first: looks == 0,
         };
-        // names are read in small steps, so that the numbers don't wait for them
-        let mut names = now.processes.clone();
-        let mut unknown = names.iter().any(|p| p.facts.is_none());
         if window.is_none() {
             window = opened.recv().ok();
         }
         let Some(Window { asleep, send, .. }) = &window else { return };
-        if !send(std::mem::take(&mut now)) {
+        if !send(now) {
             return;
         }
         if looks == 1 {

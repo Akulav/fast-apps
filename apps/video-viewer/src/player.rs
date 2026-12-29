@@ -74,6 +74,13 @@ pub struct Sound {
     pub name: String,
 }
 
+impl Drop for Player {
+    fn drop(&mut self) {
+        // ends its threads and its sound now, not when Windows lets go of it
+        let _ = unsafe { self.engine.Shutdown() };
+    }
+}
+
 impl Player {
     pub fn new(device: &ID3D11Device, news: impl Fn(News) + Send + Sync + 'static) -> Result<Self> {
         unsafe {
@@ -132,7 +139,9 @@ impl Player {
     /// `rough`: to the next complete picture, which is quicker while the mouse is still moving.
     pub fn seek(&self, time: f64, rough: bool) {
         let mode = if rough { MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE } else { MF_MEDIA_ENGINE_SEEK_MODE_NORMAL };
-        let _ = unsafe { self.engine.SetCurrentTimeEx(time.clamp(0.0, (self.length() - 0.05).max(0.0)), mode) };
+        let length = self.length();
+        let time = if length > 0.0 { time.min(length - 0.05) } else { time };
+        let _ = unsafe { self.engine.SetCurrentTimeEx(time.max(0.0), mode) };
     }
 
     pub fn seeking(&self) -> bool {

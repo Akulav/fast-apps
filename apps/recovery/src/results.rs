@@ -61,6 +61,8 @@ pub struct View {
 
 #[derive(Debug, Default)]
 pub struct List {
+    /// Which question it answers.
+    pub number: u64,
     pub rows: Vec<HitId>,
     /// For each kind, whatever is listed.
     pub counts: [u64; 6],
@@ -72,7 +74,7 @@ pub fn list(session: &RwLock<Session>, view: &View, number: u64, newest: &Atomic
         Text(String),
         Number(u64),
     }
-    let mut found = List::default();
+    let mut found = List { number, ..Default::default() };
     let mut keys: Vec<(Key, HitId)> = Vec::new();
     let words: Vec<String> =
         view.words.to_lowercase().replace('\\', "/").split_whitespace().map(String::from).collect();

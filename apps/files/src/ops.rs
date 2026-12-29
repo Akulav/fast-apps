@@ -221,6 +221,11 @@ pub fn bad_name(name: &str) -> Option<&'static str> {
     }
 }
 
+/// A name and its extension: "photo" and ".jpg". A name that only has a dot in front has none.
+pub fn halves(name: &str) -> (&str, &str) {
+    name.rfind('.').filter(|at| *at > 0).map_or((name, ""), |at| name.split_at(at))
+}
+
 /// "New folder", or "New folder (2)" if there is one. `end` is the extension.
 pub fn free_name(inside: &Path, stem: &str, end: &str) -> String {
     let name = |n: u32| if n == 1 { format!("{stem}{end}") } else { format!("{stem} ({n}){end}") };
@@ -244,16 +249,14 @@ pub fn terminal(folder: &Path) {
     let start = |program: &str, arguments: &[&std::ffi::OsStr]| {
         std::process::Command::new(program).args(arguments).current_dir(folder).spawn().is_ok()
     };
-    let _ = start("wt.exe", &["-d".as_ref(), folder.as_os_str()]) || {
+    // for the terminal a ";" begins another command
+    let escaped = folder.to_string_lossy().replace(';', "\\;");
+    let _ = start("wt.exe", &["-d".as_ref(), escaped.as_ref()]) || {
         // a new window: this program has no terminal of its own
         let _ =
             std::process::Command::new("cmd.exe").args(["/c", "start", "powershell.exe"]).current_dir(folder).spawn();
         true
     };
-}
-
-pub fn properties(hwnd: HWND, path: &Path) {
-    let _ = unsafe { SHObjectProperties(Some(hwnd), SHOP_FILEPATH, &HSTRING::from(path), None) };
 }
 
 pub fn open_with(hwnd: HWND, path: &Path) {
@@ -285,13 +288,7 @@ pub fn known_folders() -> Vec<(&'static str, &'static str, PathBuf)> {
         ("Music", "\u{E8D6}", &FOLDERID_Music),
         ("Videos", "\u{E8B2}", &FOLDERID_Videos),
     ];
-    let path = |id: &GUID| unsafe {
-        let text = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
-        let path = text.to_string().ok().map(PathBuf::from);
-        CoTaskMemFree(Some(text.0 as _));
-        path
-    };
-    folders.into_iter().filter_map(|(name, symbol, id)| Some((name, symbol, path(id)?))).collect()
+    folders.into_iter().filter_map(|(name, symbol, id)| Some((name, symbol, shell::known_folder(id)?))).collect()
 }
 
 // ---- clipboard and dragging ----

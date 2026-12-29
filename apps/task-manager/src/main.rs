@@ -148,6 +148,8 @@ enum Message {
     ServiceDone(std::result::Result<(), String>),
     ServiceJob(String, Job),
     Update(update::State),
+    /// Something changed that the next measurement should show at once.
+    LookNow,
 }
 
 /// What was measured, and when.
@@ -287,10 +289,7 @@ impl Tasks {
         }
         app.go(cx, tab);
         if !report_time {
-            cx.poster.run(|| {
-                std::thread::sleep(Duration::from_millis(3000));
-                Message::Update(update::daily())
-            });
+            cx.poster.run(|| Message::Update(update::soon()));
         }
         app
     }
@@ -549,7 +548,7 @@ impl Tasks {
                     if unsafe { FindWindowW(windows::core::w!("Shell_TrayWnd"), None) }.is_err() {
                         actions::start_explorer();
                     }
-                    Message::Update(update::State::Unknown)
+                    Message::LookNow
                 }),
                 Err(failed) => self.say(cx, "Explorer", &failed),
             },
@@ -568,7 +567,7 @@ impl Tasks {
             Command::ShowFile => {
                 std::thread::spawn(move || actions::show_file(&path));
             }
-            Command::Properties => cx.later(move |hwnd| actions::properties(hwnd, &path)),
+            Command::Properties => cx.later(move |hwnd| shell::properties(hwnd, path.as_ref())),
             Command::CopyPath => shell::copy_text(&path),
             Command::Details => {
                 if let Some(details) = self.details(pick) {
@@ -656,8 +655,8 @@ impl Tasks {
             },
             Do::CopyPath => shell::copy_text(&e.program.to_string_lossy()),
             Do::Properties => {
-                let path = e.program.to_string_lossy().into_owned();
-                cx.later(move |hwnd| actions::properties(hwnd, &path));
+                let path = e.program.clone();
+                cx.later(move |hwnd| shell::properties(hwnd, &path));
             }
             // the list may have been read again since the menu was opened
             Do::Switch => {
@@ -679,11 +678,7 @@ impl Tasks {
     }
 
     fn shown_services(&self) -> Vec<&Service> {
-        let words = self.filter.text().to_lowercase();
-        let fits = |s: &&Service| {
-            words.split_whitespace().all(|w| s.name.to_lowercase().contains(w) || s.title.to_lowercase().contains(w))
-        };
-        self.services.iter().flatten().filter(fits).collect()
+        services::found(self.services.as_deref().unwrap_or_default(), &self.filter.text())
     }
 
     fn administrator(&mut self, cx: Context) {
@@ -904,8 +899,7 @@ impl Tasks {
                 let icon = |e: &Entry| e.icon.as_str().into();
                 self.startup = Some(list.into_iter().map(|e| (e.clone(), icon(&e))).collect());
             }
-            Message::Services(list) => {
-                let mut list = list;
+            Message::Services(mut list) => {
                 services::sort(&mut list, self.services_by.0, self.services_by.1);
                 if self.services.as_ref() == Some(&list) {
                     return;
@@ -926,7 +920,8 @@ impl Tasks {
             Message::Update(update::State::Available(version)) => {
                 self.notify(cx, format!("Version {version} is available"), Offer::Launcher);
             }
-            Message::Update(_) => self.sampler.look_now(),
+            Message::Update(_) => return,
+            Message::LookNow => self.sampler.look_now(),
         }
         cx.redraw();
     }

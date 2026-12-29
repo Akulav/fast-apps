@@ -93,9 +93,6 @@ pub struct DestCheck {
 }
 
 impl DestCheck {
-    pub fn can_start(&self) -> bool {
-        self.items.iter().all(|i| i.ok || !i.blocking)
-    }
     pub fn first_blocker(&self) -> Option<&CheckItem> {
         self.items.iter().find(|i| !i.ok && i.blocking)
     }
@@ -330,7 +327,7 @@ mod tests {
         let disks = device::disks_of_path(&folder);
         let Some(source) = device::list_devices().into_iter().find(|d| disks.contains(&d.id)) else { return };
         let check = check_destination(&source, &folder, 1);
-        assert!(!check.can_start() && !check.items.iter().any(|i| i.text.contains("writ")), "{check:?}");
+        assert!(check.first_blocker().is_some() && !check.items.iter().any(|i| i.text.contains("writ")), "{check:?}");
         assert!(!crate::scan::may_keep(&source, &folder.join("not there").join("yet")));
         assert!(crate::scan::may_keep(&DeviceInfo { kind: DeviceKind::ImageFile, ..source }, &folder));
     }

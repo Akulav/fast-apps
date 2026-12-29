@@ -1,6 +1,22 @@
-# How it works
+# How it works, and why
 
 One Rust workspace: a shared library and ten programs. No UI framework, no web view, no runtime to install.
+
+This page explains each part twice: what it does, and why it does it that way. The *why* is what to read before changing something: most of what looks odd in the code is there because the obvious way was slower, or went wrong.
+
+**Contents:** [Decisions](#the-decisions-behind-it) · [What all apps share](#shared) · [Launcher](#the-launcher) · [Files](#fast-files) · [Disk Space](#fast-disk-space) · [File Recovery](#fast-file-recovery) · [Disk Eraser](#fast-disk-eraser) · [Task Manager](#fast-task-manager) · [Start](#fast-start) · [Video Viewer](#fast-video-viewer) · [Photo Viewer](#fast-photo-viewer) · [Search](SEARCH.md) · [Checking a change](#checking-a-change)
+
+## The decisions behind it
+
+| Decision | Why | What it costs |
+| --- | --- | --- |
+| Windows' own functions instead of a UI framework | A window is up in about a tenth of a second, and an app is one file of a few MB | Lists, text fields and settings pages are our own code (`crates/common`) |
+| Everything is drawn anew from the state, there are no widgets | Nothing can get out of step with what the app knows, and what is drawn also says where to click | A picture must be cheap to make: hence the kept lines of text and the lists that lay out only visible rows |
+| One program per task, not one big one | You load only what you use, one that fails doesn't take the others along, and each can be left out | Some memory for each open window |
+| Windows does what can lose files: copying, deleting, the recycle bin | Its code has met every odd drive and permission, and its undo and questions are known | We can't be faster than it there |
+| Decoders in Rust | A photo or an archive from a stranger is the easiest way into a PC; safe Rust turns most such holes into an error message | Some formats need the codecs of Windows |
+| No logs, no caches, no database | It keeps SSDs healthy, and leaves nothing to clean up or to go stale | The search index is read again after each start of Windows, which takes some seconds |
+| No driver, no code in other programs | Both can bring Windows down, and are what malware does | Temperatures of the processor come from programs that have a driver |
 
 | Folder | Program | What it is |
 | --- | --- | --- |
@@ -40,11 +56,35 @@ The programs sit next to each other in one folder and find each other there. Eac
 
 An app implements `window::App`: `draw` puts everything on the canvas, `event` changes its state and asks to be drawn again. There are no widgets to keep in step: what is drawn also says where it can be clicked (`page::Spot`).
 
-**Three rules keep it fast.** The window's thread never waits: anything that touches a disk or the network runs through `cx.poster.run(…)` and comes back as a message. A window is drawn only when something changed; idle, the apps use no processor time. What isn't visible isn't made: lists lay out only their visible rows, icons are loaded when their row is drawn.
+```text
+ mouse, keys ──▶ event() ──changes──▶ the app's state ──▶ draw() ──▶ the screen
+                   │  ▲                                     │
+       cx.poster.run  │ a message with the answer           └─▶ where things can be clicked
+                   ▼  │
+              another thread: disk, network, sorting, decoding
+```
+
+**Three rules keep it fast.**
+
+- *The window's thread never waits.* Anything that touches a disk or the network runs through `cx.poster.run(…)` and comes back as a message. Even asking whether a folder exists can take half a minute if it is on a server that is off, so an address typed into Fast Files is looked at on another thread too.
+- *A window is drawn only when something changed.* Idle, the apps use no processor time, and minimized they draw nothing.
+- *What isn't visible isn't made.* Lists lay out only their visible rows, icons are loaded when their row is drawn.
+
+**Answers can be late.** Between a question and its answer the user may have gone somewhere else. So questions that can be overtaken carry a number, and an answer with an old number is dropped. Without that, the results of a slow folder would appear in the next one.
 
 **One more keeps it working:** menus, dialogs and dragging run a message loop of their own and call back into the window, so they go through `cx.later(…)`, which runs them after the event. (The photo viewer has its own window code: there it is "outside `with(…)`".)
 
 **Closing doesn't cut anything off.** Work that must not end half-way holds a `window::Busy`. A window that is closed meanwhile disappears, and the program ends when the work is done.
+
+### Details that are there for a reason
+
+- **Text.** Laying out a line takes longer than anything else in a picture, and most lines are the same in the next one. The canvas keeps them, and drops those that the last picture didn't need only once the picture is done: dropping them in between would throw away what the same picture still uses.
+- **Order of names** (`shell::sort_by_name`). "a2" comes before "a10", as in Explorer. Explorer's own comparison can say that A comes before B, B before C and C before A, and a sort that relies on it may end the program. So each name gets a key from Windows first, and the keys are compared: a clear order, and quicker, because each name is worked out once instead of at every comparison.
+- **The clipboard** belongs to one program at a time, and programs that keep a history open it right after every change. So opening it is tried again for a moment before giving up.
+- **Mouse wheels and touchpads.** A touchpad sends many small parts of a notch. `scroll::Wheel` adds them up, so that both move a list equally far.
+- **A new graphics driver** makes everything on the graphics card invalid. The program then opens itself again in the same place instead of trying to repair a window that can't be drawn.
+- **Ending** (`window.rs`) ends the program at once, without telling every library goodbye: DirectX crashes when it is asked to tidy up that late. Everything worth keeping is written before.
+- **Texts that Windows hands over** must be given back to it. That happens in one place, `shell::take_text`.
 
 ### Writing to the disk
 
@@ -60,7 +100,7 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 
 ### Updates
 
-- Shortly after an app starts, if the last check is over a day old, a thread asks `github.com/…/releases/latest` where it leads: that address holds the newest version. The answer is shared by all the apps. If the repository was renamed, GitHub's redirect is followed, within github.com only.
+- Shortly after an app starts (`update::soon`: once its window is drawn, so that it isn't slowed down), if the last check is over a day old, a thread asks `github.com/…/releases/latest` where it leads: that address holds the newest version. The answer is shared by all the apps. If the repository was renamed, GitHub's redirect is followed, within github.com only.
 - An app only says that there is an update; the launcher installs it. It downloads `fast-apps-X.Y.Z-windows-x64-setup.exe` and `…-SHA256SUMS.txt`, and if the SHA-256 matches runs the setup silently on the same folder (`/LAUNCH=1`), which opens the launcher again.
 - **Get**, for an app that was left out, is the same setup with `/ADD=<component>`.
 - A copy without the setup's uninstaller next to it (built from source) opens the release page instead.
@@ -99,10 +139,12 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 | `settings.rs` | The settings page |
 
 - A folder is read with one call per few hundred files, which brings names, sizes and dates together: no file is opened. That is most of the difference to Explorer, which also asks every program that added itself to it.
+- An address that is typed or pasted is looked at in the background, and only then opened, or complained about. If you went somewhere else meanwhile, nothing happens.
+- A search asks the service first. If it is gone, Fast Files goes through the folders itself, which is slower. Where everything was to be searched, that is your own folder instead of all drives.
 - Icons are asked for by file type, once each. Only programs, shortcuts and thumbnails need the file itself, and those come later without holding anything up.
 - Copying, moving and deleting are Windows' own (`IFileOperation`): its questions, its recycle bin. `progress.rs` stands in for its progress window and draws the cards in the corner. Emptying the recycle bin and putting things back still use Windows' window. Undo moves things back and never over another file.
 - **Archives are places like folders:** `C:\photos.zip\summer` is a path like any other. The list of files is read once and kept; the files themselves are read when they are taken out. ZIP is unpacked on all cores, other formats have to be read from front to back, with their small files written by eight threads.
-- Files are taken out under the names Windows allows and never over another file or outside the folder. A file from the internet stays marked as one. If it is stopped or fails, what was already taken out is deleted again.
+- Files are taken out under the names Windows allows and never over another file or outside the folder. A file from the internet stays marked as one. If it is stopped or fails, what was already taken out is deleted again, and only that: each file and folder that was really made is noted, so a folder that was there before stays.
 - Dragging or copying out of an archive hands over the files only once the other program asks for them. Fast Files itself gets the place in the archive, and takes them out right where they should go.
 - A ZIP is changed by writing a new one, in which everything else is copied without unpacking it, and putting that in the old one's place.
 - The right-click menu is the app's own and opens at once. **More from other programs…** (or `Shift`) builds Explorer's, with everything others added to it.
@@ -133,7 +175,11 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 
 - **The disk that is searched is never written to.** The engine opens it for reading only, and its handle has no way to write. Where files go is checked right before writing: another disk, always. Even notes about the search are only kept if they are on another disk.
 - The app starts without an administrator. For a real disk it starts itself again as one (`--disk … --start`), after Windows asked. As an administrator it opens web pages and folders through Explorer, so that they don't inherit its rights.
+- **Why files can come back at all:** deleting only marks a file's place as free. Until something else is written there, its contents are still on the disk; what is gone sooner is the list that says where they are. That is why there are two ways to search, and why nothing may be written to that disk.
 - **Quick** reads the file system's own lists (`fs/`). **Thorough** then reads the whole disk in 16 MB pieces and looks for the first bytes of some 50 kinds of files on all cores (`signatures/`), and `carve/` works out where each ends.
+- Reading and looking go on at the same time, with a fixed number of buffers handed round between them: the disk never waits for the processor, and the memory stays the same however large the disk is.
+- A place that can't be read is tried again in smaller and smaller pieces, then filled with zeros. A file with such a gap is called "partial" instead of being left out: most of a photo is better than none.
+- Names on a disk can be anything, also what Windows doesn't allow. They are made harmless before a file is written (`clean_name`): a file called `NUL` would otherwise be written into nothing, and be reported as saved.
 - What the engine finds goes into a session that the window only reads. The list is made on another thread, in pieces, so that neither waits.
 - Once a minute a search writes down how far it is, and always when it pauses or ends. The notes are written as a whole and grow with what is found, so large ones are written less often: never more than some 5 GB in a day. The last five are kept.
 - Try it without a disk: `cargo run -p fast-recovery --example disk -- D:\test.img`, and open that image.
@@ -153,6 +199,7 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 
 - **Nothing is erased before it is confirmed in the window.** Files given to the program only go on its list. No command line switch erases anything.
 - **What must stay is refused in one place** (`Guard`), with where a path really leads: whole drives, networks, everything in Windows' folder, the folders of programs and accounts and all above them, Fast Apps' own, and what Windows marks as its own at the top of a drive.
+- **Why overwriting once is enough:** what is overwritten can't be read back from any disk of today. More rounds are offered for those who have to follow a rule. On an SSD the drive itself decides where data goes, so an old copy may be left in a place that no program can reach; the app says so.
 - A link is deleted, what it points to is not touched. A file with a second name elsewhere is refused, because both names are the same data. So is one that is only in the cloud.
 - A file is opened so that nobody else can have it open, and overwritten to the end of its last block, past Windows' memory from 64 KB on. Data hidden next to it (streams) goes too. Then it is made empty, renamed and deleted. If anything fails, it is listed and never counted as erased.
 - Free space is filled with files in a hidden folder. On NTFS some 100,000 tiny ones then take the places of small deleted files in the drive's own list. The folder is deleted however it ends. While it is there, its name is in the registry (`Filling`), so that after a power cut the next start deletes it; `--clean` does only that, for the uninstaller.
@@ -167,10 +214,12 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 | `sampler.rs` | Measures once a second (or as chosen) on a thread of its own |
 | `processes.rs`, `nt.rs` | All processes with one call to Windows |
 | `system.rs`, `gpu.rs`, `disk.rs` | Processor, memory, network; graphics cards; disks and their health |
-| `sensors.rs` | Temperatures that HWiNFO and MSI Afterburner share |
+| `sensors.rs` | Temperatures that HWiNFO, MSI Afterburner and Core Temp share |
 | `services.rs`, `startup.rs`, `actions.rs` | Services, apps that start with Windows, ending and pausing |
 
 - Everything comes from the kernel's own counters: processor time is the difference between two counts, not a guess, and one call brings all processes together.
+- What is slow to find out, such as the name a program gives itself, is asked once for each program and in small steps, so the numbers never wait for names.
+- Graphics cards are asked through Windows, not through their maker's library, so it is the same for every card. If a card stops answering, as after a driver update, the cards are listed again.
 - A disk is asked for its health with a handle that can neither read nor write its contents. Windows gives some values only to administrators.
 - The list sorts itself while the mouse rests on it, so a row is lit by where the mouse is, not by which process it was on.
 - There is no driver. Windows gives nobody the processor's temperature without one, and such drivers have been a way in for malware; so that number is read from programs that already have one.
@@ -186,6 +235,7 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 
 - `fast-start.exe --menu` stays in the background with its window ready but hidden, which is why it opens so quickly. Hidden, it draws nothing and gives its graphics memory back.
 - The keyboard is heard on a thread that does nothing else, and only the Windows key matters: no key is kept, written down or sent anywhere. The mouse is only heard while nothing fills the screen.
+- Why that thread does nothing else: every key and every movement of the mouse waits for it, in all programs. One that is too slow is thrown out by Windows without a word.
 - Nothing of Windows is replaced or changed, so ending the program is all it takes to have the old menu back.
 
 ## Fast Video Viewer
@@ -199,6 +249,7 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 
 - Windows' media engine reads the file, decodes on the graphics card and keeps sound and picture together. Each picture goes straight to the window's texture, never through main memory.
 - Windows sells its HEVC decoder and newer versions leave out Dolby Digital. Two decoders in Rust take their place, inside this program only: nothing is registered in Windows.
+- Subtitles are found by the name of the video and read row by row, as many files don't keep to the rules: missing numbers, and empty lines that are missing or have spaces in them, are common.
 - Whatever else Windows has a decoder for plays too, those from the Microsoft Store included. If one is missing, the window says which.
 
 ## Fast Photo Viewer
@@ -219,7 +270,9 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 1. `start()` hands the file to a decoding thread at once. The graphics device and the window are made at the same time.
 2. The decoding thread reads the file, picks the decoder from the file's first bytes (not its name) and uploads the pixels to the graphics card itself, so the window never waits for a copy.
 3. The window opens once the picture is ready, or after 200 ms, whichever is first.
-4. The folder is listed on another thread, in Explorer's name order.
+4. The folder is listed on another thread, in Explorer's name order. The first picture doesn't need it, and a folder with thousands of photos on a slow drive would hold it up.
+
+Decoding comes first because it takes longest and needs neither the window nor the folder. The type is taken from the contents because names lie: many a "jpg" from the web is a WebP.
 
 ### Browsing
 
@@ -273,4 +326,20 @@ prints how long after launch the picture was on screen, and closes. `--browse` g
 
 What the start is made of: the graphics driver takes about half. The window's thread turns off text input (`ImmDisableIME`), which saved 14 of 92 ms; the Open dialog runs on its own thread, where text input still works.
 
-The others have `--time` too: `fast-files.exe --time C:\Windows\System32` (until the folder is on screen), `fast-disk-space.exe --time D:\` (until everything is counted).
+The others have `--time` too: `fast-files.exe --time C:\Windows\System32` (until the folder is on screen), `fast-disk-space.exe --time D:\` (until everything is counted), `fast-task-manager.exe --time` (until the list is there), `fast-start.exe --time` (from the key to the menu).
+
+## Checking a change
+
+| What | How |
+| --- | --- |
+| Tests and lints | `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all` |
+| A whole recovery, on a disk made up for it | `cargo test -p fast-recovery --release -- --ignored` |
+| Speed | `--time`, `scripts\benchmark.ps1`, `fast-search bench <words>`: always against the version before, taking turns, as a PC is never equally busy |
+| Looks | Both themes, without changing your own: set `FAST_APPS_THEME` to `dark` or `light` before starting an app |
+
+What is easy to get wrong:
+
+- Waiting for a disk on the window's thread. It is quick on your PC, and hangs on somebody's network drive.
+- Opening a menu or a dialog outside of `cx.later(…)`: Windows calls back into the window while the app's state is in use.
+- Trusting a size, an offset or a name from a file. Check it first; `tests/hostile.rs` shows how.
+- Leaving something behind: what a new feature writes down has to be deleted by `remove.rs` and by the uninstaller.

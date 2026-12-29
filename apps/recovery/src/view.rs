@@ -12,7 +12,7 @@ use windows::core::Result;
 
 use crate::preview::Look;
 use crate::results::{Column, Condition};
-use crate::{Hit, Recovery, Screen, Section, plural, time, work};
+use crate::{Hit, Recovery, Screen, Section, work};
 
 const SIDE: f32 = 196.0;
 const LOOK: f32 = 300.0;
@@ -318,7 +318,7 @@ impl Recovery {
             words.push(format!("{} of {}", text::size(search.done), text::size(search.all)));
             if !paused && search.speed > 1.0 {
                 words.push(format!("{}/s", text::size(search.speed as u64)));
-                words.extend(search.left.map(|l| format!("{} left", time(l))));
+                words.extend(search.left.map(|l| format!("{} left", text::spell(l))));
             }
         }
         let share = search.done as f32 / search.all.max(1) as f32;
@@ -587,7 +587,7 @@ impl Recovery {
                 facts.push(("Picture", format!("{} × {}", meta.width, meta.height)));
             }
             if meta.duration_ms > 0 {
-                facts.push(("Length", time(std::time::Duration::from_millis(meta.duration_ms as u64))));
+                facts.push(("Length", text::spell(std::time::Duration::from_millis(meta.duration_ms as u64))));
             }
         }
         if let Some(folder) = extra.and_then(|e| e.path.as_deref()).filter(|p| !p.is_empty()) {
@@ -635,7 +635,7 @@ impl Recovery {
         let words = rect(area.left + 12.0 * d, area.top, area.right, area.bottom);
         let mut edge = area.right;
         if self.ticks.count > 0 {
-            let name = format!("Bring back {}…", plural(self.ticks.count as u64, "file"));
+            let name = format!("Bring back {}…", text::plural(self.ticks.count as u64, "file"));
             let left = area.right - p.button_width(&name)?;
             p.button(&name, left, middle - 17.0 * d, true, Hit::Recover)?;
             edge = left - 16.0 * d;
@@ -643,13 +643,15 @@ impl Recovery {
             c.line_in(&size, rect(words.left, words.top, edge, words.bottom), 13.0, false, Align::Right, t.dim)?;
             edge -= c.measure(&size, 13.0, false)? + 16.0 * d;
         }
-        let shown = plural(self.list.rows.len() as u64, "file");
+        let shown = text::plural(self.list.rows.len() as u64, "file");
         let line = match &self.summary {
             _ if self.ticks.count == 0 && !self.list.rows.is_empty() => {
                 format!("{shown}. Tick the ones you want back.")
             }
-            Some(s) if s.cancelled => format!("{shown}. The search was stopped after {}.", time(s.elapsed)),
-            Some(s) => format!("{shown}. Searched {} in {}.", text::size(s.bytes_scanned.max(1)), time(s.elapsed)),
+            Some(s) if s.cancelled => format!("{shown}. The search was stopped after {}.", text::spell(s.elapsed)),
+            Some(s) => {
+                format!("{shown}. Searched {} in {}.", text::size(s.bytes_scanned.max(1)), text::spell(s.elapsed))
+            }
             None => shown,
         };
         c.line_in(&line, rect(words.left, words.top, edge, words.bottom), 13.0, false, Align::Left, t.dim)?;

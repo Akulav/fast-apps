@@ -4,6 +4,29 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+A clean-up: all apps were gone through line by line. Nothing was taken away.
+
+### Changed
+
+- Fast Search finds common letters and words several times faster: going through 1.5 million names in which nearly all match takes 9 instead of 40 ms on one processor core. An installed search service gets this with **Update** in its settings.
+- Fast Task Manager does less work every second, and lists the graphics cards again after a driver update instead of showing old numbers.
+- The photo viewer lists folders and prepares copied pictures in the background, so large folders and slow drives don't hold up the window. Minimized, it draws nothing.
+- Fast Files opens a typed address in the background: one on a server that is off no longer freezes the window.
+- The documentation explains why things work the way they do, not only how.
+
+### Fixed
+
+- Names that Explorer's own order can't put in a clear order could make an app close while sorting. The order is as in Explorer, and always clear.
+- Copying and pasting no longer fail now and then when another program is looking at the clipboard.
+- Clicking quickly with the right or the middle button counts every click.
+- Fast Files: searching goes on by itself, folder by folder, if the search service was stopped. A terminal opens in folders with a `;` in their name. If taking files out of an archive fails, only what it made itself is deleted.
+- Searching for a day finds the right files on days when the clocks change.
+- Fast File Recovery: files called `NUL`, `CON` and the like, which Windows doesn't allow, were lost while they were reported as saved; they now get a `_` in front. A file with gaps never replaces another one. If nothing could be read, it no longer says "Your files are back". Notes of quick searches are tidied up too.
+- Fast File Recovery and Fast Disk Eraser: the list no longer scrolls behind the settings.
+- Fast Video Viewer: subtitles with missing empty lines or numbers are read, some HEVC videos that stopped are played, and the volume follows a touchpad evenly.
+- Fast Task Manager: programs in folders such as `C:\Windows.old` are no longer listed as part of Windows.
+- Fast Search follows a drive correctly when another kind of drive takes its letter.
+
 ## [2.5.3] - 2026-12-28
 
 ### Changed

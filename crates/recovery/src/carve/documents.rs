@@ -316,10 +316,8 @@ pub fn rtf(r: &mut Reader, start: u64) -> Option<Carved> {
     let mut depth = 0i64;
     let mut end = None;
     let mut escape = false;
-    let mut seen = 0u64;
     r.scan(start, 256 << 20, 0, |at, piece| {
         for (i, &c) in piece.iter().enumerate() {
-            seen += 1;
             if escape {
                 escape = false;
                 continue;
@@ -340,7 +338,6 @@ pub fn rtf(r: &mut Reader, start: u64) -> Option<Carved> {
         }
         true
     });
-    let _ = seen;
     end.map(|e| Carved::new(e - start, Confidence::Medium))
 }
 

@@ -277,9 +277,8 @@ impl IOperationsProgressDialog_Impl for Reporter_Impl {
     }
     fn UpdateLocations(&self, _: Ref<IShellItem>, _: Ref<IShellItem>, item: Ref<IShellItem>) -> Result<()> {
         if let Some(item) = item.as_ref() {
-            let name = unsafe { item.GetDisplayName(SIGDN_NORMALDISPLAY)? };
-            let file = unsafe { name.to_string() }.unwrap_or_default();
-            unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(name.0 as _)) };
+            let name = unsafe { shell::take_text(item.GetDisplayName(SIGDN_NORMALDISPLAY)?) };
+            let file = name.to_string_lossy().into_owned();
             self.0.hear(|now| now.file = file);
         }
         Ok(())

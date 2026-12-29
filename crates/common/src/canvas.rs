@@ -123,7 +123,6 @@ pub struct Image {
     pub height: f32,
 }
 
-/// The window's drawing surface.
 /// A line of text that is ready to be drawn.
 struct Laid {
     text: Box<str>,
@@ -133,7 +132,7 @@ struct Laid {
     seen: u32,
 }
 
-/// More lines than on any screen. Beyond that those are dropped that are not on it.
+/// How many lines are kept. Beyond that those are dropped that the last frame didn't need.
 const LINES: usize = 600;
 
 /// What a kept line is, where it is not a line with an alignment.
@@ -159,6 +158,7 @@ struct Kept<T> {
     seen: u32,
 }
 
+/// The window's drawing surface.
 pub struct Canvas {
     hwnd: HWND,
     glows: RefCell<HashMap<&'static str, Kept<Glow>>>,
@@ -425,6 +425,12 @@ impl Canvas {
         let frame = self.frame.get();
         self.glows.borrow_mut().retain(|_, g| g.seen == frame);
         self.fades.borrow_mut().retain(|_, f| f.seen == frame);
+        // not before the frame is complete: a large screen shows more lines than this, and all of them are needed again
+        let mut lines = self.lines.borrow_mut();
+        if lines.len() > LINES {
+            lines.retain(|_, line| line.seen == frame);
+        }
+        drop(lines);
         // nothing is lit there anymore: it still has to go out
         let leaving = self.glows.borrow().values().any(|g| g.value.target.is_none() && g.value.alpha > 0.0);
         if leaving {
@@ -735,9 +741,6 @@ impl Canvas {
         let layout = make()?;
         let metrics = metrics(&layout)?;
         lines.insert(key, Laid { text: text.into(), layout: layout.clone(), metrics, seen });
-        if lines.len() > LINES {
-            lines.retain(|_, line| line.seen == seen);
-        }
         Ok((layout, metrics))
     }
 

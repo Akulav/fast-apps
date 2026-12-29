@@ -66,6 +66,13 @@ pub fn sort(list: &mut [Service], by: By, down: bool) {
     }
 }
 
+/// Those with every word in their name or their title.
+pub fn found<'a>(list: &'a [Service], words: &str) -> Vec<&'a Service> {
+    let words = words.to_lowercase();
+    let has = |s: &Service, w: &str| s.name.to_lowercase().contains(w) || s.title.to_lowercase().contains(w);
+    list.iter().filter(|s| words.split_whitespace().all(|w| has(s, w))).collect()
+}
+
 struct Handle(SC_HANDLE);
 
 impl Drop for Handle {

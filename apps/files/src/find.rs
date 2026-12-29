@@ -7,12 +7,13 @@ use std::time::{Duration, Instant};
 
 use fast_common::query::{Candidate, Query, fold};
 use fast_common::search::{self, Client, Reply, Request, Sort};
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT};
 
 use crate::archive;
 use crate::listing::{Column, HIDDEN, Item};
 
 /// More than anyone scrolls through.
-const MOST: usize = 5000;
+pub const MOST: usize = 5000;
 
 pub struct Question {
     /// Counts up, so that late answers are noticed.
@@ -172,7 +173,9 @@ fn by_hand(q: &Question, questions: &Receiver<Question>, answer: &impl Fn(Answer
         let (items, total) = (items.into_iter().map(|i| i.1).collect(), found.len() as u64);
         answer(Answer { number: q.number, items, total, more, instant: false });
     };
-    let mut open = std::collections::VecDeque::from([q.folder.clone()?]);
+    // everywhere was asked for, and the service is gone since: the user's own folder then
+    let top = q.folder.clone().or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from));
+    let mut open: std::collections::VecDeque<PathBuf> = top.into_iter().collect();
     while let Some(folder) = open.pop_front() {
         if let Some(newer) = questions.try_iter().last() {
             return Some(newer);
@@ -183,8 +186,10 @@ fn by_hand(q: &Question, questions: &Receiver<Question>, answer: &impl Fn(Answer
             if attributes & HIDDEN != 0 && !q.hidden {
                 continue;
             }
-            let (is_folder, name) = (attributes & 0x10 != 0, entry.file_name().to_string_lossy().into_owned());
-            if is_folder && attributes & 0x400 == 0 {
+            let is_folder = attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            // what is behind a link would be found twice, or for ever
+            if is_folder && attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
                 open.push_back(entry.path());
             }
             let (folded, modified) = (fold(&name), meta.last_write_time());

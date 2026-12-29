@@ -22,7 +22,7 @@ use crate::{KEY, Message};
 pub type Shared = Arc<RwLock<Session>>;
 
 /// How many searches are remembered.
-const KEPT: usize = 5;
+pub const KEPT: usize = 5;
 
 /// A search that is going on, or that ended.
 pub struct Search {
@@ -71,7 +71,6 @@ pub fn search(
                     found.write().unwrap().fingerprint = print;
                     continue;
                 }
-                ScanEvent::SectorMap(_) | ScanEvent::BadRange(_) => continue,
                 ScanEvent::Done(_) | ScanEvent::Failed(_) => ended.store(true, Relaxed),
                 _ => {}
             }
@@ -169,15 +168,15 @@ pub fn notes_size() -> (usize, u64) {
     (files.len(), files.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum())
 }
 
+/// Forgets earlier searches, except for the newest `from`.
 pub fn delete_notes(from: usize) {
     for file in kept().into_iter().skip(from) {
         let _ = std::fs::remove_file(file);
     }
 }
 
-/// An earlier search of the same place that was stopped half-way. Forgets the oldest ones.
+/// An earlier search of the same place that was stopped half-way.
 pub fn stopped(source: &SourceSpec) -> Option<Box<Session>> {
-    delete_notes(KEPT);
     let sessions = kept().into_iter().filter_map(|f| scan::load_session(&f).ok());
     let mut same = sessions.filter(|s| {
         !s.finished && !s.scanned.is_empty() && s.source.device.id == source.device.id && s.source.range == source.range

@@ -79,10 +79,6 @@ impl BufferPool {
     pub fn get(&self) -> Option<PooledBuf> {
         self.rx.recv().ok().map(|b| PooledBuf { buf: Some(b), home: self.tx.clone() })
     }
-
-    pub fn get_timeout(&self, t: std::time::Duration) -> Option<PooledBuf> {
-        self.rx.recv_timeout(t).ok().map(|b| PooledBuf { buf: Some(b), home: self.tx.clone() })
-    }
 }
 
 /// A buffer on loan from a [`BufferPool`]; returns home when dropped.
@@ -141,9 +137,10 @@ mod tests {
         let p = BufferPool::new(2, 1024, 512);
         let a = p.get().unwrap();
         let b = p.get().unwrap();
-        assert!(p.get_timeout(std::time::Duration::from_millis(10)).is_none());
+        assert!(p.rx.is_empty());
         drop(a);
-        assert!(p.get_timeout(std::time::Duration::from_millis(10)).is_some());
+        assert_eq!(p.rx.len(), 1);
         drop(b);
+        assert_eq!(p.rx.len(), 2);
     }
 }

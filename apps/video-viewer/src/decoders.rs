@@ -67,12 +67,22 @@ fn careful<R>(work: impl FnOnce() -> R) -> Result<R> {
     std::panic::catch_unwind(AssertUnwindSafe(work)).map_err(|_| MF_E_INVALID_STREAM_DATA.into())
 }
 
+/// The pieces of a picture come with a start code in front of each, or with their length.
 fn units(data: &[u8]) -> Vec<NalUnit<'_>> {
-    // with start codes, or each with its length in front
-    match data {
-        [0, 0, 1, ..] | [0, 0, 0, 1, ..] => parse_annex_b(data),
-        _ => parse_hvcc(data, 4),
+    if data.starts_with(&[0, 0, 0, 1]) || data.starts_with(&[0, 0, 1]) && !has_lengths(data) {
+        parse_annex_b(data)
+    } else {
+        parse_hvcc(data, 4)
     }
+}
+
+/// A length from 256 to 511 looks like a start code. But only lengths lead from piece to piece to the very end.
+fn has_lengths(mut data: &[u8]) -> bool {
+    while let Some((length, rest)) = data.split_first_chunk() {
+        let Some(rest) = rest.get(u32::from_be_bytes(*length) as usize..) else { return false };
+        data = rest;
+    }
+    data.is_empty()
 }
 
 fn hevc() -> rust_h265::Decoder {
@@ -696,4 +706,20 @@ pub fn register() -> Result<()> {
     }
     let outputs = [MFAudioFormat_Float];
     offer(Kind::Ac3, MFMediaType_Audio, &MFT_CATEGORY_AUDIO_DECODER, w!("AC-3 in Rust"), SOUNDS, &outputs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lengths_and_start_codes() {
+        let piece = [&[0x26, 0x01][..], &[7; 300]].concat();
+        let long = [&(piece.len() as u32).to_be_bytes()[..], &piece].concat();
+        assert!(long.starts_with(&[0, 0, 1]) && has_lengths(&long));
+        assert!(has_lengths(&[&long[..], &[0, 0, 0, 2, 0x26, 1]].concat()));
+        let coded = [&[0, 0, 1][..], &piece].concat();
+        assert!(!has_lengths(&coded));
+        assert_eq!((units(&long).len(), units(&coded).len()), (1, 1));
+    }
 }

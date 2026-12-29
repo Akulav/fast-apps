@@ -8,13 +8,12 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::Shell::StrCmpLogicalW;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
-use windows::core::PCWSTR;
 
-use crate::decode::{self, Decoded, Frames, Turn};
+use crate::decode::{self, Frames, Turn};
 use crate::gpu::{Device, Texture};
 use crate::hdr::Screen;
+use crate::shell;
 
 pub const WM_WAKE: u32 = WM_APP;
 
@@ -56,7 +55,8 @@ pub enum Message {
     },
     Copied {
         path: PathBuf,
-        result: Result<Decoded, String>,
+        /// As a bitmap for the clipboard, if it can be read.
+        picture: Option<Vec<u8>>,
     },
 }
 
@@ -127,12 +127,13 @@ impl Loader {
         });
     }
 
-    /// Decodes once more, for the clipboard.
-    pub fn copy(&self, path: PathBuf) {
+    /// Decodes once more, for the clipboard. `turned`: how far the user has turned it.
+    pub fn copy(&self, path: PathBuf, turned: u8) {
         let post = self.poster();
         std::thread::spawn(move || {
-            let result = decode::decode_file(&path, &|| Screen::SDR);
-            post(Message::Copied { path, result });
+            let decoded = decode::decode_file(&path, &|| Screen::SDR).ok();
+            let picture = decoded.map(|d| shell::dib(&d, d.turn.then(turned)));
+            post(Message::Copied { path, picture });
         });
     }
 
@@ -168,21 +169,20 @@ fn load(path: PathBuf, device: &OnceLock<Device>) -> Message {
     Message::Loaded { path, result }
 }
 
-pub fn list(folder: &Path) -> Vec<Entry> {
+fn list(folder: &Path) -> Vec<Entry> {
     let Ok(dir) = std::fs::read_dir(folder) else {
         return Vec::new();
     };
-    let mut files: Vec<(Vec<u16>, Entry)> = dir
+    let mut files: Vec<Entry> = dir
         .flatten()
         .filter(|e| decode::is_picture(Path::new(&e.file_name())))
         .filter_map(|e| {
             let meta = e.metadata().ok()?; // comes with the listing on Windows: no extra disk access
-            let name = e.file_name().to_string_lossy().encode_utf16().chain([0]).collect();
-            (!meta.is_dir()).then(|| (name, Entry { path: e.path(), modified: meta.modified().ok() }))
+            (!meta.is_dir()).then(|| Entry { path: e.path(), modified: meta.modified().ok() })
         })
         .collect();
-    files.sort_by(|a, b| unsafe { StrCmpLogicalW(PCWSTR(a.0.as_ptr()), PCWSTR(b.0.as_ptr())) }.cmp(&0));
-    files.into_iter().map(|f| f.1).collect()
+    fast_common::shell::sort_by_name(&mut files, |f| f.path.file_name().unwrap_or_default());
+    files
 }
 
 /// An animation being played: a thread stays a few frames ahead, so memory use does not depend on its length.

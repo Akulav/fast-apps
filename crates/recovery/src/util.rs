@@ -4,11 +4,6 @@ use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Time::TzSpecificLocalTimeToSystemTime;
 
-#[inline]
-pub fn u8_at(b: &[u8], off: usize) -> Option<u8> {
-    b.get(off).copied()
-}
-
 macro_rules! int_reader {
     ($name:ident, $t:ty, $n:expr, $conv:ident) => {
         #[inline]

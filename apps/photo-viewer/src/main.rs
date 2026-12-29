@@ -15,12 +15,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::Ime::ImmDisableIME;
@@ -33,6 +32,7 @@ use edit::{Area, Grip};
 use fast_common::canvas::Image;
 use fast_common::menu;
 use fast_common::page::{self, Spot};
+use fast_common::scroll::Wheel;
 use fast_common::theme::{self, Theme};
 use fast_common::update::{self, State};
 use fast_common::{VERSION, apps, shell as windows_shell, window};
@@ -155,6 +155,8 @@ struct App {
     loader: Loader,
     messages: Receiver<Message>,
     files: Vec<Entry>,
+    /// A folder that is being listed: its first picture is shown then.
+    opening: Option<PathBuf>,
     index: usize,
     /// 1 when going forward, -1 backward: which neighbour to decode first.
     direction: isize,
@@ -170,7 +172,6 @@ struct App {
     dragging: bool,
     /// The previous (-1) or next (1) button if the mouse is near (`.1`: on it).
     arrow: Option<(i32, bool)>,
-    fullscreen: Option<WINDOWPLACEMENT>,
     cursor_hidden: bool,
     keys: bool,
     /// The open page of the settings.
@@ -182,8 +183,7 @@ struct App {
     preferences: Preferences,
     /// What `I` shows.
     details: Option<Vec<(&'static str, String)>>,
-    /// Wheel movement that did not make a whole step yet.
-    wheel: i32,
+    wheel: Wheel,
     not_default: Vec<&'static str>,
     notice: Option<Notice>,
     crop: Option<Crop>,
@@ -220,9 +220,11 @@ impl App {
 
     fn open(&mut self, path: &Path) {
         let path = std::path::absolute(path).unwrap_or(path.into());
-        self.index = 0;
+        (self.index, self.opening) = (0, None);
         if path.is_dir() {
-            self.files = loader::list(&path);
+            self.files = Vec::new();
+            self.loader.list(path.clone());
+            self.opening = Some(path);
         } else {
             if let Some(folder) = path.parent() {
                 self.loader.list(folder.into());
@@ -251,6 +253,9 @@ impl App {
             self.cache.clear();
             (self.shown, self.player, self.frame) = (None, None, None);
             self.loader.want(Vec::new());
+            if self.starts() {
+                self.load_icon();
+            }
             return self.update();
         };
         let cached = |cache: &[(PathBuf, Rc<Result<Picture, String>>)], path: &Path| {
@@ -320,6 +325,10 @@ impl App {
                 self.cache.push((path, Rc::new(result)));
                 self.refresh();
             }
+            Message::Listing { folder, files } if self.opening.as_ref() == Some(&folder) => {
+                (self.files, self.opening) = (files, None);
+                self.refresh();
+            }
             Message::Listing { folder, mut files } => {
                 let Some(current) = self.current().map(Path::to_path_buf) else {
                     return;
@@ -372,10 +381,7 @@ impl App {
                     Err(e) => self.notify(Notice::Text(format!("Not saved. {e}"))),
                 }
             }
-            Message::Copied { path, result } => {
-                let picture = result.as_ref().ok().map(|d| (d, self.turn(d.turn)));
-                let _ = shell::copy(self.hwnd, &path, picture);
-            }
+            Message::Copied { path, picture } => drop(shell::copy(self.hwnd, &path, picture.as_deref())),
         }
     }
 
@@ -678,12 +684,7 @@ impl App {
 
     /// `--time`: how long the first picture took, for measuring.
     fn print_time(&self) {
-        let mut times = [FILETIME::default(); 4];
-        let [created, exited, kernel, user] = &mut times;
-        let _ = unsafe { GetProcessTimes(GetCurrentProcess(), created, exited, kernel, user) };
-        let ticks = (created.dwHighDateTime as u64) << 32 | created.dwLowDateTime as u64;
-        let created = SystemTime::UNIX_EPOCH + Duration::from_nanos((ticks - 116_444_736_000_000_000) * 100);
-        let total = created.elapsed().unwrap_or_default().as_secs_f64() * 1000.0;
+        let total = windows_shell::since_launch();
         // nobody may be listening
         let _ = match &*self.shown.as_ref().unwrap().picture {
             Ok(p) => writeln!(
@@ -700,6 +701,11 @@ impl App {
             let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FRAME) };
             return;
         };
+        if unsafe { IsIconic(self.hwnd) }.as_bool() {
+            // nobody sees it: go on once the window is back
+            unsafe { SetTimer(Some(self.hwnd), TIMER_FRAME, 250, None) };
+            return;
+        }
         let (frame, wait) = player.poll();
         if frame.is_some() {
             self.frame = frame;
@@ -724,7 +730,7 @@ impl App {
             };
             let _ = unsafe { TrackMouseEvent(&mut track) };
         }
-        if self.fullscreen.is_some() {
+        if window::is_full_screen() {
             self.cursor_hidden = false;
             unsafe { SetTimer(Some(self.hwnd), TIMER_CURSOR, 2000, None) };
         }
@@ -751,7 +757,8 @@ impl App {
 
     /// Is nothing open, and the page with the button for it shown?
     fn starts(&self) -> bool {
-        self.shown.is_none() && self.files.is_empty() && self.settings.is_none() && self.crop.is_none()
+        let nothing = self.shown.is_none() && self.files.is_empty() && self.opening.is_none();
+        nothing && self.settings.is_none() && self.crop.is_none()
     }
 
     fn arrow_near(&self, x: f32, y: f32) -> Option<(i32, bool)> {
@@ -942,7 +949,7 @@ fn run(hwnd: HWND, command: Command) {
         Command::Escape => {
             if with(|a| std::mem::take(&mut a.keys) | a.details.take().is_some()) == Some(true) {
                 with(|a| a.update());
-            } else if with(|a| a.fullscreen.is_some() && !a.preferences.full_screen) == Some(true) {
+            } else if window::is_full_screen() && with(|a| !a.preferences.full_screen) == Some(true) {
                 toggle_fullscreen(hwnd);
             } else {
                 let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
@@ -974,7 +981,8 @@ fn run(hwnd: HWND, command: Command) {
                 Command::Save => a.save(),
                 Command::Copy => {
                     if let Some(path) = a.current() {
-                        a.loader.copy(path.into());
+                        let shown = a.shown.as_ref().is_some_and(|s| s.path == path);
+                        a.loader.copy(path.into(), if shown { a.turned } else { 0 });
                     }
                 }
                 Command::Details => a.show_details(),
@@ -1021,29 +1029,12 @@ fn key(key: VIRTUAL_KEY) -> Option<Command> {
 }
 
 fn toggle_fullscreen(hwnd: HWND) {
-    let Some(before) = with(|a| a.fullscreen.take()) else {
-        return;
-    };
-    unsafe {
-        if let Some(place) = before {
-            SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE).0 as isize);
-            let _ = SetWindowPlacement(hwnd, &place);
-            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED;
-            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, flags);
-            with(|a| a.cursor_hidden = false);
-            let _ = KillTimer(Some(hwnd), TIMER_CURSOR);
-        } else {
-            let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-            let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-            let _ = GetWindowPlacement(hwnd, &mut place);
-            let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut monitor);
-            with(|a| a.fullscreen = Some(place));
-            SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_POPUP | WS_VISIBLE).0 as isize);
-            let r = monitor.rcMonitor;
-            let flags = SWP_NOOWNERZORDER | SWP_FRAMECHANGED;
-            let _ = SetWindowPos(hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
-            SetTimer(Some(hwnd), TIMER_CURSOR, 2000, None);
-        }
+    window::full_screen(hwnd, !window::is_full_screen());
+    if window::is_full_screen() {
+        unsafe { SetTimer(Some(hwnd), TIMER_CURSOR, 2000, None) };
+    } else {
+        with(|a| a.cursor_hidden = false);
+        let _ = unsafe { KillTimer(Some(hwnd), TIMER_CURSOR) };
     }
 }
 
@@ -1095,7 +1086,10 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         WM_PAINT => {
             // validate first: anything that changes while drawing asks for another WM_PAINT
             let _ = unsafe { ValidateRect(Some(hwnd), None) };
-            with(|a| a.paint());
+            // nobody sees a minimized window; WM_SIZE draws it once it is back
+            if !unsafe { IsIconic(hwnd) }.as_bool() {
+                with(|a| a.paint());
+            }
         }
         WM_ERASEBKGND => return LRESULT(1),
         WM_GETMINMAXINFO => {
@@ -1164,11 +1158,9 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
                 } else if a.preferences.wheel_zooms != ctrl {
                     a.zoom(a.scale() * 1.25f32.powf(high as f32 / 120.0), (at.x as f32, at.y as f32));
                 } else {
-                    a.wheel += high as i32;
-                    let steps = a.wheel / 120;
+                    let steps = a.wheel.steps(high as f32 / 120.0);
                     if steps != 0 {
-                        a.wheel -= steps * 120;
-                        a.step(-steps as isize);
+                        a.step(steps);
                     }
                 }
             });
@@ -1242,7 +1234,8 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
                 let _ = unsafe { ReleaseCapture() };
             }
         }
-        WM_XBUTTONDOWN => {
+        // every second quick press comes as a double click
+        WM_XBUTTONDOWN | WM_XBUTTONDBLCLK => {
             run(hwnd, if high as u16 == XBUTTON1 { Command::Previous } else { Command::Next });
             return LRESULT(1);
         }
@@ -1283,7 +1276,7 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         }
         WM_TIMER if wparam.0 == TIMER_CURSOR => unsafe {
             let _ = KillTimer(Some(hwnd), TIMER_CURSOR);
-            if with(|a| a.cursor_hidden = a.fullscreen.is_some()).is_some() && GetForegroundWindow() == hwnd {
+            if with(|a| a.cursor_hidden = window::is_full_screen()).is_some() && GetForegroundWindow() == hwnd {
                 SetCursor(None);
             }
         },
@@ -1309,7 +1302,7 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             return LRESULT(1);
         }
         WM_CLOSE => {
-            if with(|a| a.fullscreen.is_none()) == Some(true) {
+            if !window::is_full_screen() {
                 window::save_placement(hwnd, shell::KEY);
             }
             if with(|a| a.saving) == Some(true) {
@@ -1411,6 +1404,7 @@ fn start() -> windows::core::Result<()> {
         loader,
         messages,
         files: Vec::new(),
+        opening: None,
         index: 0,
         direction: 1,
         cache: Vec::new(),
@@ -1423,7 +1417,6 @@ fn start() -> windows::core::Result<()> {
         mouse_inside: false,
         dragging: false,
         arrow: None,
-        fullscreen: None,
         cursor_hidden: false,
         keys: false,
         settings: None,
@@ -1432,7 +1425,7 @@ fn start() -> windows::core::Result<()> {
         icon: None,
         preferences,
         details: None,
-        wheel: 0,
+        wheel: Wheel::default(),
         not_default: Vec::new(),
         notice: None,
         crop: None,
@@ -1446,14 +1439,11 @@ fn start() -> windows::core::Result<()> {
     app.apply_preferences();
     match &path {
         Some(path) => app.open(path),
-        None => {
-            app.load_icon();
-            app.update();
-        }
+        None => app.refresh(),
     }
     // Most pictures are ready within a blink: open the window with the picture in it rather than empty.
     let deadline = Instant::now() + Duration::from_millis(200);
-    while app.shown.is_none() && !app.files.is_empty() {
+    while app.shown.is_none() && !(app.files.is_empty() && app.opening.is_none()) {
         let Ok(message) = app.messages.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
             break;
         };
@@ -1466,8 +1456,7 @@ fn start() -> windows::core::Result<()> {
     if !report_time && !browse {
         let post = app.loader.poster();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1500)); // the picture first
-            match update::daily() {
+            match update::soon() {
                 State::Failed(_) => {} // offline: tomorrow is fine
                 state => post(Message::Update(state)),
             }
@@ -1478,14 +1467,13 @@ fn start() -> windows::core::Result<()> {
     unsafe {
         // what arrived before `attach`
         let _ = PostMessageW(Some(hwnd), WM_WAKE, WPARAM(0), LPARAM(0));
-        let maximized = place.is_some_and(|p| p.showCmd == SW_SHOWMAXIMIZED.0 as u32);
+        let maximized = place.as_ref().is_some_and(window::was_maximized);
         if preferences.full_screen && path.is_some() && !report_time && !browse {
             toggle_fullscreen(hwnd);
         }
-        let full = with(|a| a.fullscreen.is_some()) == Some(true);
         let _ = ShowWindow(
             hwnd,
-            if full {
+            if window::is_full_screen() {
                 SW_SHOW
             } else if maximized {
                 SW_SHOWMAXIMIZED

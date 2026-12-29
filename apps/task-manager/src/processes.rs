@@ -180,7 +180,6 @@ fn volumes() -> Vec<(String, String)> {
     letters.filter_map(device).collect()
 }
 
-/// The description a program carries in itself.
 /// So many characters from a place in `data`. The length comes from the program's own file, which may lie:
 /// what would lie outside is left out.
 fn inside(data: &[u8], at: *const u8, characters: usize) -> Option<Vec<u16>> {
@@ -189,6 +188,7 @@ fn inside(data: &[u8], at: *const u8, characters: usize) -> Option<Vec<u16>> {
     Some(rest.iter().take(characters).map(|c| u16::from_le_bytes(*c)).collect())
 }
 
+/// The description a program carries in itself.
 fn description(path: &str) -> Option<String> {
     let path = HSTRING::from(path);
     unsafe {
@@ -446,13 +446,14 @@ pub fn group(list: &[Process], windows_folder: &str) -> Vec<Group> {
         }
         groups.entry(top).or_default().push(i);
     }
+    let of_windows = |path: &str| {
+        let (folder, rest) = path.split_at_checked(windows_folder.len()).unwrap_or_default();
+        path.is_empty() || (folder.eq_ignore_ascii_case(windows_folder) && rest.starts_with('\\'))
+    };
     let kind = |members: &[usize]| {
-        let first = &list[members[0]];
         if members.iter().any(|m| list[*m].window.is_some()) {
             Kind::App
-        } else if first.path().is_empty()
-            || first.path().get(..windows_folder.len()).is_some_and(|p| p.eq_ignore_ascii_case(windows_folder))
-        {
+        } else if of_windows(list[members[0]].path()) {
             Kind::Windows
         } else {
             Kind::Background
@@ -497,6 +498,8 @@ mod tests {
             // its parent ended, and the number went to a younger process
             process(20, 24, 5, "C:\\Apps\\other.exe"),
             process(24, 4, 9, "C:\\Apps\\other.exe"),
+            // not in Windows' folder, only called nearly the same
+            process(28, 4, 10, "C:\\Windows Tools\\tool.exe"),
         ];
         list[2].window = Some("A page".into());
         let groups = group(&list, "C:\\Windows");
@@ -507,7 +510,8 @@ mod tests {
                 (Kind::Windows, vec![0]),
                 (Kind::App, vec![1, 2, 3]),
                 (Kind::Background, vec![4]),
-                (Kind::Background, vec![5])
+                (Kind::Background, vec![5]),
+                (Kind::Background, vec![6])
             ]
         );
     }

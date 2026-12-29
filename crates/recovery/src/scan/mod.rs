@@ -194,15 +194,11 @@ pub enum ScanEvent {
         eta: Option<Duration>,
     },
     Hits(HitsBatch),
-    BadRange(Range<u64>),
-    /// One byte per cell: 0 unread, 1 read, 2 contains hits, 3 bad.
-    SectorMap(Vec<u8>),
+
     Warning(String),
     Done(Summary),
     Failed(ScanError),
 }
-
-pub const SECTOR_MAP_CELLS: usize = 4000;
 
 /// Cancel / pause control shared between the GUI and the engine.
 #[derive(Clone, Default)]

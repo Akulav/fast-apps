@@ -7,6 +7,7 @@ use std::io::{self, BufWriter, Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use fast_common::query::fold;
 use rayon::prelude::*;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Storage::FileSystem::{REPLACE_FILE_FLAGS, ReplaceFileW};
@@ -326,14 +327,11 @@ fn join(inside: &str, name: &str) -> String {
     if inside.is_empty() { name.into() } else { format!("{inside}\\{name}") }
 }
 
-/// A name nothing in this folder of the archive has.
-pub fn free(archive: &Archive, inside: &str, name: &str, taken: &[String]) -> String {
-    let (stem, end) = match name.rfind('.').filter(|at| *at > 0) {
-        Some(at) => name.split_at(at),
-        None => (name, ""),
-    };
+/// A name nothing in this folder of the archive has. `taken`: folded names that will be in it, too.
+pub fn free(archive: &Archive, inside: &str, name: &str, taken: &HashSet<String>) -> String {
+    let (stem, end) = crate::ops::halves(name);
     let name = |n: u32| if n == 1 { name.to_string() } else { format!("{stem} ({n}){end}") };
-    (1..).map(name).find(|n| archive.find(&join(inside, n)).is_none() && !taken.contains(n)).unwrap()
+    (1..).map(name).find(|n| archive.find(&join(inside, n)).is_none() && !taken.contains(&fold(n))).unwrap()
 }
 
 /// Changes a ZIP archive, and returns the names of what is new in it.
@@ -350,9 +348,11 @@ pub fn change(path: &Path, change: &Change, job: &Arc<Job>) -> Res<Vec<String>> 
     let mut made = Vec::new();
     match change {
         Change::Add { files, inside } => {
+            let mut taken = HashSet::new();
             for file in files {
                 let name = file.file_name().unwrap_or_default().to_string_lossy();
-                let name = free(&open, inside, &name, &made);
+                let name = free(&open, inside, &name, &taken);
+                taken.insert(fold(&name));
                 collect(file, join(inside, &name).replace('\\', "/"), &mut add)?;
                 made.push(name);
             }
@@ -366,7 +366,7 @@ pub fn change(path: &Path, change: &Change, job: &Arc<Job>) -> Res<Vec<String>> 
             for (from, name) in pairs {
                 let to = join(from.rsplit_once('\\').map_or("", |n| n.0), name);
                 // only capital letters changed: the same thing, not another one
-                if fast_common::query::fold(&to) != fast_common::query::fold(from) && open.find(&to).is_some() {
+                if fold(&to) != fold(from) && open.find(&to).is_some() {
                     return Err(format!("There is already something called {name}.").into());
                 }
                 for entry in open.picked(std::slice::from_ref(from)) {
@@ -380,7 +380,7 @@ pub fn change(path: &Path, change: &Change, job: &Arc<Job>) -> Res<Vec<String>> 
             }
         }
         Change::NewFolder { inside, name } => {
-            let name = free(&open, inside, name, &[]);
+            let name = free(&open, inside, name, &HashSet::new());
             folders.push(join(inside, &name));
             made.push(name);
         }

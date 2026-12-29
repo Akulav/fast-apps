@@ -11,19 +11,10 @@ use windows::core::Result;
 
 use crate::erase::plain;
 use crate::write::Passes;
-use crate::{Eraser, HELD, Hit, Screen, Section, plural};
+use crate::{Eraser, HELD, Hit, Screen, Section};
 
 const SIDE: f32 = 196.0;
 const ROW: f32 = 40.0;
-
-/// "3 min 20 s"
-fn time(time: Duration) -> String {
-    match time.as_secs() {
-        s @ 0..60 => format!("{s} s"),
-        s @ 60..3600 => format!("{} min {} s", s / 60, s % 60),
-        s => format!("{} h {} min", s / 3600, s / 60 % 60),
-    }
-}
 
 impl Eraser {
     pub fn paint(&mut self, c: &Canvas) -> Result<()> {
@@ -138,7 +129,7 @@ impl Eraser {
             p.spots.push((cross, hit));
             let mut detail = match (entry.link, entry.folder) {
                 (true, _) => "only the link".to_string(),
-                (_, true) => format!("{}, {}", plural(entry.files, "file"), text::size(entry.bytes)),
+                (_, true) => format!("{}, {}", text::plural(entry.files, "file"), text::size(entry.bytes)),
                 _ => text::size(entry.bytes),
             };
             if entry.closed > 0 {
@@ -318,7 +309,8 @@ impl Eraser {
         if spent > Duration::from_secs(2) && done > 0 && !stopping {
             let speed = done as f64 / spent.as_secs_f64();
             words.push(format!("{}/s", text::size(speed as u64)));
-            words.push(format!("{} left", time(Duration::from_secs_f64(all.saturating_sub(done) as f64 / speed))));
+            let left = Duration::from_secs_f64(all.saturating_sub(done) as f64 / speed);
+            words.push(format!("{} left", text::spell(left)));
         }
         c.line_in(&words.join("  ·  "), line(68.0), 13.0, false, Align::Left, t.dim)?;
         if !stopping {

@@ -6,9 +6,7 @@ use fast_common::{apps, shell};
 use windows::Win32::Foundation::*;
 use windows::Win32::Security::*;
 use windows::Win32::System::Threading::*;
-use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, PCWSTR, w};
+use windows::core::BOOL;
 
 use crate::nt;
 use crate::processes::{Id, Process};
@@ -123,20 +121,6 @@ pub fn open_folder(path: &Path) {
     if shell::elevated() || !apps::FILES.start([&*text]) {
         shell::open_plainly(&text);
     }
-}
-
-pub fn properties(hwnd: HWND, path: &str) {
-    let path = HSTRING::from(path);
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_INVOKEIDLIST,
-        hwnd,
-        lpVerb: w!("properties"),
-        lpFile: PCWSTR(path.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
-    };
-    let _ = unsafe { ShellExecuteExW(&mut info) };
 }
 
 /// Windows' own Run window. Explorer shows it, so what is started has the user's rights and not ours.

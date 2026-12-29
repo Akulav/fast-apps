@@ -326,7 +326,8 @@ fn write_one(
             let mut p = path.clone().into_os_string();
             p.push(".partial");
             let p = PathBuf::from(p);
-            if std::fs::rename(&path, &p).is_ok() {
+            // renaming would take the place of a file that is called like that itself
+            if !p.exists() && std::fs::rename(&path, &p).is_ok() {
                 final_path = p;
                 row.name.push_str(".partial");
             }

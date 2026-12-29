@@ -369,6 +369,8 @@ pub struct Archive {
     pub entries: Vec<Entry>,
     /// What is in each folder, by its folded name.
     inside: HashMap<String, Vec<u32>>,
+    /// Every entry by its folded name.
+    by_name: HashMap<String, u32>,
     zip: Option<Arc<ZipArchiveMetadata>>,
 }
 
@@ -474,7 +476,8 @@ impl Tree {
         self.entries.push(entry);
     }
 
-    fn finish(mut self) -> (Vec<Entry>, HashMap<String, Vec<u32>>) {
+    /// Sorts the entries into their folders, and adds the folders up.
+    fn finish(&mut self) -> HashMap<String, Vec<u32>> {
         let mut inside: HashMap<String, Vec<u32>> = HashMap::from([(String::new(), Vec::new())]);
         for (at, entry) in self.entries.iter().enumerate() {
             if entry.folder {
@@ -499,7 +502,7 @@ impl Tree {
                 folder.modified = newest;
             }
         }
-        (self.entries, inside)
+        inside
     }
 }
 
@@ -745,8 +748,8 @@ fn read(path: &Path, stamp: (u64, u64)) -> Res<Archive> {
             tree.add(Entry { packed: Some(stamp.0), ..entry });
         }
     }
-    let (entries, inside) = tree.finish();
-    Ok(Archive { path: path.into(), kind, stamp, entries, inside, zip: metadata })
+    let inside = tree.finish();
+    Ok(Archive { path: path.into(), kind, stamp, entries: tree.entries, inside, by_name: tree.by_name, zip: metadata })
 }
 
 /// Where the bytes of an entry go. Called from several threads at once.
@@ -774,9 +777,7 @@ impl Archive {
     }
 
     pub fn find(&self, name: &str) -> Option<&Entry> {
-        let siblings = self.inside.get(&fold(parent(name)))?;
-        let name = fold(name);
-        siblings.iter().map(|at| &self.entries[*at as usize]).find(|e| fold(&e.name) == name)
+        self.by_name.get(&fold(name)).map(|at| &self.entries[*at as usize])
     }
 
     /// Everything below a folder, for searching.
@@ -1063,12 +1064,12 @@ impl Drop for Out {
 }
 
 /// Writes small files as they come, until nobody sends any more.
-fn write_small(files: &Mutex<Receiver<Whole>>, zone: Option<&Arc<Vec<u8>>>) -> io::Result<()> {
+fn write_small(files: &Mutex<Receiver<Whole>>, new: &New, zone: Option<&Arc<Vec<u8>>>) -> io::Result<()> {
     let mut result = Ok(());
     loop {
         let next = files.lock().unwrap().recv();
         let Ok(Whole { path, modified, bytes }) = next else { return result };
-        let done = File::create_new(&path).and_then(|mut file| {
+        let done = new.file(&path).and_then(|mut file| {
             file.write_all(&bytes)?;
             mark(&file, &path, modified, zone);
             Ok(())
@@ -1080,11 +1081,40 @@ fn write_small(files: &Mutex<Receiver<Whole>>, zone: Option<&Arc<Vec<u8>>>) -> i
 
 /// A new name next to others: "Photos", "Photos (2)", …
 pub fn free(inside: &Path, name: &str) -> String {
-    let (stem, end) = match name.rfind('.').filter(|at| *at > 0) {
-        Some(at) => name.split_at(at),
-        None => (name, ""),
-    };
+    let (stem, end) = crate::ops::halves(name);
     crate::ops::free_name(inside, stem, end)
+}
+
+/// Makes files and folders, and remembers which ones in the folder `to` are its own. If something goes wrong those are
+/// taken away again, and never what another program put there meanwhile.
+struct New<'a> {
+    to: &'a Path,
+    made: Mutex<Vec<PathBuf>>,
+}
+
+impl New<'_> {
+    fn note(&self, path: &Path) {
+        if path.parent() == Some(self.to) {
+            self.made.lock().unwrap().push(path.into());
+        }
+    }
+
+    fn file(&self, path: &Path) -> io::Result<File> {
+        File::create_new(path).inspect(|_| self.note(path))
+    }
+
+    fn folder(&self, path: &Path) -> io::Result<()> {
+        if path.parent() != Some(self.to) {
+            return std::fs::create_dir_all(path);
+        }
+        std::fs::create_dir(path).inspect(|_| self.note(path))
+    }
+
+    fn take_away(self) {
+        for path in self.made.into_inner().unwrap() {
+            let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        }
+    }
 }
 
 /// The name without what makes it an archive.
@@ -1111,13 +1141,17 @@ pub fn extract(archive: &Archive, names: &[String], to: &Path, job: &Arc<Job>) -
     };
     // a file from the internet stays one after unpacking, so that Windows still warns before running it
     let zone = std::fs::read(format!("{}:Zone.Identifier", archive.path.display())).ok().map(Arc::new);
-    let (mut made, mut folders) = (Vec::new(), Vec::new());
+    let (mut made, mut taken, mut folders) = (Vec::new(), HashSet::new(), Vec::new());
     let mut files: HashMap<usize, (PathBuf, &Entry)> = HashMap::new();
     for top in &tops {
         let mut name = free(to, last(&top.name));
-        if made.contains(&name) {
-            name = (2..).map(|n| format!("{name} ({n})")).find(|n| !made.contains(n) && !to.join(n).exists()).unwrap();
+        if taken.contains(&fold(&name)) {
+            // from two folders of the archive
+            let (stem, end) = crate::ops::halves(&name);
+            let other = (2..).map(|n| format!("{stem} ({n}){end}"));
+            name = { other }.find(|n| !taken.contains(&fold(n)) && !to.join(n).exists()).unwrap();
         }
+        taken.insert(fold(&name));
         let mut all = Vec::new();
         archive.with_children(top, &mut all);
         for entry in all {
@@ -1138,8 +1172,9 @@ pub fn extract(archive: &Archive, names: &[String], to: &Path, job: &Arc<Job>) -
         return Err(format!("It needs {}, which is more than there is.", text::size(total)).into());
     }
     job.expect(total);
+    let new = New { to, made: Mutex::default() };
     let work = || -> Res<()> {
-        folders.iter().try_for_each(|f| std::fs::create_dir_all(f).map_err(say(f)))?;
+        folders.iter().try_for_each(|f| new.folder(f).map_err(say(f)))?;
         let opened = AtomicU64::new(0);
         std::thread::scope(|scope| {
             let (later, small) = sync_channel(64);
@@ -1148,8 +1183,8 @@ pub fn extract(archive: &Archive, names: &[String], to: &Path, job: &Arc<Job>) -
             let threads = if archive.kind == Kind::Zip { 0 } else { files.len().min(8) };
             let writers: Vec<_> = (0..threads)
                 .map(|_| {
-                    let (small, zone) = (small.clone(), zone.as_ref());
-                    scope.spawn(move || write_small(&small, zone))
+                    let (small, new, zone) = (small.clone(), &new, zone.as_ref());
+                    scope.spawn(move || write_small(&small, new, zone))
                 })
                 .collect();
             drop(small);
@@ -1161,7 +1196,7 @@ pub fn extract(archive: &Archive, names: &[String], to: &Path, job: &Arc<Job>) -
                     Some(size) if threads > 0 && size <= SMALL => {
                         Target::Later(Vec::with_capacity(size as usize), later.clone())
                     }
-                    _ => Target::File(File::create_new(path)?),
+                    _ => Target::File(new.file(path)?),
                 };
                 let (path, zone, job) = (path.clone(), zone.clone(), job.clone());
                 Ok(Box::new(Out { to, path, modified: entry.modified, left: size.unwrap_or(u64::MAX), zone, job }))
@@ -1177,10 +1212,7 @@ pub fn extract(archive: &Archive, names: &[String], to: &Path, job: &Arc<Job>) -
         Ok(())
     };
     if let Err(e) = work() {
-        // only what was made just now
-        for path in made.iter().map(|n| to.join(n)) {
-            let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
-        }
+        new.take_away();
         return Err(if job.stopped() { Fail::Stopped } else { e });
     }
     Ok(made)

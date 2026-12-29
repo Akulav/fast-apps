@@ -9,7 +9,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::Duration;
 
 use fast_common::canvas::{Align, Canvas, Image, Rect, inset, inside, rect};
 use fast_common::page::{self, Page, Spot, TabItem};
@@ -169,10 +168,7 @@ impl DiskSpace {
             app.read_top(cx, path);
         }
         if !report_time {
-            cx.poster.run(|| {
-                std::thread::sleep(Duration::from_millis(1500));
-                Message::Update(update::daily())
-            });
+            cx.poster.run(|| Message::Update(update::soon()));
         }
         app
     }
@@ -653,7 +649,7 @@ impl DiskSpace {
         let mut y = area.top + 14.0 * d;
         c.text(&text::size(open.size), left, y, right - left, 24.0, true, t.text)?;
         y += 36.0 * d;
-        c.text(&format!("in {} files", text::count(open.files)), left, y, right - left, 13.0, false, t.dim)?;
+        c.text(&format!("in {}", text::plural(open.files, "file")), left, y, right - left, 13.0, false, t.dim)?;
         y += 30.0 * d;
         for (kind, name) in Kind::ALL {
             c.round_box(rect(left, y + 4.0 * d, left + 11.0 * d, y + 15.0 * d), 3.0, kind.colour(t.dark), 1.0);

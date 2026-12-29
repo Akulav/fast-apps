@@ -57,6 +57,10 @@ From a terminal: `fast-search find holiday ext:jpg`, or `find -n 500 …` for mo
 
 **Searching.** The names are one long text in small letters. The longest piece of the query is looked for in all of it with the processor's vector instructions, on all cores; only names that have it are looked at closer. The first 10 000 matches can be scrolled through.
 
+Why one long text: the processor reads memory that lies in a row many times faster than memory it has to jump to, so going through all names costs a few milliseconds, and no clever index has to be kept up to date with every change. A match is only a position in that text; the files are in the same order as their names, so the right one is found by stepping ahead from the last match, in larger and larger steps. With common letters, where nearly every name matches, that is four to five times as fast as looking through the whole block of files each time.
+
+**A drive can change its nature.** If a drive letter comes back as something else, such as an exFAT drive in the place of an NTFS one, it is followed in the way that fits it now.
+
 **Folder sizes** are added up from the index when they are asked for, and again after something changed. They are the space on the disk: compressed and sparse files count for what they take, hard links once.
 
 Code: `ntfs.rs` (reading the drive), `index.rs` (the names, searching, adding up), `walk.rs` (other drives), `drives.rs` (which drives there are, following changes), `server.rs` (answering), `service.rs` (installing, removing). The messages are in `crates/common/src/search.rs`, the query in `query.rs`.

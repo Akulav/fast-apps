@@ -3,7 +3,7 @@
 
 use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime};
+use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime};
 
 pub const DAY: u64 = 24 * 3600 * 10_000_000;
 
@@ -250,11 +250,11 @@ fn bytes(text: &str) -> Option<u64> {
 /// "today", "yesterday", "week", "month", "year" (the last 7, 31, 365 days), "2026-12-24", or a range of days.
 fn day_range(text: &str) -> Option<(u64, u64)> {
     let now = unsafe { GetLocalTime() };
-    let today = midnight(now.wYear, now.wMonth, now.wDay)?;
-    let days = |n: u64| Some((today.saturating_sub(n * DAY), u64::MAX));
+    let ago = |n: i64| midnight(now.wYear, now.wMonth, now.wDay, -n);
+    let days = |n| Some((ago(n)?, u64::MAX));
     match text {
         "today" => return days(0),
-        "yesterday" => return Some((today - DAY, today - 1)),
+        "yesterday" => return Some((ago(1)?, ago(0)? - 1)),
         "week" => return days(7),
         "month" => return days(31),
         "year" => return days(365),
@@ -267,11 +267,12 @@ fn day_range(text: &str) -> Option<(u64, u64)> {
         if parts.next().is_some() {
             return None;
         }
-        let start = midnight(year, month.unwrap_or(Some(1))?, day.unwrap_or(Some(1))?)?;
+        let (first_month, first_day) = (month.unwrap_or(Some(1))?, day.unwrap_or(Some(1))?);
+        let start = midnight(year, first_month, first_day, 0)?;
         let end = match (month, day) {
-            (Some(_), Some(_)) => start + DAY,
-            (Some(Some(m)), None) if m < 12 => midnight(year, m + 1, 1)?,
-            _ => midnight(year + 1, 1, 1)?,
+            (Some(_), Some(_)) => midnight(year, first_month, first_day, 1)?,
+            (Some(Some(m)), None) if m < 12 => midnight(year, m + 1, 1, 0)?,
+            _ => midnight(year + 1, 1, 1, 0)?,
         };
         Some((start, end))
     };
@@ -287,15 +288,21 @@ fn day_range(text: &str) -> Option<(u64, u64)> {
     span(text).map(|(start, end)| (start, end - 1))
 }
 
-/// The start of a day here, as a file's time.
-fn midnight(year: u16, month: u16, day: u16) -> Option<u64> {
-    let here = SYSTEMTIME { wYear: year, wMonth: month, wDay: day, ..Default::default() };
+/// The start of a day here, some days later, as a file's time. The days are counted on the calendar: one on which the
+/// clocks change has 23 or 25 hours.
+fn midnight(year: u16, month: u16, day: u16, later: i64) -> Option<u64> {
+    let ticks = |t: FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
+    let mut here = SYSTEMTIME { wYear: year, wMonth: month, wDay: day, ..Default::default() };
     let (mut utc, mut time) = (SYSTEMTIME::default(), FILETIME::default());
     unsafe {
+        SystemTimeToFileTime(&here, &mut time).ok()?;
+        let day = ticks(time).checked_add_signed(later * DAY as i64)?;
+        time = FILETIME { dwLowDateTime: day as u32, dwHighDateTime: (day >> 32) as u32 };
+        FileTimeToSystemTime(&time, &mut here).ok()?;
         TzSpecificLocalTimeToSystemTime(None, &here, &mut utc).ok()?;
         SystemTimeToFileTime(&utc, &mut time).ok()?;
     }
-    Some((time.dwHighDateTime as u64) << 32 | time.dwLowDateTime as u64)
+    Some(ticks(time))
 }
 
 #[cfg(test)]
@@ -375,6 +382,12 @@ mod tests {
         assert_eq!(q("date:2026-02").1 + 1, q("date:2026-03").0);
         assert_eq!((q("date:2026").0, q("date:2026").1), (q("date:2026-01-01").0, q("date:2026-12").1));
         assert!(q("date:today").0 > q("date:week").0);
+        assert_eq!(q("date:yesterday").1 + 1, q("date:today").0);
+        // every day begins where the one before it ends, also when the clocks change
+        for (month, day) in (1..=12).flat_map(|m| (1..28).map(move |d| (m, d))) {
+            let (one, next) = (format!("date:2025-{month}-{day}"), format!("date:2025-{month}-{}", day + 1));
+            assert_eq!(Query::parse(&one).modified.1 + 1, Query::parse(&next).modified.0);
+        }
         assert_eq!(q("date:>2024").1, u64::MAX);
         assert!(!Query::parse("date:soon").words.is_empty());
     }

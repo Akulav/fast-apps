@@ -263,7 +263,13 @@ thread_local! {
     static AGAIN: Cell<bool> = const { Cell::new(false) };
 }
 
-fn full_screen(hwnd: HWND, on: bool) {
+/// Does the window fill the whole screen?
+pub fn is_full_screen() -> bool {
+    BEFORE.get().is_some()
+}
+
+/// The whole screen, and back. It resizes the window: not from inside of one of the app's own calls.
+pub fn full_screen(hwnd: HWND, on: bool) {
     let size = size_of::<WINDOWPLACEMENT>() as u32;
     let mut place = WINDOWPLACEMENT { length: size, ..Default::default() };
     let normal = (WS_OVERLAPPEDWINDOW.0 | WS_VISIBLE.0) as isize;
@@ -628,6 +634,8 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
                 return other();
             }
         }
+        // Alt or F10 alone would open the window's menu, unseen, and it would swallow the next key. Alt+Space still does.
+        WM_SYSCOMMAND if wparam.0 & 0xfff0 == SC_KEYMENU as usize && lparam.0 == 0 => {}
         // no beep for Alt with a key of ours
         WM_SYSCHAR if wparam.0 != 0x20 => {}
         WM_CHAR => {
@@ -650,12 +658,14 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             dispatch(hwnd, Event::Move(x, y));
         }
         WM_MOUSELEAVE => dispatch(hwnd, Event::Leave),
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
+        // every second quick press of any button comes as a double click: going back twice is two presses
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK
+        | WM_XBUTTONDOWN | WM_XBUTTONDBLCLK => {
             let button = match message {
-                WM_RBUTTONDOWN => Button::Right,
-                WM_MBUTTONDOWN => Button::Middle,
-                WM_XBUTTONDOWN if high == XBUTTON1 => Button::Back,
-                WM_XBUTTONDOWN => Button::Forward,
+                WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => Button::Right,
+                WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => Button::Middle,
+                WM_XBUTTONDOWN | WM_XBUTTONDBLCLK if high == XBUTTON1 => Button::Back,
+                WM_XBUTTONDOWN | WM_XBUTTONDBLCLK => Button::Forward,
                 _ => Button::Left,
             };
             dispatch(hwnd, Event::Down { button, x, y, double: message == WM_LBUTTONDBLCLK });
@@ -792,6 +802,12 @@ pub fn load_placement(key: &str) -> Option<WINDOWPLACEMENT> {
     // plain numbers: any bytes are valid
     let place: WINDOWPLACEMENT = unsafe { bytes.as_ptr().cast::<WINDOWPLACEMENT>().read_unaligned() };
     (place.length as usize == size).then_some(place)
+}
+
+/// Was the window maximized? Also if it was closed while it was minimized.
+pub fn was_maximized(place: &WINDOWPLACEMENT) -> bool {
+    place.showCmd == SW_SHOWMAXIMIZED.0 as u32
+        || place.showCmd == SW_SHOWMINIMIZED.0 as u32 && place.flags.contains(WPF_RESTORETOMAXIMIZED)
 }
 
 fn fail(e: &windows::core::Error) {
@@ -936,7 +952,7 @@ fn open<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) -> 
         if !popup {
             // The graphics card takes longest. Meanwhile Windows opens the window, which nobody sees before it is drawn.
             cloak(hwnd, true);
-            let maximized = place.is_some_and(|p| p.showCmd == SW_SHOWMAXIMIZED.0 as u32);
+            let maximized = place.as_ref().is_some_and(was_maximized);
             let _ = ShowWindow(hwnd, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL });
         }
         let _fonts = crate::canvas::load_fonts();

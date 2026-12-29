@@ -2,33 +2,18 @@
 
 use std::path::{Path, PathBuf};
 
-use fast_common::{registry, shell};
+use fast_common::{dialog, registry, shell};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Ole::{CF_DIB, CF_HDROP};
-use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::*;
-use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows::core::{HSTRING, Result};
 
 use crate::decode::{Decoded, EXTENSIONS, Turn};
 
 pub fn open_dialog(hwnd: HWND) -> Option<PathBuf> {
-    let pattern = EXTENSIONS.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";");
-    let pattern = HSTRING::from(pattern);
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let filters = [
-            COMDLG_FILTERSPEC { pszName: w!("Pictures"), pszSpec: PCWSTR(pattern.as_ptr()) },
-            COMDLG_FILTERSPEC { pszName: w!("All files"), pszSpec: w!("*.*") },
-        ];
-        dialog.SetFileTypes(&filters).ok()?;
-        dialog.Show(Some(hwnd)).ok()?;
-        let name = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let path = name.to_string().ok().map(PathBuf::from);
-        CoTaskMemFree(Some(name.0 as _));
-        path
-    }
+    let pictures = EXTENSIONS.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";");
+    dialog::file(hwnd, "Open a picture", None, &[("Pictures", &pictures), ("All files", "*.*")])
 }
 
 /// The name of our file type in the registry, the same as in the setup script.
@@ -121,19 +106,16 @@ fn register() {
     registry::write_text("Software\\RegisteredApplications", "Fast Photo Viewer", capabilities);
 }
 
-/// Copies the file (for Explorer, chats, mail) and the picture itself (for editors), turned as seen.
-pub fn copy(hwnd: HWND, path: &Path, picture: Option<(&Decoded, Turn)>) -> Result<()> {
+/// Copies the file (for Explorer, chats, mail) and the picture itself (for editors), as made by `dib`.
+pub fn copy(hwnd: HWND, path: &Path, picture: Option<&[u8]>) -> Result<()> {
     shell::set_clipboard(Some(hwnd), || {
         shell::put(CF_HDROP.0 as u32, &shell::file_list(&[path.into()]))?;
-        if let Some((picture, turn)) = picture {
-            shell::put(CF_DIB.0 as u32, &dib(picture, turn))?;
-        }
-        Ok(())
+        picture.map_or(Ok(()), |picture| shell::put(CF_DIB.0 as u32, picture))
     })
 }
 
 /// A 32-bit bottom-up bitmap; transparent parts become white.
-fn dib(picture: &Decoded, turn: Turn) -> Vec<u8> {
+pub fn dib(picture: &Decoded, turn: Turn) -> Vec<u8> {
     let (w, h) = (picture.pixels.width as usize, picture.pixels.height as usize);
     let (tw, th) = if turn.quarters % 2 == 1 { (h, w) } else { (w, h) };
     let mut out = Vec::with_capacity(40 + w * h * 4);

@@ -97,7 +97,6 @@ fn run(
     let mut pos = range.start;
     let mut last = Instant::now();
     let mut last_bytes = 0u64;
-    let mut rate = 0.0;
     while pos < range.end {
         if h.is_cancelled() {
             break;
@@ -114,7 +113,7 @@ fn run(
         pos += n as u64;
         if last.elapsed() >= Duration::from_millis(100) {
             let done = pos - range.start;
-            rate = (done - last_bytes) as f64 / last.elapsed().as_secs_f64();
+            let rate = (done - last_bytes) as f64 / last.elapsed().as_secs_f64();
             last = Instant::now();
             last_bytes = done;
             let _ = tx.send(ImageEvent::Progress {
@@ -125,7 +124,6 @@ fn run(
             });
         }
     }
-    let _ = rate;
     w.flush().map_err(|e| format!("Writing the image failed: {e}"))?;
     let mut map_path = dest.clone().into_os_string();
     map_path.push(".ffrmap");

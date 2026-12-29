@@ -5,6 +5,7 @@
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::null;
+use std::time::Duration;
 
 use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
@@ -198,6 +199,13 @@ pub fn daily() -> State {
         return check();
     }
     registry::read_text(SUITE, LATEST).map_or(State::Unknown, |v| known(&v))
+}
+
+/// The daily check of a program that was just opened: waits until its window is up and drawn, and has the computer to
+/// itself until then. Not on a window's thread.
+pub fn soon() -> State {
+    std::thread::sleep(Duration::from_millis(1500));
+    daily()
 }
 
 /// Only a copy put there by the setup can be replaced by it.
