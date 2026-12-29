@@ -4,6 +4,8 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.5.4] - 2026-12-29
+
 A clean-up: all apps were gone through line by line. Nothing was taken away.
 
 ### Changed

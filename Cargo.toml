@@ -5,7 +5,7 @@ members = ["crates/common", "crates/recovery", "apps/eraser", "apps/photo-viewer
 
 [workspace.package]
 # The version of every app. scripts/bump-version.ps1 keeps Cargo.lock, the setup script and CHANGELOG.md in sync.
-version = "2.5.3"
+version = "2.5.4"
 authors = ["Akulav"]
 edition = "2024"
 license-file = "LICENSE"

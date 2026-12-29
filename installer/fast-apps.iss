@@ -11,7 +11,7 @@
 
 #ifndef AppVersion
   ; scripts\bump-version.ps1 keeps this in sync with Cargo.toml
-  #define AppVersion "2.5.3"
+  #define AppVersion "2.5.4"
 #endif
 #ifndef Built
   ; where cargo put the programs
