@@ -37,7 +37,7 @@ pub fn remove(component: &str) -> Result<(), String> {
         tray::quit();
     }
     // what stays in the background has no window to close
-    for part in [resident::DIALOGS, resident::MENU].iter().filter(|r| r.app.exe == app.exe) {
+    for part in [resident::DIALOGS, resident::MENU, resident::TASKBAR].iter().filter(|r| r.app.exe == app.exe) {
         part.quit();
     }
     close(&program, app.name)?;
@@ -60,19 +60,22 @@ pub fn remove(component: &str) -> Result<(), String> {
         }
     }
     if app.exe == apps::RECOVERY.exe {
-        delete_searches();
+        delete_kept(app.name, &["ffrscan", "tmp"]); // its searches (`work::notes` there)
+    }
+    if [apps::LEFTOVERS.exe, apps::REGISTRY.exe].contains(&app.exe) {
+        delete_kept(app.name, &["reg"]); // copies of what it took out of the registry
     }
     forget(app, &program);
     remember_choice(component);
     Ok(())
 }
 
-/// The searches Fast File Recovery kept (`work::notes` there). Anything else someone put into the folder stays.
-fn delete_searches() {
+/// The files an app kept in its folder. Anything else someone put there stays.
+fn delete_kept(app: &str, kinds: &[&str]) {
     let Some(ours) = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Akulav")) else { return };
-    let folder = ours.join("Fast File Recovery");
+    let folder = ours.join(app);
     for file in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-        if file.path().extension().is_some_and(|e| e == "ffrscan" || e == "tmp") {
+        if file.path().extension().is_some_and(|e| kinds.iter().any(|k| e == *k)) {
             let _ = std::fs::remove_file(file.path());
         }
     }

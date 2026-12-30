@@ -41,6 +41,22 @@ pub fn recycle(hwnd: HWND, paths: &[PathBuf]) -> bool {
     unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
 }
 
+/// Something Explorer's menu offers for a file or a drive, by the name Windows has for it, such as "print" or "eject".
+/// False if there is no such thing for this one.
+pub fn verb(hwnd: HWND, path: &Path, verb: &str) -> bool {
+    let (file, verb) = (HSTRING::from(path), HSTRING::from(verb));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_INVOKEIDLIST | SEE_MASK_FLAG_NO_UI,
+        hwnd,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut info) }.is_ok()
+}
+
 pub fn show_in_folder(path: &Path) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);

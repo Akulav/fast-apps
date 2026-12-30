@@ -52,6 +52,8 @@ enum Hit {
     Crumb(usize),
     /// A row of the list.
     Row(usize),
+    /// The list shows the largest files below the open folder, or what is in it.
+    Largest,
     Section(Section),
     Close,
     Theme(Choice),
@@ -120,6 +122,9 @@ struct DiskSpace {
     spots: Vec<Spot<Hit>>,
     hot: Option<Hit>,
     hot_tile: Option<usize>,
+    largest: bool,
+    /// The rows of the list: the steps from the open folder, the size, and if it is a folder.
+    list: Vec<(Vec<String>, u64, bool)>,
     /// Rows of the list that are scrolled away.
     scroll: usize,
     wheel: Wheel,
@@ -150,6 +155,8 @@ impl DiskSpace {
             spots: Vec::new(),
             hot: None,
             hot_tile: None,
+            largest: false,
+            list: Vec::new(),
             scroll: 0,
             wheel: Wheel::default(),
             line: Line::default(),
@@ -243,7 +250,7 @@ impl DiskSpace {
     /// The steps to what is under the mouse, from the open folder.
     fn pointed(&self) -> Option<Vec<String>> {
         if let Some(Hit::Row(row)) = self.hot {
-            return Some(vec![self.top.as_ref()?.open()?.children.get(row)?.name.clone()]);
+            return Some(self.list.get(row)?.0.clone());
         }
         Some(self.tiles.get(self.hot_tile?)?.steps.clone())
     }
@@ -268,7 +275,7 @@ impl DiskSpace {
             Item::new("Show in its folder", Command::Show).symbol("\u{E838}"),
             Item::new("Copy path", Command::Copy).symbol("\u{E71B}"),
             Item::line(),
-            Item::new("Move to the recycle bin", Command::Recycle).symbol("\u{E74D}"),
+            Item::new("Move to the recycle bin\tDel", Command::Recycle).symbol("\u{E74D}"),
         ];
         let poster = cx.poster.clone();
         cx.later(move |hwnd| {
@@ -339,10 +346,20 @@ impl DiskSpace {
                 }
             }
             Hit::Row(row) => {
-                let name = self.top.as_ref().and_then(|t| Some(t.open()?.children.get(row)?.name.clone()));
-                if let Some(name) = name {
-                    self.enter(cx, &name);
+                let Some((steps, _, folder)) = self.list.get(row).cloned() else { return };
+                if folder {
+                    self.enter(cx, &steps[0]);
+                } else if self.largest
+                    && let Some(top) = &self.top
+                {
+                    // to the folder the file is in
+                    let there = top.steps.iter().chain(&steps[..steps.len() - 1]).cloned().collect();
+                    self.go(cx, there);
                 }
+            }
+            Hit::Largest => {
+                (self.largest, self.stale) = (!self.largest, true);
+                self.scroll = 0;
             }
             Hit::Section(section) => self.show_section(cx, Some(section)),
             Hit::Close => self.show_section(cx, None),
@@ -376,6 +393,12 @@ impl DiskSpace {
             VK_HOME if key.alt => self.start_page(cx),
             VK_OEM_COMMA if key.ctrl => self.press(cx, Hit::Settings),
             VK_APPS => self.menu(cx),
+            VK_DELETE => {
+                if let (Some(steps), Some(top)) = (self.pointed(), &self.top) {
+                    let steps = top.steps.iter().chain(&steps).cloned().collect();
+                    self.chose(cx, Command::Recycle, steps);
+                }
+            }
             _ => return,
         }
         cx.redraw();
@@ -574,6 +597,11 @@ impl DiskSpace {
         }
         if self.stale || self.area != area {
             self.tiles = map::lay_out(open, area, d);
+            self.list = if self.largest {
+                tree::largest(open, 200).into_iter().map(|(steps, size)| (steps, size, false)).collect()
+            } else {
+                open.children.iter().map(|c| (vec![c.name.clone()], c.size, c.folder)).collect()
+            };
             (self.stale, self.area, self.hot_tile) = (false, area, None);
         }
         for (at, tile) in self.tiles.iter().enumerate() {
@@ -648,6 +676,14 @@ impl DiskSpace {
         let (left, right) = (area.left + 16.0 * d, area.right - 16.0 * d);
         let mut y = area.top + 14.0 * d;
         c.text(&text::size(open.size), left, y, right - left, 24.0, true, t.text)?;
+        let mut spots = Vec::new();
+        let words = if self.largest { "Folders" } else { "Largest files" };
+        let wide = c.measure(words, 12.0, true)? + 20.0 * d;
+        let button = rect(right - wide, y + 3.0 * d, right, y + 31.0 * d);
+        let hot = self.hot == Some(Hit::Largest);
+        c.round_box(button, 7.0, if hot { t.line } else { t.raised }, 1.0);
+        c.line_in(words, button, 12.0, true, Align::Centre, t.text)?;
+        spots.push((button, Hit::Largest));
         y += 36.0 * d;
         c.text(&format!("in {}", text::plural(open.files, "file")), left, y, right - left, 13.0, false, t.dim)?;
         y += 30.0 * d;
@@ -661,28 +697,29 @@ impl DiskSpace {
         y += 6.0 * d;
         let y0 = y;
         self.rows = ((area.bottom - y - 4.0 * d) / (ROW * d)).max(0.0) as usize;
-        self.scroll = self.scroll.min(open.children.len().saturating_sub(self.rows));
-        let pointed = self.hot_tile.and_then(|i| self.tiles.get(i)).map(|t| t.steps[0].as_str());
-        let mut spots = Vec::new();
-        for (row, node) in open.children.iter().enumerate().skip(self.scroll).take(self.rows) {
+        self.scroll = self.scroll.min(self.list.len().saturating_sub(self.rows));
+        let pointed = self.hot_tile.and_then(|i| self.tiles.get(i)).map(|t| &t.steps);
+        for (row, (steps, bytes, folder)) in self.list.iter().enumerate().skip(self.scroll).take(self.rows) {
+            let (Some(name), folder) = (steps.last(), *folder) else { continue };
             let line = rect(area.left + 6.0 * d, y, area.right - 6.0 * d, y + ROW * d);
-            if self.hot == Some(Hit::Row(row)) || pointed == Some(node.name.as_str()) {
+            // a folder also stands for what is in it
+            if self.hot == Some(Hit::Row(row)) || pointed.is_some_and(|p| p.starts_with(steps)) {
                 c.round_box(line, 8.0, t.raised, 1.0);
             }
             let words = rect(left, y + 5.0 * d, right, y + 25.0 * d);
-            let size = text::size(node.size);
+            let size = text::size(*bytes);
             c.line_in(&size, words, 12.0, false, Align::Right, t.dim)?;
             let end = right - c.measure(&size, 12.0, false)? - 10.0 * d;
             let mut start = left;
-            if node.folder {
+            if folder {
                 c.symbol("\u{ED25}", rect(left - 2.0 * d, words.top, left + 16.0 * d, words.bottom), 12.0, t.dim)?;
                 start += 22.0 * d;
             }
-            c.line_in(&node.name, rect(start, words.top, end, words.bottom), 13.0, node.folder, Align::Left, t.text)?;
+            c.line_in(name, rect(start, words.top, end, words.bottom), 13.0, folder, Align::Left, t.text)?;
             let bar = rect(left, y + 31.0 * d, right, y + 35.0 * d);
-            let part = (node.size as f32 / open.size.max(1) as f32).min(1.0);
+            let part = (*bytes as f32 / open.size.max(1) as f32).min(1.0);
             c.round_box(bar, 2.0, t.line, 1.0);
-            let colour = if node.folder { t.accent } else { Kind::of(&node.name).colour(t.dark) };
+            let colour = if folder { t.accent } else { Kind::of(name).colour(t.dark) };
             c.round_box(
                 rect(bar.left, bar.top, bar.left + ((right - left) * part).max(4.0 * d), bar.bottom),
                 2.0,
@@ -693,7 +730,7 @@ impl DiskSpace {
             y += ROW * d;
         }
         self.spots.extend(spots);
-        let (count, list) = (open.children.len(), rect(area.left, y0, area.right, area.bottom - 4.0 * d));
+        let (count, list) = (self.list.len(), rect(area.left, y0, area.right, area.bottom - 4.0 * d));
         let most = count.saturating_sub(self.rows).max(1) as f32;
         let shown = self.rows as f32 / count as f32;
         self.line.draw(c, list, area.right - 7.0 * d, shown, self.scroll as f32 / most, t.dim);
@@ -780,7 +817,7 @@ impl DiskSpace {
 impl DiskSpace {
     /// How many things the list has.
     fn listed(&self) -> usize {
-        self.top.as_ref().and_then(Top::open).map_or(0, |n| n.children.len())
+        self.list.len()
     }
 
     fn scroll_to(&mut self, cx: Context, part: f32) {

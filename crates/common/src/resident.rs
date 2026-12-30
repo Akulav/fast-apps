@@ -20,6 +20,9 @@ pub const DIALOGS: Resident =
 /// Fast Start's menu.
 pub const MENU: Resident =
     Resident { app: apps::START, argument: "--menu", class: "FastStartMenu", name: "Fast Start" };
+/// Fast Taskbar's bar.
+pub const TASKBAR: Resident =
+    Resident { app: apps::TASKBAR, argument: "--bar", class: "FastTaskbarBar", name: "Fast Taskbar" };
 
 pub struct Resident {
     pub app: App,

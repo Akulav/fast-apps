@@ -6,6 +6,7 @@ use fast_common::{apps, shell};
 use windows::Win32::Foundation::*;
 use windows::Win32::Security::*;
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::BOOL;
 
 use crate::nt;
@@ -52,6 +53,33 @@ pub fn end(id: Id) -> Result<(), Failed> {
         }
         TerminateProcess(process.0, 1).map_err(|_| Failed::NotAllowed)
     }
+}
+
+/// The window, if it is still there and still this program's: its number may be another's by now.
+fn window_of(handle: isize, title: &str) -> Option<HWND> {
+    let window = HWND(handle as _);
+    let mut now = [0u16; 256];
+    let length = unsafe { InternalGetWindowText(window, &mut now) } as usize;
+    // a program may change its title, but hardly its window
+    (length > 0 && (String::from_utf16_lossy(&now[..length]) == title || unsafe { IsWindowVisible(window) }.as_bool()))
+        .then_some(window)
+}
+
+pub fn switch_to(handle: isize, title: &str) {
+    if let Some(window) = window_of(handle, title) {
+        unsafe {
+            if IsIconic(window).as_bool() {
+                let _ = ShowWindowAsync(window, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(window);
+        }
+    }
+}
+
+/// Asks a program to close, as its X does: it can still save, or ask.
+pub fn close(handle: isize, title: &str) -> Result<(), Failed> {
+    let window = window_of(handle, title).ok_or(Failed::Gone)?;
+    unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.map_err(|_| Failed::NotAllowed)
 }
 
 /// Everything that a process started, and what that started, the last ones first.

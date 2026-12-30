@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{ES_DISPLAY_REQUIRED, SetThreadExecutionState};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::Ime::ImmDisableIME;
@@ -50,6 +51,9 @@ const TIMER_FRAME: usize = 1;
 const TIMER_CURSOR: usize = 2;
 const TIMER_NOTICE: usize = 3;
 const TIMER_DEFAULTS: usize = 4;
+const TIMER_SLIDES: usize = 5;
+/// How long a picture of a slide show stays, in milliseconds.
+const SLIDE: u32 = 5000;
 
 const KEYS: &[(&str, &str)] = &[
     ("← →  Space", "Previous, next picture"),
@@ -62,6 +66,8 @@ const KEYS: &[(&str, &str)] = &[
     ("C", "Crop"),
     ("Ctrl S", "Save the turned or cropped copy"),
     ("F  F11", "Full screen"),
+    ("P", "Slide show"),
+    ("Ctrl P", "Print"),
     ("Ctrl C", "Copy"),
     ("Ctrl O", "Open"),
     ("I", "Details: size, date, camera"),
@@ -88,6 +94,9 @@ enum Command {
     Crop,
     Save,
     FullScreen,
+    Slides,
+    Print,
+    Background,
     Copy,
     Open,
     ShowInFolder,
@@ -108,7 +117,11 @@ const MENU: &[Option<(Command, &str, &str)>] = &[
     Some((Command::TurnLeft, "Turn left\tShift+R", "\u{E7A7}")),
     Some((Command::Crop, "Crop…\tC", "\u{E7A8}")),
     Some((Command::Save, "Save turned copy\tCtrl+S", "\u{E74E}")),
+    None,
     Some((Command::FullScreen, "Full screen\tF", "\u{E740}")),
+    Some((Command::Slides, "Slide show\tP", "\u{E786}")),
+    Some((Command::Print, "Print…\tCtrl+P", "\u{E749}")),
+    Some((Command::Background, "Put on the desktop", "\u{E7F4}")),
     None,
     Some((Command::Delete, "Delete\tDel", "\u{E74D}")),
     None,
@@ -188,6 +201,8 @@ struct App {
     notice: Option<Notice>,
     crop: Option<Crop>,
     saving: bool,
+    /// Goes on to the next picture by itself.
+    slides: bool,
     /// The graphics card has forgotten this window, and another one takes its place.
     broken: bool,
     /// The window was closed, but a picture is still being saved.
@@ -946,7 +961,29 @@ fn run(hwnd: HWND, command: Command) {
             with(|a| a.show_settings(Some(Tab::Viewing)));
         }
         Command::FullScreen => toggle_fullscreen(hwnd),
+        Command::Slides => {
+            let on = with(|a| {
+                a.slides = !a.slides && a.files.len() > 1;
+                a.slides
+            });
+            if on == Some(true) {
+                unsafe { SetTimer(Some(hwnd), TIMER_SLIDES, SLIDE, None) };
+                if !window::is_full_screen() {
+                    toggle_fullscreen(hwnd);
+                }
+            }
+        }
+        Command::Print | Command::Background => {
+            let verb = if command == Command::Print { "print" } else { "setdesktopwallpaper" };
+            if let Some(path) = current()
+                && !windows_shell::verb(hwnd, &path, verb)
+            {
+                let what = if command == Command::Print { "print" } else { "put on the desktop" };
+                with(|a| a.notify(Notice::Text(format!("Windows can’t {what} this kind of picture."))));
+            }
+        }
         Command::Escape => {
+            with(|a| a.slides = false);
             if with(|a| std::mem::take(&mut a.keys) | a.details.take().is_some()) == Some(true) {
                 with(|a| a.update());
             } else if window::is_full_screen() && with(|a| !a.preferences.full_screen) == Some(true) {
@@ -1003,6 +1040,8 @@ fn key(key: VIRTUAL_KEY) -> Option<Command> {
     Some(match key {
         VK_C if ctrl => Command::Copy,
         VK_O if ctrl => Command::Open,
+        VK_P if ctrl => Command::Print,
+        VK_P => Command::Slides,
         VK_S if ctrl => Command::Save,
         VK_RIGHT | VK_DOWN | VK_NEXT | VK_SPACE => Command::Next,
         VK_LEFT | VK_UP | VK_PRIOR | VK_BACK => Command::Previous,
@@ -1068,6 +1107,16 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             });
         }
         return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+    }
+    if message == fast_common::settings::changed_message() {
+        with(|a| {
+            let before = std::mem::replace(&mut a.preferences, Preferences::load());
+            if before.hdr != a.preferences.hdr {
+                a.screen_changed();
+            }
+            a.update();
+        });
+        return LRESULT(0);
     }
     if let Some(done) = menu::message(message, wparam, lparam) {
         return done;
@@ -1249,6 +1298,20 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             with(|a| a.open(&path));
             let _ = unsafe { SetForegroundWindow(hwnd) };
         }
+        WM_TIMER if wparam.0 == TIMER_SLIDES => {
+            with(|a| {
+                if !a.slides || a.crop.is_some() || a.settings.is_some() {
+                    a.slides = false;
+                    let _ = unsafe { KillTimer(Some(hwnd), TIMER_SLIDES) };
+                    return;
+                }
+                // the screen stays on, and a slow picture is not skipped
+                unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED) };
+                if a.shown.as_ref().map(|s| s.path.as_path()) == a.current() {
+                    a.step(1);
+                }
+            });
+        }
         WM_TIMER if wparam.0 == TIMER_FRAME => {
             with(|a| a.next_frame());
         }
@@ -1419,6 +1482,7 @@ fn start() -> windows::core::Result<()> {
         arrow: None,
         cursor_hidden: false,
         keys: false,
+        slides: false,
         settings: None,
         spots: Vec::new(),
         hot: None,

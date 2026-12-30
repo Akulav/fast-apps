@@ -2,6 +2,7 @@
 
 use fast_common::canvas::{Align, Image, rect};
 use fast_common::page::{Page, Spot, TabItem};
+use fast_common::settings;
 use fast_common::theme::Choice;
 use windows::core::Result;
 
@@ -89,21 +90,10 @@ fn viewing(page: &mut Page<Action>, state: &State) -> Result<()> {
         (false, _) => "Off. Bright parts are toned down to fit.".into(),
     };
     page.switch("HDR pictures", &detail, chosen.hdr, Action::Hdr)?;
-    page.choice(
-        "Mouse wheel",
-        "With Ctrl it does the other one.",
-        &[
-            ("Zoom", chosen.wheel_zooms, Action::WheelZooms(true)),
-            ("Next", !chosen.wheel_zooms, Action::WheelZooms(false)),
-        ],
-    )?;
-    page.switch("Start in full screen", "Esc closes the app then.", chosen.full_screen, Action::FullScreen)?;
+    page.setting(&settings::WHEEL_ZOOMS, chosen.wheel_zooms as u32, |v| Action::WheelZooms(v != 0))?;
+    page.setting(&settings::FULL_SCREEN, chosen.full_screen as u32, |_| Action::FullScreen)?;
     page.theme(Action::Theme)?;
-    page.choice(
-        "Background",
-        "What is around the picture.",
-        &[("Theme", !chosen.black, Action::Black(false)), ("Black", chosen.black, Action::Black(true))],
-    )
+    page.setting(&settings::BLACK, chosen.black as u32, |v| Action::Black(v != 0))
 }
 
 fn default_app(page: &mut Page<Action>, state: &State) -> Result<()> {

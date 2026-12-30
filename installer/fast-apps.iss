@@ -11,7 +11,7 @@
 
 #ifndef AppVersion
   ; scripts\bump-version.ps1 keeps this in sync with Cargo.toml
-  #define AppVersion "2.6.0"
+  #define AppVersion "2.7.0"
 #endif
 #ifndef Built
   ; where cargo put the programs
@@ -86,6 +86,9 @@ Name: "recovery"; Description: "Fast File Recovery: brings deleted files back"; 
 Name: "eraser"; Description: "Fast Disk Eraser: erases files for good"; Types: all
 Name: "tasks"; Description: "Fast Task Manager: what the PC is doing"; Types: all
 Name: "start"; Description: "Fast Start: a Start menu (you turn it on later)"; Types: all
+Name: "taskbar"; Description: "Fast Taskbar: a clean taskbar (you turn it on later)"; Types: all
+Name: "leftovers"; Description: "Fast Leftovers: what uninstalled apps left behind"; Types: all
+Name: "registry"; Description: "Fast Registry: a registry explorer"; Types: all
 Name: "search"; Description: "Fast Search: instant search (you turn it on later)"; Types: all
 
 [Tasks]
@@ -109,6 +112,12 @@ Type: files; Name: "{app}\fast-task-manager.exe"; Components: not tasks
 Type: files; Name: "{autoprograms}\Fast Task Manager.lnk"; Components: not tasks
 Type: files; Name: "{app}\fast-start.exe"; Components: not start
 Type: files; Name: "{autoprograms}\Fast Start.lnk"; Components: not start
+Type: files; Name: "{app}\fast-taskbar.exe"; Components: not taskbar
+Type: files; Name: "{autoprograms}\Fast Taskbar.lnk"; Components: not taskbar
+Type: files; Name: "{app}\fast-leftovers.exe"; Components: not leftovers
+Type: files; Name: "{autoprograms}\Fast Leftovers.lnk"; Components: not leftovers
+Type: files; Name: "{app}\fast-registry.exe"; Components: not registry
+Type: files; Name: "{autoprograms}\Fast Registry.lnk"; Components: not registry
 Type: files; Name: "{app}\fast-search.exe"; Components: not search
 Type: files; Name: "{autoprograms}\Fast Search.lnk"; Components: not (files and search)
 
@@ -122,6 +131,9 @@ Source: "{#Built}\fast-file-recovery.exe"; DestDir: "{app}"; Components: recover
 Source: "{#Built}\fast-disk-eraser.exe"; DestDir: "{app}"; Components: eraser; Flags: ignoreversion
 Source: "{#Built}\fast-task-manager.exe"; DestDir: "{app}"; Components: tasks; Flags: ignoreversion
 Source: "{#Built}\fast-start.exe"; DestDir: "{app}"; Components: start; Flags: ignoreversion
+Source: "{#Built}\fast-taskbar.exe"; DestDir: "{app}"; Components: taskbar; Flags: ignoreversion
+Source: "{#Built}\fast-leftovers.exe"; DestDir: "{app}"; Components: leftovers; Flags: ignoreversion
+Source: "{#Built}\fast-registry.exe"; DestDir: "{app}"; Components: registry; Flags: ignoreversion
 Source: "{#Built}\fast-search.exe"; DestDir: "{app}"; Components: search; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
@@ -136,18 +148,25 @@ Name: "{autoprograms}\Fast File Recovery"; Filename: "{app}\fast-file-recovery.e
 Name: "{autoprograms}\Fast Disk Eraser"; Filename: "{app}\fast-disk-eraser.exe"; Components: eraser
 Name: "{autoprograms}\Fast Task Manager"; Filename: "{app}\fast-task-manager.exe"; Components: tasks
 Name: "{autoprograms}\Fast Start"; Filename: "{app}\fast-start.exe"; Components: start
+Name: "{autoprograms}\Fast Taskbar"; Filename: "{app}\fast-taskbar.exe"; Components: taskbar
+Name: "{autoprograms}\Fast Leftovers"; Filename: "{app}\fast-leftovers.exe"; Components: leftovers
+Name: "{autoprograms}\Fast Registry"; Filename: "{app}\fast-registry.exe"; Components: registry
 Name: "{autodesktop}\{#Name}"; Filename: "{app}\fast-apps.exe"; Tasks: desktopicon
 
 ; what a power cut left behind while Fast Disk Eraser filled the free space
 [UninstallRun]
 Filename: "{app}\fast-disk-eraser.exe"; Parameters: "--clean"; Components: eraser; Flags: runhidden skipifdoesntexist; RunOnceId: "CleanEraser"
 
-; searches that Fast File Recovery kept, and setups that updates left behind
+; searches that Fast File Recovery kept, copies of deleted registry keys, and setups that updates left behind
 [UninstallDelete]
 Type: files; Name: "{%TEMP}\fast-apps-*-windows-x64-setup.exe"
 Type: files; Name: "{localappdata}\Akulav\Fast File Recovery\*.ffrscan"
 Type: files; Name: "{localappdata}\Akulav\Fast File Recovery\*.ffrscan.tmp"
 Type: dirifempty; Name: "{localappdata}\Akulav\Fast File Recovery"
+Type: files; Name: "{localappdata}\Akulav\Fast Leftovers\*.reg"
+Type: dirifempty; Name: "{localappdata}\Akulav\Fast Leftovers"
+Type: files; Name: "{localappdata}\Akulav\Fast Registry\*.reg"
+Type: dirifempty; Name: "{localappdata}\Akulav\Fast Registry"
 Type: dirifempty; Name: "{localappdata}\Akulav"
 
 ; "Open with" and Settings > Default apps. Windows lets only the user choose the default.
@@ -160,6 +179,9 @@ Root: HKCU; Subkey: "Software\Akulav\Fast File Recovery"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Disk Eraser"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Task Manager"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Start"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Akulav\Fast Taskbar"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Akulav\Fast Leftovers"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Akulav\Fast Registry"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "{#PhotoKey}"; Flags: uninsdeletekey; Components: photos
 Root: HKCU; Subkey: "{#PhotoKey}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#Photo}"; Components: photos
 Root: HKCU; Subkey: "{#PhotoKey}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "A fast photo viewer, made by Akulav"; Components: photos
@@ -200,6 +222,7 @@ Filename: "{app}\fast-apps.exe"; Parameters: "--tray"; Flags: nowait
 ; the parts that stay in the background: they end at once if the user doesn't want them
 Filename: "{app}\fast-files.exe"; Parameters: "--dialogs"; Components: files; Flags: nowait
 Filename: "{app}\fast-start.exe"; Parameters: "--menu"; Components: start; Flags: nowait
+Filename: "{app}\fast-taskbar.exe"; Parameters: "--bar"; Components: taskbar; Flags: nowait
 ; an update started by the launcher: open it again
 Filename: "{app}\fast-apps.exe"; Flags: nowait; Check: LaunchAfterUpdate
 
@@ -262,6 +285,14 @@ begin
   Exec(ExpandConstant('{app}\fast-start.exe'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+// Windows' own taskbar is shown again.
+procedure QuitTaskbar();
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{app}\fast-taskbar.exe'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
   if Step = usUninstall then
@@ -270,6 +301,7 @@ begin
     RemoveService();
     GiveBackExplorer();
     QuitStart();
+    QuitTaskbar();
   end;
 end;
 
@@ -279,4 +311,6 @@ begin
     GiveBackExplorer();
   if (Step = ssInstall) and not WizardIsComponentSelected('start') then
     QuitStart();
+  if (Step = ssInstall) and not WizardIsComponentSelected('taskbar') then
+    QuitTaskbar();
 end;

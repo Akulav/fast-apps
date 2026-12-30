@@ -6,6 +6,7 @@ use windows::core::Result;
 use crate::canvas::{Align, Canvas, Image, Rect, inset, inside, rect};
 use crate::glow::Look;
 use crate::search::{Status, UNKNOWN};
+use crate::settings::Setting;
 use crate::theme::Choice;
 use crate::{VERSION, service};
 
@@ -238,6 +239,15 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
             self.spots.push((area, action.clone()));
         }
         Ok(())
+    }
+
+    /// One of the settings that all apps have in one list. `action` gets what a click changes it to.
+    pub fn setting(&mut self, setting: &Setting, now: u32, action: impl Fn(u32) -> A) -> Result<()> {
+        if setting.choices.is_empty() {
+            return self.switch(setting.title, setting.detail, now != 0, action((now == 0) as u32));
+        }
+        let choice = |c: &(&'static str, u32)| (c.0, c.1 == now, action(c.1));
+        self.choice(setting.title, setting.detail, &setting.choices.iter().map(choice).collect::<Vec<_>>())
     }
 
     /// The light or dark card every app has.

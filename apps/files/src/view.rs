@@ -15,7 +15,7 @@ use windows::core::Result;
 use crate::archive::{self, INSIDE};
 use crate::colours;
 use crate::dialogs::Kind;
-use crate::facts::Bit;
+use crate::facts::{Bit, Sum256};
 use crate::icons::Key;
 use crate::listing::{Column, HIDDEN};
 use crate::settings;
@@ -116,6 +116,7 @@ impl Files {
             return Ok(());
         }
         let (d, t) = (c.dpi, c.theme);
+        self.way = self.preferences.way(self.tab().place.folder());
         let bottom = if self.pick.is_some() { PICK } else { 8.0 };
         let content = rect(SIDE * d, (TITLE + BAR) * d, c.width - 8.0 * d, c.height - bottom * d);
         c.round_box(content, 12.0, t.surface, 1.0);
@@ -138,6 +139,7 @@ impl Files {
             self.list(c, content)?;
         }
         self.drop_glow(c);
+        self.suggestions(c)?;
         if self.keys {
             c.list(KEYS, 190.0)?;
         }
@@ -338,7 +340,16 @@ impl Files {
         let top = room.bottom - 34.0 * d;
         let left = self.word_button(c, room.right, top, "Close", true, Hit::CloseCard)?;
         if first.attributes & INSIDE == 0 && first.deleted.is_none() && facts.items.len() == 1 {
-            self.word_button(c, left - 8.0 * d, top, "Windows’ properties", false, Hit::WindowsProperties)?;
+            let left =
+                self.word_button(c, left - 8.0 * d, top, "Windows’ properties", false, Hit::WindowsProperties)?;
+            if facts.one_file().is_some() {
+                let words = match facts.checksum {
+                    Sum256::No => "Checksum",
+                    Sum256::Counting => "Counting…",
+                    Sum256::Is(_) => "Copy it",
+                };
+                self.word_button(c, left - 8.0 * d, top, words, false, Hit::Checksum)?;
+            }
         }
         Ok(())
     }
@@ -519,7 +530,7 @@ impl Files {
             x += 38.0 * d;
         }
         let mut right = c.width - 10.0 * d;
-        let view = if self.preferences.large { "\u{E8FD}" } else { "\u{E80A}" };
+        let view = if self.way.large { "\u{E8FD}" } else { "\u{E80A}" };
         for (symbol, hit) in [("\u{E713}", Hit::Settings), (view, Hit::View), ("\u{E8A1}", Hit::Preview)] {
             self.button(c, rect(right - 36.0 * d, top, right, bottom), symbol, true, hit)?;
             right -= 38.0 * d;
@@ -552,6 +563,34 @@ impl Files {
             return field.draw(c, self.layout.address, 13.0, true, "A folder");
         }
         self.crumbs(c, address)
+    }
+
+    /// Folders that go on with the address being typed, below it.
+    fn suggestions(&mut self, c: &Canvas) -> Result<()> {
+        let (d, t) = (c.dpi, c.theme);
+        if !matches!(self.editing, Editing::Address(_)) || self.suggested.is_empty() {
+            return Ok(());
+        }
+        let (field, height) = (self.layout.address, 32.0 * d);
+        let (left, top) = (field.left - 12.0 * d, field.bottom + 4.0 * d);
+        let all = self.suggested.len() as f32 * height + 12.0 * d;
+        let area = rect(left, top, field.right + 10.0 * d, top + all);
+        c.round_box(area, 10.0, t.raised, 1.0);
+        c.outline(area, 10.0, t.line);
+        self.spots.push((area, Hit::Card));
+        for (i, path) in self.suggested.clone().iter().enumerate() {
+            let y = area.top + 6.0 * d + i as f32 * height;
+            let line = rect(area.left + 6.0 * d, y, area.right - 6.0 * d, y + height);
+            let hit = Hit::Suggested(i);
+            if self.suggested_at == Some(i) || self.hot.as_ref() == Some(&hit) {
+                c.round_box(line, 7.0, t.accent, if self.suggested_at == Some(i) { 0.35 } else { 0.18 });
+            }
+            c.symbol("\u{E8B7}", rect(line.left, y, line.left + 30.0 * d, line.bottom), 13.0, t.tint(Tint::Yellow))?;
+            let words = rect(line.left + 34.0 * d, y, line.right - 8.0 * d, line.bottom);
+            c.line_in(&path.to_string_lossy(), words, 13.0, false, Align::Left, t.text)?;
+            self.spots.push((line, hit));
+        }
+        Ok(())
     }
 
     /// The folders on the way here, from the right: the nearest ones matter most.
@@ -594,7 +633,13 @@ impl Files {
             self.spots.push((area, hit));
             x += width;
             if i > 0 {
-                c.symbol("\u{E76C}", rect(x, address.top, x + 16.0 * d, address.bottom), 8.0, t.dim)?;
+                // the other folders in this one
+                let arrow = rect(x, address.top + 4.0 * d, x + 16.0 * d, address.bottom - 4.0 * d);
+                let hit = Hit::Below(parts[i].1.clone());
+                let hot = self.hot.as_ref() == Some(&hit);
+                c.round_box(arrow, 5.0, t.raised, c.fade("below", arrow, hot));
+                c.symbol("\u{E76C}", arrow, 8.0, if hot { t.text } else { t.dim })?;
+                self.spots.push((arrow, hit));
                 x += 16.0 * d;
             }
         }
@@ -759,13 +804,13 @@ impl Files {
         } else if self.tab().in_bin() {
             top = self.bin_bar(c, area)?;
         }
-        let large = self.preferences.large && !self.tab().searching();
+        let large = self.way.large && !self.tab().searching();
         let columns = self.columns(area, d);
         if !large {
             let sorted = if self.tab().searching() {
                 self.tab().search_sort
             } else {
-                Some((self.preferences.sort, self.preferences.descending))
+                Some((self.way.sort, self.way.descending))
             };
             let title = if self.tab().in_bin() { Column::title_in_bin } else { Column::title };
             for (column, left, right) in &columns {

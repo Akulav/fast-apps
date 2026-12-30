@@ -450,3 +450,25 @@ pub fn change(path: &Path, change: &Change, job: &Arc<Job>) -> Res<Vec<String>> 
     }
     Ok(made)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `FAST_FILES_PACK=<folder> cargo test -p fast-files --release -- packs_quickly --nocapture --ignored`
+    #[test]
+    #[ignore = "measures"]
+    fn packs_quickly() {
+        let Some(folder) = std::env::var_os("FAST_FILES_PACK").map(PathBuf::from) else { return };
+        let into = std::env::temp_dir();
+        // the first one also reads the files for the first time
+        for (format, end, _) in [Format::ALL[0]].into_iter().chain(Format::ALL) {
+            let start = std::time::Instant::now();
+            let name = pack(std::slice::from_ref(&folder), &into, format, &Job::silent()).unwrap();
+            let took = start.elapsed();
+            let size = std::fs::metadata(into.join(&name)).unwrap().len();
+            println!("{end}: {:.0} ms, {size} bytes", took.as_secs_f64() * 1000.0);
+            std::fs::remove_file(into.join(name)).unwrap();
+        }
+    }
+}

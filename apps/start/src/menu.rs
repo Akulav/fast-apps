@@ -25,7 +25,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Pictures};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{GUID, Result, w};
+use windows::core::{GUID, Result};
 
 use crate::hooks::{self, Heard};
 use crate::power::{self, Power};
@@ -293,7 +293,7 @@ fn place(taskbar: Option<RECT>, button: Option<RECT>) -> RECT {
         let near = button.or(taskbar);
         let screen = match near {
             Some(n) => MonitorFromRect(&n, MONITOR_DEFAULTTONEAREST),
-            None => MonitorFromPoint(at, MONITOR_DEFAULTTOPRIMARY),
+            None => MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST),
         };
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(screen, &mut info);
@@ -307,7 +307,8 @@ fn area(screen: RECT, work: RECT, button: Option<RECT>, d: f32) -> RECT {
     let (shadow, gap) = ((SHADOW * d) as i32, (8.0 * d) as i32);
     let width = ((WIDTH + 2.0 * SHADOW) * d) as i32;
     // a taskbar that hides itself takes nothing from the work area: stay above its button
-    let button = button.unwrap_or(RECT { bottom: screen.bottom, top: work.bottom, left: 0, right: 0 });
+    let button =
+        button.unwrap_or(RECT { left: screen.left, right: screen.left, top: work.bottom, bottom: screen.bottom });
     let at_top = button.bottom <= (screen.top + screen.bottom) / 2 && button.bottom - button.top < 200;
     let (top, bottom) = if at_top {
         (work.top.max(button.bottom), work.bottom)
@@ -422,11 +423,8 @@ impl Menu {
         self.arrange();
         self.refresh(cx);
         cx.later(move |hwnd| {
-            let taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.ok();
-            let mut bar = RECT::default();
-            let bar = taskbar.filter(|t| unsafe { GetWindowRect(*t, &mut bar) }.is_ok()).map(|_| bar);
-            let button = button.or_else(|| taskbar.and_then(hooks::start_button));
-            window::show_popup(hwnd, place(bar, button));
+            let (bar, start) = if button.is_some() { (None, None) } else { hooks::at_the_mouse() };
+            window::show_popup(hwnd, place(bar, button.or(start)));
         });
     }
 
@@ -1335,6 +1333,9 @@ mod tests {
         // in the middle, as Windows 11 has it
         let at = area(screen, work, Some(r(1100, 1390, 1160, 1440)), 1.25);
         assert_eq!(at.left + at.right, 2560);
+        // a screen to the left of the main one, which has no taskbar of its own
+        let at = area(r(-2560, 6, 0, 1446), r(-2560, 6, 0, 1446), None, 1.0);
+        assert_eq!((at.left, at.bottom), (-2560 - 18 + 8, 1446 + 18 - 8));
         // a taskbar that hides itself, and one at the top
         assert_eq!(area(screen, screen, Some(r(0, 1390, 60, 1440)), 1.0).bottom, 1390 + 18 - 8);
         assert!(area(screen, r(0, 50, 2560, 1440), Some(r(0, 0, 60, 50)), 1.0).top >= 50 - 18 - 15);

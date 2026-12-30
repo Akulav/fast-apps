@@ -55,6 +55,8 @@ pub struct Process {
     /// It has a window: the title of the first one.
     pub window: Option<Arc<str>>,
     pub hung: bool,
+    /// That window.
+    pub handle: isize,
     /// The names of the services in it.
     pub services: Arc<str>,
     /// None until they are read.
@@ -113,10 +115,13 @@ pub struct Processes {
     titles: HashMap<String, String>,
 }
 
-/// The windows a person sees: whose they are, their titles, and if they still answer.
-fn windows() -> HashMap<u32, (Arc<str>, bool)> {
+/// The title of a window, whether it still answers, and the window itself.
+type Window = (Arc<str>, bool, isize);
+
+/// The windows a person sees, by whose they are. The one on top stands for the others.
+fn windows() -> HashMap<u32, Window> {
     unsafe extern "system" fn look(window: HWND, l: LPARAM) -> BOOL {
-        let found = unsafe { &mut *(l.0 as *mut HashMap<u32, (Arc<str>, bool)>) };
+        let found = unsafe { &mut *(l.0 as *mut HashMap<u32, Window>) };
         unsafe {
             let owned = GetWindow(window, GW_OWNER).is_ok_and(|o| !o.is_invalid());
             let style = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
@@ -148,7 +153,8 @@ fn windows() -> HashMap<u32, (Arc<str>, bool)> {
                 GetWindowThreadProcessId(inner, Some(&mut id));
             }
             let hung = IsHungAppWindow(window).as_bool();
-            let entry = found.entry(id).or_insert_with(|| (String::from_utf16_lossy(&title[..length]).into(), hung));
+            let new = || (String::from_utf16_lossy(&title[..length]).into(), hung, window.0 as isize);
+            let entry = found.entry(id).or_insert_with(new);
             entry.1 |= hung;
         }
         true.into()
@@ -317,6 +323,7 @@ impl Processes {
                 suspended,
                 window: window.map(|w| w.0.clone()),
                 hung: window.is_some_and(|w| w.1),
+                handle: window.map_or(0, |w| w.2),
                 services: services.get(&id.0).unwrap_or(&nothing).clone(),
                 facts: facts.get(&id).cloned(),
                 ..Default::default()

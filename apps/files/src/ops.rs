@@ -66,7 +66,32 @@ pub fn numbered(file: &Path, stem: &str, number: usize) -> String {
 
 /// How to take an operation back.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Undo(pub Vec<(PathBuf, PathBuf)>);
+pub enum Undo {
+    /// From where, and to where.
+    Moved(Vec<(PathBuf, PathBuf)>),
+    /// Into the recycle bin, from here.
+    Deleted(Vec<PathBuf>),
+    /// Out of the recycle bin again.
+    Restored(Vec<PathBuf>),
+}
+
+impl Undo {
+    /// The files as they will be called when it is taken back.
+    pub fn files(&self) -> Vec<PathBuf> {
+        match self {
+            Undo::Moved(pairs) => pairs.iter().map(|p| p.0.clone()).collect(),
+            Undo::Deleted(files) | Undo::Restored(files) => files.clone(),
+        }
+    }
+
+    pub fn doing(&self) -> &'static str {
+        match self {
+            Undo::Moved(_) => "Moving back",
+            Undo::Deleted(_) => "Restoring",
+            Undo::Restored(_) => "Deleting",
+        }
+    }
+}
 
 fn item(path: &Path) -> Result<IShellItem> {
     unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) }
@@ -156,22 +181,68 @@ pub fn run(owner: HWND, op: &Op, shown: Option<&Arc<Transfer>>) -> std::result::
     let moved = |files: &[PathBuf], target: &dyn Fn(&Path) -> Option<PathBuf>| {
         let pairs = files.iter().filter_map(|f| Some((f.clone(), target(f)?)));
         let pairs: Vec<_> = pairs.filter(|(from, to)| !from.exists() && to.exists()).collect();
-        (!pairs.is_empty()).then_some(Undo(pairs))
+        (!pairs.is_empty()).then_some(Undo::Moved(pairs))
     };
     Ok(match op {
         Op::Move { files, to } => moved(files, &|f| Some(to.join(f.file_name()?))),
         Op::Rename { file, name } => moved(std::slice::from_ref(file), &|f| Some(f.with_file_name(name))),
         Op::RenameAll { .. } => {
             let pairs: Vec<_> = renamed.into_iter().filter(|(from, to)| !from.exists() && to.exists()).collect();
-            (!pairs.is_empty()).then_some(Undo(pairs))
+            (!pairs.is_empty()).then_some(Undo::Moved(pairs))
+        }
+        Op::Delete { files, forever: false } => {
+            let gone: Vec<_> = files.iter().filter(|f| !f.exists()).cloned().collect();
+            (!gone.is_empty()).then_some(Undo::Deleted(gone))
         }
         _ => None,
     })
 }
 
-/// Moves files back to where they were, never over another file. Those that can't go back don't hold up the others:
-/// they are returned with the reason, so that it can be tried again.
-pub fn undo(undo: &Undo, shown: &Arc<Transfer>) -> std::result::Result<(), (String, Undo)> {
+/// Takes something back, and returns how to do it again. Nothing is ever put over another file. What can't go back
+/// doesn't hold up the others: it is returned with the reason, so that it can be tried again.
+pub fn undo(owner: HWND, undo: &Undo, shown: &Arc<Transfer>) -> std::result::Result<Option<Undo>, (String, Undo)> {
+    match undo {
+        Undo::Moved(pairs) => move_back(pairs, shown),
+        Undo::Deleted(files) => restore(owner, files),
+        Undo::Restored(files) => {
+            let op = Op::Delete { files: files.clone(), forever: false };
+            run(owner, &op, Some(shown)).map_err(|why| (why, undo.clone()))
+        }
+    }
+}
+
+/// Files from the recycle bin to where they were. The same path may have been deleted more than once: the last one is
+/// meant.
+fn restore(owner: HWND, files: &[PathBuf]) -> std::result::Result<Option<Undo>, (String, Undo)> {
+    let (mut why, mut left, mut back) = (None, Vec::new(), Vec::new());
+    let deleted = crate::bin::list();
+    for file in files {
+        let was =
+            |i: &&crate::listing::Item| i.folder_path.join(&i.name).as_os_str().eq_ignore_ascii_case(file.as_os_str());
+        match deleted.iter().filter(was).max_by_key(|i| i.modified) {
+            _ if file.exists() => {
+                why.get_or_insert(format!("{} exists again, so nothing was put over it.", file.display()));
+                left.push(file.clone());
+            }
+            Some(item) => back.push((file.clone(), item.path())),
+            None => drop(why.get_or_insert(format!("{} is no longer in the recycle bin.", file.display()))),
+        }
+    }
+    let places: Vec<PathBuf> = back.iter().map(|b| b.1.clone()).collect();
+    if !places.is_empty()
+        && let Err(e) = crate::bin::run(owner, &places, crate::bin::Verb::Restore)
+    {
+        why.get_or_insert(e);
+    }
+    let (here, not): (Vec<_>, Vec<_>) = back.into_iter().map(|b| b.0).partition(|f| f.exists());
+    left.extend(not);
+    match why {
+        Some(why) => Err((why, Undo::Deleted(left))),
+        None => Ok((!here.is_empty()).then_some(Undo::Restored(here))),
+    }
+}
+
+fn move_back(pairs: &[(PathBuf, PathBuf)], shown: &Arc<Transfer>) -> std::result::Result<Option<Undo>, (String, Undo)> {
     let back = |from: &Path, to: &Path| {
         if from.exists() {
             return Err(format!("{} exists again, so nothing was moved over it.", from.display()));
@@ -184,13 +255,14 @@ pub fn undo(undo: &Undo, shown: &Arc<Transfer>) -> std::result::Result<(), (Stri
         run(HWND::default(), &Op::Move { files: vec![to.into()], to: home.into() }, Some(shown)).map(drop)
     };
     let (mut why, mut left) = (None, Vec::new());
-    for (from, to) in &undo.0 {
+    for (from, to) in pairs {
         if let Err(e) = back(from, to) {
             why.get_or_insert(e);
             left.push((from.clone(), to.clone()));
         }
     }
-    why.map_or(Ok(()), |why| Err((why, Undo(left))))
+    let again = || Undo::Moved(pairs.iter().map(|(from, to)| (to.clone(), from.clone())).collect());
+    why.map_or_else(|| Ok(Some(again())), |why| Err((why, Undo::Moved(left))))
 }
 
 /// Unlike `std::fs::rename` never over a file that is there.
@@ -808,7 +880,7 @@ mod tests {
             let shown = Transfer::of(&op, || ());
             run(HWND::default(), &op, shown.as_ref()).unwrap()
         };
-        let undo = |u: &Undo| undo(u, &Transfer::back(&[], || ()));
+        let undo = |u: &Undo| undo(HWND::default(), u, &Transfer::back("", &[], || ()));
         assert_eq!(free_name(&top, "New folder", ""), "New folder");
         go(Op::NewFolder { inside: top.clone(), name: "New folder".into() });
         assert_eq!(free_name(&top, "New folder", ""), "New folder (2)");
@@ -833,11 +905,23 @@ mod tests {
         let both = go(both).unwrap();
         std::fs::write(folder.join("c.md"), "new").unwrap();
         let left = undo(&both).unwrap_err().1;
-        assert_eq!(left.0, [(folder.join("c.md"), top.join("c.md"))]);
+        assert_eq!(left, Undo::Moved(vec![(folder.join("c.md"), top.join("c.md"))]));
         assert_eq!(std::fs::read_to_string(folder.join("c.md")).unwrap(), "new");
         assert!(folder.join("d.md").exists() && rename(&top.join("c.md"), &folder.join("c.md")).is_err());
         std::fs::remove_file(folder.join("c.md")).unwrap();
-        undo(&left).unwrap();
+        // back, and once more there and back
+        let again = undo(&left).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join("c.md")).unwrap(), "c");
+        let back = undo(&again).unwrap().unwrap();
+        assert!(top.join("c.md").exists() && back == left);
+        undo(&back).unwrap();
+        // out of the recycle bin, but not over what is there by now
+        let gone = go(Op::Delete { files: vec![folder.join("c.md")], forever: false }).unwrap();
+        assert_eq!(gone, Undo::Deleted(vec![folder.join("c.md")]));
+        std::fs::write(folder.join("c.md"), "new").unwrap();
+        assert_eq!(undo(&gone).unwrap_err().1, gone);
+        std::fs::remove_file(folder.join("c.md")).unwrap();
+        assert_eq!(undo(&gone).unwrap(), Some(Undo::Restored(vec![folder.join("c.md")])));
         assert_eq!(std::fs::read_to_string(folder.join("c.md")).unwrap(), "c");
         go(Op::NewFile { inside: top.clone(), name: "n.txt".into() });
         assert!(run(HWND::default(), &Op::NewFile { inside: top.clone(), name: "n.txt".into() }, None).is_err());

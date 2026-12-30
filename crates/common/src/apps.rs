@@ -54,6 +54,21 @@ pub const START: App = App {
     exe: "fast-start.exe",
     what: "A Start menu like it used to be, with a search that knows your apps.",
 };
+pub const LEFTOVERS: App = App {
+    name: "Fast Leftovers",
+    exe: "fast-leftovers.exe",
+    what: "Finds what uninstalled apps left behind, in folders and in the registry.",
+};
+pub const REGISTRY: App = App {
+    name: "Fast Registry",
+    exe: "fast-registry.exe",
+    what: "A registry explorer with search, an address bar and undo.",
+};
+pub const TASKBAR: App = App {
+    name: "Fast Taskbar",
+    exe: "fast-taskbar.exe",
+    what: "A clean taskbar: your windows, the time, and nothing else.",
+};
 
 impl App {
     /// Where it is, if it is installed.

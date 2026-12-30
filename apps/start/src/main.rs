@@ -14,7 +14,7 @@ use fast_common::page::{self, Page, Spot, TabItem};
 use fast_common::resident::MENU as RESIDENT;
 use fast_common::theme::Choice;
 use fast_common::window::{self, App, Button, Cx, Event, Key, Options, TITLE};
-use fast_common::{apps, registry, shell, update};
+use fast_common::{apps, settings, shell, update};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::Result;
 
@@ -25,20 +25,20 @@ const MENU: &str = "Fast Start Menu";
 
 /// Should Ctrl+Shift+Esc open Fast Task Manager?
 pub fn wants_tasks() -> bool {
-    registry::read_flag(KEY, "Tasks", false) && apps::TASKS.path().is_some()
+    settings::START_TASKS.on() && apps::TASKS.path().is_some()
 }
 
 pub fn wants_files() -> bool {
-    registry::read_flag(KEY, "Files", true)
+    settings::START_FILES.on()
 }
 
 /// Should Windows' own menu and search be ended, and ours open in its place however Start is opened?
 pub fn replaces() -> bool {
-    registry::read_flag(KEY, "Replace", true)
+    settings::START_REPLACES.on()
 }
 
 fn is_on() -> bool {
-    registry::read_flag(KEY, "On", false)
+    settings::START_ON.on()
 }
 
 /// Starts or ends the menu, whichever the user wants by now. One after the other: two quick clicks must not overtake
@@ -89,18 +89,18 @@ impl Settings {
             Hit::Tab(tab) => (self.tab, self.hot) = (tab, None),
             Hit::On => {
                 let on = !is_on();
-                registry::write_number(KEY, "On", on as u32); // shows it at once
+                settings::START_ON.write(on as u32); // shows it at once
                 cx.poster.run(|| follow(false));
             }
             Hit::Replace => {
-                registry::write_number(KEY, "Replace", !replaces() as u32);
+                settings::START_REPLACES.write(!replaces() as u32);
                 if is_on() {
                     cx.poster.run(|| follow(true));
                 }
             }
-            Hit::Files => registry::write_number(KEY, "Files", !wants_files() as u32),
+            Hit::Files => settings::START_FILES.write(!wants_files() as u32),
             Hit::Tasks => {
-                registry::write_number(KEY, "Tasks", !wants_tasks() as u32);
+                settings::START_TASKS.write(!wants_tasks() as u32);
                 if is_on() {
                     // it reads this when it starts
                     cx.poster.run(|| follow(true));
@@ -140,32 +140,11 @@ impl App for Settings {
         match self.tab {
             Tab::Settings => {
                 p.title("Settings")?;
-                p.switch(
-                    "The Windows key opens Fast Start",
-                    "And so does the Start button. Nothing in Windows is changed: turn this off and everything is as before.",
-                    is_on(),
-                    Hit::On,
-                )?;
-                p.switch(
-                    "Do without Windows’ own Start menu and search",
-                    "Ends both, so that they take no memory, and Fast Start opens with Ctrl, Shift and Ctrl+Esc too. When \
-                     this is off, Shift with the key or the button, or Ctrl+Esc, opens Windows’ own menu.",
-                    replaces(),
-                    Hit::Replace,
-                )?;
-                p.switch(
-                    "Files in the search",
-                    "Below apps and settings. Needs the Fast Search service.",
-                    wants_files(),
-                    Hit::Files,
-                )?;
+                p.setting(&settings::START_ON, is_on() as u32, |_| Hit::On)?;
+                p.setting(&settings::START_REPLACES, replaces() as u32, |_| Hit::Replace)?;
+                p.setting(&settings::START_FILES, wants_files() as u32, |_| Hit::Files)?;
                 if apps::TASKS.path().is_some() {
-                    p.switch(
-                        "Ctrl+Shift+Esc opens Fast Task Manager",
-                        "Instead of Windows’ own, for as long as Fast Start is on.",
-                        wants_tasks(),
-                        Hit::Tasks,
-                    )?;
+                    p.setting(&settings::START_TASKS, wants_tasks() as u32, |_| Hit::Tasks)?;
                 }
                 p.theme(Hit::Theme)?;
                 p.card(
@@ -234,6 +213,8 @@ fn main() {
         }
         "--time" => menu::run("Fast Start Test", Mode::Time),
         "--look" => menu::run("Fast Start Test", Mode::Look),
+        // the launcher changed a setting
+        "--follow" => return follow(true),
         // called by the uninstaller and by the launcher
         "--quit" => return RESIDENT.quit(),
         _ => {}

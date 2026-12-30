@@ -94,6 +94,30 @@ fn follow_mut<'a>(top: &'a mut Node, steps: &[String]) -> Option<&'a mut Node> {
     steps.iter().try_fold(top, |node, step| node.children.iter_mut().find(|c| c.name == *step))
 }
 
+/// The largest files somewhere below a folder, the largest first: the steps to each, and its size.
+pub fn largest(top: &Node, most: usize) -> Vec<(Vec<String>, u64)> {
+    // what is already sure to be among them
+    let mut found: Vec<(Vec<&str>, u64)> = Vec::new();
+    let mut waiting: Vec<(Vec<&str>, &Node)> = vec![(Vec::new(), top)];
+    while let Some((steps, folder)) = waiting.pop() {
+        for child in &folder.children {
+            // the children are sorted: what follows is smaller still
+            if found.len() == most && found.last().is_some_and(|f| child.size <= f.1) {
+                break;
+            }
+            let steps: Vec<&str> = steps.iter().copied().chain([child.name.as_str()]).collect();
+            if child.folder {
+                waiting.push((steps, child));
+            } else {
+                let at = found.partition_point(|f| f.1 >= child.size);
+                found.insert(at, (steps, child.size));
+                found.truncate(most);
+            }
+        }
+    }
+    found.into_iter().map(|(steps, size)| (steps.into_iter().map(String::from).collect(), size)).collect()
+}
+
 /// Puts newer knowledge about a folder in its place. The folders above keep their sizes in step.
 pub fn replace(top: &mut Node, steps: &[String], mut with: Node) {
     let Some(old) = follow(top, steps) else { return };
@@ -187,6 +211,16 @@ mod tests {
         let inner =
             Node { name: "b".into(), folder: true, size: 30, files: 2, children: vec![file("x", 20), file("y", 10)] };
         Node { name: "C:\\".into(), folder: true, size: 80, files: 3, children: vec![file("a", 50), inner] }
+    }
+
+    #[test]
+    fn the_largest_files() {
+        let mut top = some_tree();
+        top.children[1].children.insert(0, file("z", 50));
+        let names = |most| largest(&top, most).into_iter().map(|f| f.0.join("/")).collect::<Vec<_>>();
+        assert_eq!(names(9), ["a", "b/z", "b/x", "b/y"]);
+        assert_eq!(names(3), ["a", "b/z", "b/x"]);
+        assert!(largest(&Node::default(), 3).is_empty());
     }
 
     #[test]

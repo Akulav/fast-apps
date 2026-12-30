@@ -31,6 +31,7 @@ pub struct Facts {
     pub hidden: Option<bool>,
     pub switches: bool,
     pub counting: bool,
+    pub checksum: Sum256,
 }
 
 #[derive(Default)]
@@ -300,6 +301,15 @@ pub fn set(items: &mut [Item], bit: Bit, on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the checksum of a file stands: not asked for, being counted, or there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Sum256 {
+    #[default]
+    No,
+    Counting,
+    Is(String),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Bit {
     ReadOnly,
@@ -307,6 +317,23 @@ pub enum Bit {
 }
 
 impl Facts {
+    /// The one file a checksum can be made of.
+    pub fn one_file(&self) -> Option<PathBuf> {
+        let [one] = self.items.as_slice() else { return None };
+        (!one.folder && one.deleted.is_none() && one.attributes & archive::INSIDE == 0).then(|| one.path())
+    }
+
+    /// The checksum has two rows of its own, and one more if there is another on the clipboard to compare it with.
+    pub fn show_checksum(&mut self, sum: String, copied: Option<String>) {
+        self.rows.push(("SHA-256", sum[..32].into()));
+        self.rows.push(("", sum[32..].into()));
+        if let Some(copied) = copied {
+            let same = if copied == sum { "Yes, this is the file" } else { "No, this is another file" };
+            self.rows.push(("As copied", same.into()));
+        }
+        self.checksum = Sum256::Is(sum);
+    }
+
     /// After a switch was pressed.
     pub fn look_again(&mut self) {
         (self.read_only, self.hidden) = (switch(&self.items, READ_ONLY), switch(&self.items, HIDDEN));

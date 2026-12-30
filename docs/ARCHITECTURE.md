@@ -1,10 +1,10 @@
 # How it works, and why
 
-One Rust workspace: a shared library and ten programs. No UI framework, no web view, no runtime to install.
+One Rust workspace: a shared library, the recovery engine and thirteen programs. No UI framework, no web view, no runtime to install.
 
 This page explains each part twice: what it does, and why it does it that way. The *why* is what to read before changing something: most of what looks odd in the code is there because the obvious way was slower, or went wrong.
 
-**Contents:** [Decisions](#the-decisions-behind-it) · [What all apps share](#shared) · [Launcher](#the-launcher) · [Files](#fast-files) · [Disk Space](#fast-disk-space) · [File Recovery](#fast-file-recovery) · [Disk Eraser](#fast-disk-eraser) · [Task Manager](#fast-task-manager) · [Start](#fast-start) · [Video Viewer](#fast-video-viewer) · [Photo Viewer](#fast-photo-viewer) · [Search](SEARCH.md) · [Checking a change](#checking-a-change)
+**Contents:** [Decisions](#the-decisions-behind-it) · [What all apps share](#shared) · [Launcher](#the-launcher) · [Files](#fast-files) · [Disk Space](#fast-disk-space) · [File Recovery](#fast-file-recovery) · [Disk Eraser](#fast-disk-eraser) · [Task Manager](#fast-task-manager) · [Start](#fast-start) · [Taskbar](#fast-taskbar) · [Leftovers](#fast-leftovers) · [Registry](#fast-registry) · [Video Viewer](#fast-video-viewer) · [Photo Viewer](#fast-photo-viewer) · [Search](SEARCH.md) · [Checking a change](#checking-a-change)
 
 ## The decisions behind it
 
@@ -31,6 +31,9 @@ This page explains each part twice: what it does, and why it does it that way. T
 | [`apps/eraser`](../apps/eraser/src) | `fast-disk-eraser.exe` | Fast Disk Eraser |
 | [`apps/task-manager`](../apps/task-manager/src) | `fast-task-manager.exe` | Fast Task Manager |
 | [`apps/start`](../apps/start/src) | `fast-start.exe` | Fast Start |
+| [`apps/taskbar`](../apps/taskbar/src) | `fast-taskbar.exe` | Fast Taskbar |
+| [`apps/leftovers`](../apps/leftovers/src) | `fast-leftovers.exe` | Fast Leftovers |
+| [`apps/registry`](../apps/registry/src) | `fast-registry.exe` | Fast Registry |
 | [`apps/search`](../apps/search/src) | `fast-search.exe` | The index, its service and a command line: [SEARCH.md](SEARCH.md) |
 
 The programs sit next to each other in one folder and find each other there. Each works without the others.
@@ -52,6 +55,8 @@ The programs sit next to each other in one folder and find each other there. Eac
 | `update.rs` | Finding, checking and installing a newer version |
 | `pictures.rs` | Icons of apps, loaded on a thread of their own |
 | `resident.rs` | The parts that stay in the background: starting, finding and ending them |
+| `settings.rs` | The settings of all apps in one list, for the apps and for the launcher |
+| `hive.rs` | The whole registry, for the apps that work on it: reading, changing, `.reg` files |
 | `shell.rs`, `registry.rs`, `apps.rs` | Clipboard, recycle bin, drives; settings; the other apps |
 
 An app implements `window::App`: `draw` puts everything on the canvas, `event` changes its state and asks to be drawn again. There are no widgets to keep in step: what is drawn also says where it can be clicked (`page::Spot`).
@@ -80,6 +85,7 @@ An app implements `window::App`: `draw` puts everything on the canvas, `event` c
 
 - **Text.** Laying out a line takes longer than anything else in a picture, and most lines are the same in the next one. The canvas keeps them, and drops those that the last picture didn't need only once the picture is done: dropping them in between would throw away what the same picture still uses.
 - **Order of names** (`shell::sort_by_name`). "a2" comes before "a10", as in Explorer. Explorer's own comparison can say that A comes before B, B before C and C before A, and a sort that relies on it may end the program. So each name gets a key from Windows first, and the keys are compared: a clear order, and quicker, because each name is worked out once instead of at every comparison.
+- **While something moves** each picture waits for the screen. Some graphics drivers are set not to wait, as many players have it; then the canvas waits for Windows itself, or it would draw a thousand pictures a second.
 - **The clipboard** belongs to one program at a time, and programs that keep a history open it right after every change. So opening it is tried again for a moment before giving up.
 - **Mouse wheels and touchpads.** A touchpad sends many small parts of a notch. `scroll::Wheel` adds them up, so that both move a list equally far.
 - **A new graphics driver** makes everything on the graphics card invalid. The program then opens itself again in the same place instead of trying to repair a window that can't be drawn.
@@ -96,7 +102,9 @@ System, Light or Dark, one choice for all apps (`Theme` in the registry). A chan
 
 ### Settings
 
-In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Video Viewer`, `Fast Files`, `Fast Disk Space`, `Fast File Recovery`, `Fast Disk Eraser`, `Fast Task Manager`, `Fast Start`. The uninstaller removes them, and the searches in `%LOCALAPPDATA%\Akulav\Fast File Recovery`.
+In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Video Viewer`, `Fast Files`, `Fast Disk Space`, `Fast File Recovery`, `Fast Disk Eraser`, `Fast Task Manager`, `Fast Start`, `Fast Taskbar`, `Fast Leftovers`, `Fast Registry`. The uninstaller removes them, and what is kept in `%LOCALAPPDATA%\Akulav`: searches of Fast File Recovery, and copies of keys that Fast Leftovers and Fast Registry deleted.
+
+The simple ones stand in `settings.rs`, once: the app's own settings page and the launcher's show the same entry. A change made in the launcher is announced to all windows (`Event::Settings`); what has no window is started with `--follow`. The launcher needs no app to be open for it, and no app needs the launcher. This saves no memory, as a settings page isn't there before it is opened; it saves looking for it.
 
 ### Updates
 
@@ -116,7 +124,7 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 | `remove.rs` | Taking one app off the PC |
 
 - **The tray icon** is `fast-apps.exe --tray`, started with Windows if you like. It opens no graphics device, asks the service how it is only every few seconds, and takes 2 to 3 MB.
-- **Remove** closes the app, deletes its program, its shortcut, its settings and what it told Windows about itself, and notes in the setup's own list that it is not wanted, so that an update doesn't bring it back. Fast Files gives Explorer its place back first, and other programs their Open and Save windows; Fast Start ends; Fast Search takes the service along. **Get** brings an app back.
+- **Remove** closes the app, deletes its program, its shortcut, its settings and what it told Windows about itself, and notes in the setup's own list that it is not wanted, so that an update doesn't bring it back. Fast Files gives Explorer its place back first, and other programs their Open and Save windows; Fast Start ends; Fast Taskbar shows Windows' own again; Fast Search takes the service along. **Get** brings an app back.
 
 ## Fast Files
 
@@ -239,6 +247,50 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 - Why that thread does nothing else: every key and every movement of the mouse waits for it, in all programs. One that is too slow is thrown out by Windows without a word.
 - Windows keeps its own Start menu and search window in memory even if nobody opens them. Explorer starts each again when it is ended, but lets it be after about six times, though it can come back hours later. So they are ended until they stay away, and looked for again when another window comes to the front, once a minute at most: a clock would cost something while nobody uses the PC. One that is in front is in use and left alone.
 - Nothing of Windows is replaced or changed, so ending the program is all it takes to have the old menu back.
+- With several screens the key opens it where the mouse is: which screen somebody looks at can't be known, and this is the best guess.
+
+## Fast Taskbar
+
+| File | What it does |
+| --- | --- |
+| `main.rs` | The settings window, `--bar`, `--guard`, `--follow`, `--quit` |
+| `watch.rs` | A thread that knows the windows, and where Windows' own taskbars are |
+| `bar.rs` | The bar, one for each screen |
+| `own.rs` | Hiding Windows' own taskbars and showing them again |
+| `pins.rs`, `status.rs`, `tip.rs` | Pinned apps; volume, network, battery, language; the names above the icons |
+
+- **Windows' own are hidden, not removed.** Explorer keeps the room for them, so other windows end where they did, and the icons next to the clock go on working: the arrow shows the real ones.
+- **They must come back whatever happens.** A second process (`--guard`) sleeps until the first ends, and shows them. That works even when the first is killed.
+- It lies exactly on Windows' own, so it needs no agreement with Windows about the edge of the screen, which would be left over after a crash.
+- It saves no memory: Explorer's taskbar stays loaded. It is there for looks and calm.
+- It tells Fast Start where its button is with a property on its window (`FastStartButton`).
+
+## Fast Leftovers
+
+| File | What it does |
+| --- | --- |
+| `scan.rs` | Finds what is left. It only looks |
+| `clean.rs` | Takes away what was ticked, and puts it back |
+| `main.rs` | The window |
+
+- **No list of known apps.** It would be old the day it is made. What is found either names a program that isn't there (*sure*), or belongs to no installed app and hasn't been touched for 90 days (*maybe*).
+- **Nothing is ticked**, and there is no "clean everything": a cleaner that is wrong once has cost more than it ever saved.
+- `clean.rs` only takes what lies directly in the places that `scan.rs` looks at, whatever it is told. Files go to the recycle bin. Keys are written into a file first, and if that fails, nothing is deleted.
+- Names of Windows, of drivers and of parts that apps share are never suggested (`NEVER`).
+
+## Fast Registry
+
+| File | What it does |
+| --- | --- |
+| `change.rs` | Every change, and the opposite of it |
+| `data.rs` | Values as people read them, as they are edited, and back |
+| `find.rs` | The search |
+| `main.rs`, `view.rs` | The window |
+
+- **Undoing is a change like any other**, only the opposite. Each looks first if things are still as they were left, so undoing never writes over what another program did meanwhile.
+- **Editing loses nothing.** A text without its zero at the end, or a list with an empty line in it, can't be shown as a text and saved the same; such values are edited as bytes.
+- A key is read whole before it is deleted, and saved as a file. If a part of it can't be read, it isn't deleted.
+- Links are not followed when searching or deleting: `HKEY_CLASSES_ROOT` and the like would show everything twice, and deleting through one would hit something else.
 
 ## Fast Video Viewer
 

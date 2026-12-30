@@ -133,9 +133,9 @@ impl Transfer {
         Some(Self::with(title(doing, files), to.map(|t| name_of(t)).unwrap_or_default(), true, tell))
     }
 
-    /// For taking a move back.
-    pub fn back(files: &[PathBuf], tell: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
-        Self::with(title("Moving back", files), String::new(), true, tell)
+    /// For taking something back.
+    pub fn back(doing: &str, files: &[PathBuf], tell: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
+        Self::with(title(doing, files), String::new(), true, tell)
     }
 
     /// For work with an archive, which only says how many percent of it are done.

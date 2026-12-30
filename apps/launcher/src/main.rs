@@ -11,7 +11,7 @@ use fast_common::page::{self, Page, Spot, TabItem};
 use fast_common::theme::Choice;
 use fast_common::update::{self, State};
 use fast_common::window::{self, App, Button, Cx, Event, Key, Options, TITLE};
-use fast_common::{VERSION, apps, explorer, service, shell};
+use fast_common::{VERSION, apps, explorer, service, settings, shell};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::Result;
 
@@ -20,7 +20,7 @@ const SERVICE: usize = 1;
 const NOTICE: usize = 2;
 
 /// The apps with a window, and their component's name in the setup.
-const APPS: [(apps::App, &str, &[u8]); 8] = [
+const APPS: [(apps::App, &str, &[u8]); 11] = [
     (apps::PHOTOS, "photos", include_bytes!("../../../assets/icons/fast-photo-viewer.ico")),
     (apps::VIDEOS, "videos", include_bytes!("../../../assets/icons/fast-video-viewer.ico")),
     (apps::FILES, "files", include_bytes!("../../../assets/icons/fast-files.ico")),
@@ -29,6 +29,9 @@ const APPS: [(apps::App, &str, &[u8]); 8] = [
     (apps::ERASER, "eraser", include_bytes!("../../../assets/icons/fast-disk-eraser.ico")),
     (apps::TASKS, "tasks", include_bytes!("../../../assets/icons/fast-task-manager.ico")),
     (apps::START, "start", include_bytes!("../../../assets/icons/fast-start.ico")),
+    (apps::TASKBAR, "taskbar", include_bytes!("../../../assets/icons/fast-taskbar.ico")),
+    (apps::LEFTOVERS, "leftovers", include_bytes!("../../../assets/icons/fast-leftovers.ico")),
+    (apps::REGISTRY, "registry", include_bytes!("../../../assets/icons/fast-registry.ico")),
 ];
 /// Where Fast Photo Viewer and Fast Files stand in that list.
 const PHOTOS: usize = 0;
@@ -72,6 +75,10 @@ enum Action {
     FindFiles,
     TrayIcon,
     Theme(Choice),
+    /// Shows the settings of an app, or all of them again.
+    Settings(Option<usize>),
+    /// One of an app's settings, and its new value.
+    Set(usize, usize, u32),
     Service(service::Job),
     Author,
     Project,
@@ -103,6 +110,8 @@ struct Launcher {
     replaced: bool,
     service: service::State,
     service_busy: bool,
+    /// The app whose settings are open.
+    settings: Option<usize>,
     /// The icon next to the clock is wanted.
     tray: bool,
     update: State,
@@ -136,6 +145,7 @@ impl Launcher {
             replaced: false,
             service: service::State::Working,
             service_busy: false,
+            settings: None,
             tray: tray::wanted(),
             update: State::Checking,
             adding: None,
@@ -182,7 +192,15 @@ impl Launcher {
 
     fn press(&mut self, cx: Context, action: Action) {
         match action {
-            Action::Tab(tab) => (self.tab, self.hot) = (tab, None),
+            Action::Tab(tab) => (self.tab, self.hot, self.settings) = (tab, None, None),
+            Action::Settings(app) => (self.settings, self.hot) = (app, None),
+            Action::Set(app, which, value) => {
+                let (app, all) = &settings::ALL[app];
+                all[which].set(value);
+                if [apps::START.exe, apps::TASKBAR.exe].contains(&app.exe) {
+                    app.start(["--follow"]); // what stays in the background has no window that listens
+                }
+            }
             Action::Start(app) => {
                 if !APPS[app].0.start(None::<&str>) {
                     self.look();
@@ -267,6 +285,7 @@ impl Launcher {
             VK_UP => self.press(cx, Action::Tab(TABS[(at + TABS.len() - 1) % TABS.len()].0)),
             VK_F5 => self.press(cx, Action::Check),
             VK_ESCAPE if self.removing.is_some() => self.press(cx, Action::Keep),
+            VK_ESCAPE | VK_BACK if self.settings.is_some() => self.press(cx, Action::Settings(None)),
             VK_ESCAPE => cx.close(),
             _ => return,
         }
@@ -335,7 +354,7 @@ impl Launcher {
         c.round_box(area, 14.0, t.surface, 1.0);
         if let Some(icon) = icon {
             // smaller where the cards are low
-            let half = (height / 2.0 - 8.0 * d).min(28.0 * d).round();
+            let half = (height / 2.0 - 6.0 * d).min(28.0 * d).round();
             let x = area.left + 44.0 * d;
             c.draw_image(icon, rect(x - half, middle - half, x + half, middle + half), 1.0);
         }
@@ -357,13 +376,24 @@ impl Launcher {
             width = width.max(p.button_width(name)?).round();
         }
         let mut start = (area.right - 6.0 * d).round() - buttons.len() as f32 * (width + 10.0 * d);
-        let line = rect(area.left + 88.0 * d, middle - 26.0 * d, start - 12.0 * d, middle - 4.0 * d);
-        c.line_in(app.name, line, 16.0, true, Align::Left, t.text)?;
-        if height < 70.0 * d && what == app.what {
+        let mut line = rect(area.left + 88.0 * d, middle - 26.0 * d, start - 12.0 * d, middle - 4.0 * d);
+        if height < 48.0 * d {
+            // only one line fits
+            (line.top, line.bottom) = (area.top, area.bottom);
+            let asked = what != app.what;
+            let words = if asked { "Remove it, with its settings? Your own files stay." } else { app.name };
+            c.line_in(words, line, 14.0, true, Align::Left, t.text)?;
+            if !asked {
+                line.left += c.measure(app.name, 14.0, true)?.max(150.0 * d) + 12.0 * d;
+                c.line_in(what, line, 12.0, false, Align::Left, t.dim)?;
+            }
+        } else if height < 70.0 * d && what == app.what {
+            c.line_in(app.name, line, 16.0, true, Align::Left, t.text)?;
             // no room for a second line
             let below = rect(line.left, line.bottom + 1.0 * d, line.right, line.bottom + 21.0 * d);
             c.line_in(what, below, 13.0, false, Align::Left, t.dim)?;
         } else {
+            c.line_in(app.name, line, 16.0, true, Align::Left, t.text)?;
             c.text(what, line.left, line.bottom + 2.0 * d, line.right - line.left, 13.0, false, t.dim)?;
         }
         for (name, accent, action) in buttons {
@@ -416,7 +446,7 @@ impl Launcher {
                 }
                 // all of them fit into the window
                 let room = (c.height - p.y - 12.0 * c.dpi) / (APPS.len() + 1) as f32 - 8.0 * c.dpi;
-                let height = room.clamp(50.0 * c.dpi, 88.0 * c.dpi).round();
+                let height = room.clamp(34.0 * c.dpi, 88.0 * c.dpi).round();
                 for (i, (app, component, _)) in APPS.iter().enumerate() {
                     let button = if self.installed[i] {
                         ("Open", true, Action::Start(i))
@@ -489,6 +519,18 @@ impl Launcher {
                     0.0,
                 )?;
             }
+            Tab::Settings if let Some(at) = self.settings => {
+                let (app, all) = &settings::ALL[at];
+                p.title(app.name)?;
+                for (which, setting) in all.iter().enumerate() {
+                    p.setting(setting, setting.value(), |value| Action::Set(at, which, value))?;
+                }
+                let y = p.y + 4.0 * c.dpi;
+                let next = p.button("Back", p.left, y, false, Action::Settings(None))?;
+                if let Some(app) = APPS.iter().position(|a| a.0.exe == app.exe) {
+                    p.button("Open the app", next, y, false, Action::Start(app))?;
+                }
+            }
             Tab::Settings => {
                 p.title("Settings")?;
                 p.theme(Action::Theme)?;
@@ -507,11 +549,33 @@ impl Launcher {
                         &[("Default app", false, Action::PhotoSettings)],
                     )?;
                 }
-                p.card(
-                    "Each app has its own settings",
-                    "Press the gear in its window, or Ctrl and the comma. Remove one app on the page Apps, and all of them, the service too, in Windows’ settings under Apps.",
-                    0.0,
-                )?;
+                // all of them in one card, so that they fit into a small window
+                let here = settings::ALL.iter().enumerate().filter(|(_, a)| a.0.path().is_some());
+                let here: Vec<_> = here.map(|(at, a)| (at, a.0.name)).collect();
+                if !here.is_empty() {
+                    const ROW: usize = 3;
+                    let d = c.dpi;
+                    let high = (46.0 + here.len().div_ceil(ROW) as f32 * 44.0) * d;
+                    c.round_box(rect(p.left, p.y, p.right, p.y + high), 14.0, c.theme.surface, 1.0);
+                    c.text(
+                        "Settings of each app",
+                        p.left + 16.0 * d,
+                        p.y + 12.0 * d,
+                        400.0 * d,
+                        14.0,
+                        true,
+                        c.theme.text,
+                    )?;
+                    let width = ((p.right - p.left - 32.0 * d - 10.0 * d * (ROW - 1) as f32) / ROW as f32).floor();
+                    for (row, apps) in here.chunks(ROW).enumerate() {
+                        let mut x = p.left + 16.0 * d;
+                        for (at, name) in apps {
+                            let y = p.y + (42.0 + row as f32 * 44.0) * d;
+                            x = p.button_of(width, name, x, y, false, Action::Settings(Some(*at)))?;
+                        }
+                    }
+                    p.y += high + 8.0 * d;
+                }
             }
             Tab::About => p.about(
                 "Fast Apps",
@@ -588,6 +652,6 @@ fn main() {
         Some("--search") => Tab::Search,
         _ => Tab::Apps,
     };
-    let options = Options { name: "Fast Apps", key: KEY, size: (900, 800), smallest: (760, 640), video: false };
+    let options = Options { name: "Fast Apps", key: KEY, size: (900, 840), smallest: (760, 640), video: false };
     window::run(options, |cx, canvas| Launcher::new(cx, canvas, tab))
 }

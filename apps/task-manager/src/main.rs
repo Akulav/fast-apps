@@ -28,7 +28,7 @@ use fast_common::shell::{self, Pixels};
 use fast_common::text::{Edited, Field};
 use fast_common::theme::Choice;
 use fast_common::window::{self, App, Button, Cx, Event, Item, Key, Options};
-use fast_common::{apps, registry, update};
+use fast_common::{apps, registry, settings, update};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -37,7 +37,7 @@ use windows::core::Result;
 use actions::Failed;
 use processes::{Id, Kind, Process};
 use sampler::{Early, Sampler, Snapshot};
-use services::{By, Job, Service};
+use services::{By, Job, Service, When};
 use startup::Entry;
 use table::{COLUMNS, Column, Pick, Row, USUAL, View};
 
@@ -112,6 +112,9 @@ enum Hit {
 #[derive(Clone, Copy, Debug)]
 enum Command {
     Open,
+    SwitchTo,
+    /// Asks it to close, as its X does.
+    Close,
     End,
     EndAll,
     RestartExplorer,
@@ -123,6 +126,14 @@ enum Command {
     Properties,
     CopyPath,
     Details,
+}
+
+/// What can be done with a service.
+#[derive(Clone, Copy, Debug)]
+enum ForService {
+    Do(Job),
+    Process(u32),
+    Copy,
 }
 
 /// What can be done with an entry of the startup list.
@@ -146,7 +157,9 @@ enum Message {
     Say(String),
     Services(Vec<Service>),
     ServiceDone(std::result::Result<(), String>),
-    ServiceJob(String, Job),
+    /// The menu of a service: when it starts and its program are asked for first.
+    ServiceMenu(Box<Service>, Option<(When, String)>),
+    ServiceJob(Box<Service>, ForService, String),
     Update(update::State),
     /// Something changed that the next measurement should show at once.
     LookNow,
@@ -223,6 +236,8 @@ struct Tasks {
     origin: (f32, f32),
     /// The place of a chosen startup entry or service.
     chosen: Option<usize>,
+    /// A row to scroll to once it is known how many fit.
+    wanted: Option<usize>,
     pause: u32,
     on_top: bool,
     elevated: bool,
@@ -242,7 +257,7 @@ fn load_columns() -> Vec<Column> {
 impl Tasks {
     fn new(cx: Context, canvas: &Canvas, tab: Tab, early: Early, report_time: bool) -> Self {
         let elevated = shell::elevated();
-        let pause = registry::read_number(KEY, "Pause").filter(|p| (250..=10_000).contains(p)).unwrap_or(1000);
+        let pause = settings::PAUSE.value();
         let poster = cx.poster.clone();
         let mut app = Tasks {
             tab,
@@ -264,20 +279,21 @@ impl Tasks {
             closed: HashSet::new(),
             sort: (Column::Cpu, true),
             columns: load_columns(),
-            grouped: registry::read_flag(KEY, "Grouped", true),
+            grouped: settings::GROUPED.on(),
             filter: Field::default(),
             scroll: Scroll::default(),
             line: Line::default(),
             listed: false,
             device: Device::Cpu,
-            per_core: registry::read_flag(KEY, "EveryThread", false),
+            per_core: settings::EVERY_THREAD.on(),
             startup: None,
             services: None,
             services_by: (By::Title, false),
             origin: (0.0, 0.0),
             chosen: None,
+            wanted: None,
             pause,
-            on_top: registry::read_flag(KEY, "StayOnTop", false),
+            on_top: settings::STAY_ON_TOP.on(),
             elevated,
             notice: None,
             notice_area: canvas.notice_box(),
@@ -285,7 +301,7 @@ impl Tasks {
             report_time,
         };
         if app.on_top {
-            cx.later(|hwnd| on_top(hwnd, true));
+            cx.later(|hwnd| window::on_top(hwnd, true));
         }
         app.go(cx, tab);
         if !report_time {
@@ -475,6 +491,13 @@ impl Tasks {
         self.arrange();
     }
 
+    /// The window of a process, or the first one in a group.
+    fn window_in(&self, pick: Pick) -> Option<(isize, Arc<str>)> {
+        let ids = self.members(pick).0;
+        let list = self.now.processes.iter().filter(|p| ids.contains(&p.id));
+        list.filter_map(|p| Some((p.handle, p.window.clone()?))).next()
+    }
+
     fn menu(&mut self, cx: Context, pick: Pick) {
         let Some(p) = self.process(pick) else { return };
         let group = matches!(pick, Pick::Group(_));
@@ -489,8 +512,13 @@ impl Tasks {
         if explorer {
             items.push(Item::new("Restart", Command::RestartExplorer).symbol("\u{E72C}"));
         }
+        if p.window.is_some() || self.window_in(pick).is_some() {
+            items.push(Item::new("Switch to its window\tEnter", Command::SwitchTo).symbol("\u{E8A7}"));
+            items.push(Item::new("Ask it to close", Command::Close).symbol("\u{E8BB}"));
+            items.push(Item::line());
+        }
         items.push(Item::new("End task\tDel", Command::End).symbol("\u{E711}"));
-        items.push(Item::new("End with all it started", Command::EndAll).symbol("\u{E8BB}").when(parents));
+        items.push(Item::new("End with all it started", Command::EndAll).symbol("\u{E74D}").when(parents));
         items.push(Item::line());
         let (rest, slow) = (p.suspended, p.efficient);
         let words = if rest { "Resume" } else { "Suspend" };
@@ -539,6 +567,18 @@ impl Tasks {
         let (id, path) = (p.id, p.path().to_string());
         match command {
             Command::Open => self.toggle(pick),
+            Command::SwitchTo => {
+                if let Some((window, title)) = self.window_in(pick) {
+                    cx.later(move |_| actions::switch_to(window, &title));
+                }
+            }
+            Command::Close => {
+                if let Some((window, title)) = self.window_in(pick)
+                    && let Err(failed) = actions::close(window, &title)
+                {
+                    self.say(cx, &title, &failed);
+                }
+            }
             Command::End => self.end(cx, pick, false),
             Command::EndAll => self.end(cx, pick, true),
             Command::RestartExplorer => match actions::end(id) {
@@ -594,19 +634,75 @@ impl Tasks {
 
     fn service_menu(&self, cx: Context, at: usize) {
         let Some(s) = self.shown_services().get(at).map(|s| (*s).clone()) else { return };
-        let items = vec![
+        cx.poster.run(move || {
+            let asked = services::asked(&s.name);
+            Message::ServiceMenu(Box::new(s), asked)
+        });
+    }
+
+    fn show_service_menu(&self, cx: Context, s: Box<Service>, asked: Option<(When, String)>) {
+        let item = |name: &str, symbol: &'static str, job| Item::new(name, ForService::Do(job)).symbol(symbol);
+        let off = asked.as_ref().is_some_and(|a| a.0 == When::Never);
+        let mut items = vec![
             Item::info(format!("{}\t{}", s.title.replace('&', "&&"), s.name)),
             Item::line(),
-            Item::new("Start", Job::Start).symbol("\u{E768}").when(!s.running && !s.paused && !s.changing),
-            Item::new("Stop", Job::Stop).symbol("\u{E71A}").when((s.running || s.paused) && s.can_stop),
-            Item::new("Restart", Job::Restart).symbol("\u{E72C}").when(s.running && s.can_stop),
+            item("Start", "\u{E768}", Job::Start).when(!s.running && !s.paused && !s.changing && !off),
+            item("Stop", "\u{E71A}", Job::Stop).when((s.running || s.paused) && s.can_stop),
+            item("Restart", "\u{E72C}", Job::Restart).when(s.running && s.can_stop && !off),
         ];
+        let program = asked.map(|(now, program)| {
+            items.push(Item::line());
+            for (when, name) in When::ALL {
+                items.push(item(name, if when == now { "\u{E73E}" } else { "" }, Job::Set(when)));
+            }
+            program
+        });
+        items.extend([
+            Item::line(),
+            Item::new("Show its process", ForService::Process(s.process)).symbol("\u{E71D}").when(s.process > 0),
+            Item::new("Copy details\tCtrl+C", ForService::Copy).symbol("\u{E8C8}"),
+        ]);
         let poster = cx.poster.clone();
         cx.later(move |hwnd| {
-            if let Some(job) = window::menu(hwnd, items) {
-                poster.post(Message::ServiceJob(s.name, job));
+            if let Some(what) = window::menu(hwnd, items) {
+                poster.post(Message::ServiceJob(s, what, program.unwrap_or_default()));
             }
         });
+    }
+
+    fn with_service(&mut self, cx: Context, s: Service, what: ForService, program: String) {
+        match what {
+            ForService::Do(job) => cx.poster.run(move || Message::ServiceDone(services::run(&s.name, job))),
+            ForService::Copy => {
+                let mut lines = vec![format!("{} ({})", s.title, s.name), format!("Status: {}", s.state())];
+                if s.process > 0 {
+                    lines.push(format!("PID: {}", s.process));
+                }
+                if !program.is_empty() {
+                    lines.push(format!("Program: {program}"));
+                }
+                shell::copy_text(&lines.join("\r\n"));
+            }
+            ForService::Process(number) => {
+                self.go(cx, Tab::Processes);
+                let Some(id) = self.now.processes.iter().map(|p| p.id).find(|id| id.0 == number) else { return };
+                // it may be in a group that is closed
+                for kind in [Kind::App, Kind::Background, Kind::Windows] {
+                    self.closed.remove(&kind);
+                }
+                let list = &self.now.processes;
+                let group = self.now.groups.iter().find(|g| g.members.iter().any(|m| list[*m].id == id));
+                if let Some(top) = group.map(|g| list[g.members[0]].id).filter(|_| self.grouped) {
+                    self.open.insert(Pick::Group(top));
+                }
+                self.arrange();
+                let row = self.rows.iter().position(|r| r.pick == Pick::One(id));
+                if let Some(row) = row.or_else(|| self.rows.iter().position(|r| r.pick == Pick::Group(id))) {
+                    self.picked = Some(self.rows[row].pick);
+                    self.wanted = Some(row);
+                }
+            }
+        }
     }
 
     fn entry_menu(&self, cx: Context, at: usize) {
@@ -717,14 +813,14 @@ impl Tasks {
             Hit::Run => actions::run_dialog(),
             Hit::Grouped => {
                 self.grouped = !self.grouped;
-                registry::write_number(KEY, "Grouped", self.grouped as u32);
+                settings::GROUPED.write(self.grouped as u32);
                 self.scroll.at = 0.0;
                 self.arrange();
             }
             Hit::Device(device) => self.device = device,
             Hit::PerCore => {
                 self.per_core = !self.per_core;
-                registry::write_number(KEY, "EveryThread", self.per_core as u32);
+                settings::EVERY_THREAD.write(self.per_core as u32);
             }
             Hit::Entry(at) => {
                 self.chosen = Some(at);
@@ -762,14 +858,14 @@ impl Tasks {
             Hit::Theme(choice) => cx.later(move |_| choice.save()),
             Hit::Pause(pause) => {
                 self.pause = pause;
-                registry::write_number(KEY, "Pause", pause);
+                settings::PAUSE.write(pause);
                 self.sampler.set_pause(pause);
             }
             Hit::OnTop => {
                 self.on_top = !self.on_top;
-                registry::write_number(KEY, "StayOnTop", self.on_top as u32);
+                settings::STAY_ON_TOP.write(self.on_top as u32);
                 let on = self.on_top;
-                cx.later(move |hwnd| on_top(hwnd, on));
+                cx.later(move |hwnd| window::on_top(hwnd, on));
             }
             Hit::Administrator => self.administrator(cx),
             Hit::Author => shell::open_plainly(update::AUTHOR),
@@ -837,7 +933,19 @@ impl Tasks {
                     shell::copy_text(&details);
                 }
             }
-            VK_DELETE if self.tab == Tab::Processes => self.press(cx, Hit::End, false),
+            VK_C if key.ctrl && self.tab == Tab::Services && self.filter.is_empty() => {
+                let chosen = self.chosen.and_then(|at| self.shown_services().get(at).map(|s| (*s).clone()));
+                if let Some(s) = chosen {
+                    self.with_service(cx, s, ForService::Copy, String::new());
+                }
+            }
+            // in the middle of a word it belongs to the text
+            VK_DELETE if self.tab == Tab::Processes && self.filter.at_end() => self.press(cx, Hit::End, false),
+            VK_RETURN if self.tab == Tab::Processes && self.hot.is_none() => {
+                if let Some(pick) = self.picked {
+                    self.chose(cx, Command::SwitchTo, pick);
+                }
+            }
             VK_LEFT | VK_RIGHT if self.tab == Tab::Processes && self.filter.is_empty() => {
                 if let Some(pick) = self.picked {
                     let open = match pick {
@@ -908,7 +1016,8 @@ impl Tasks {
                     self.change_services(|s| *s = list);
                 }
             }
-            Message::ServiceJob(name, job) => cx.poster.run(move || Message::ServiceDone(services::run(&name, job))),
+            Message::ServiceMenu(service, asked) => self.show_service_menu(cx, service, asked),
+            Message::ServiceJob(service, what, program) => self.with_service(cx, *service, what, program),
             Message::ServiceDone(result) => {
                 match result {
                     Err(_) if !self.elevated => self.say(cx, "", &Failed::NotAllowed),
@@ -925,11 +1034,6 @@ impl Tasks {
         }
         cx.redraw();
     }
-}
-
-fn on_top(hwnd: windows::Win32::Foundation::HWND, on: bool) {
-    let place = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
-    let _ = unsafe { SetWindowPos(hwnd, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
 }
 
 /// Brings the window that is open already to the front. False if there is none, or if it doesn't come.
@@ -960,6 +1064,10 @@ impl App for Tasks {
         }
         self.notice_area = c.notice_box();
         self.paint(c)?;
+        if let Some(row) = self.wanted.take() {
+            self.scroll.show(row);
+            self.paint(c)?;
+        }
         if let Some((words, _)) = &self.notice {
             c.notice(words)?;
         }
@@ -1066,6 +1174,15 @@ impl App for Tasks {
                 cx.redraw();
             }
             Event::Timer(SERVICES) => cx.poster.run(|| Message::Services(services::list(false))),
+            Event::Settings => {
+                (self.grouped, self.per_core) = (settings::GROUPED.on(), settings::EVERY_THREAD.on());
+                (self.pause, self.on_top) = (settings::PAUSE.value(), settings::STAY_ON_TOP.on());
+                self.sampler.set_pause(self.pause);
+                let on = self.on_top;
+                cx.later(move |hwnd| window::on_top(hwnd, on));
+                self.arrange();
+                cx.redraw();
+            }
             Event::Message(message) => self.receive(cx, message),
             _ => {}
         }

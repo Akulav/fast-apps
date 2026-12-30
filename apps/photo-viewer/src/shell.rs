@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use fast_common::{dialog, registry, shell};
+use fast_common::{dialog, registry, settings, shell};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Ole::{CF_DIB, CF_HDROP};
@@ -67,12 +67,11 @@ pub struct Preferences {
 
 impl Preferences {
     pub fn load() -> Self {
-        let get = |name, default| registry::read_flag(KEY, name, default);
         Preferences {
-            hdr: get("Hdr", true),
-            wheel_zooms: get("WheelZooms", true),
-            full_screen: get("FullScreen", false),
-            black: get("Black", false),
+            hdr: settings::HDR.on(),
+            wheel_zooms: settings::WHEEL_ZOOMS.on(),
+            full_screen: settings::FULL_SCREEN.on(),
+            black: settings::BLACK.on(),
         }
     }
 

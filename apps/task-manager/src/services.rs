@@ -136,17 +136,85 @@ pub enum Job {
     Start,
     Stop,
     Restart,
+    /// When it starts from now on.
+    Set(When),
+}
+
+/// When Windows starts a service.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum When {
+    WithWindows,
+    /// A little after Windows itself.
+    Later,
+    Needed,
+    Never,
+}
+
+impl When {
+    pub const ALL: [(When, &str); 4] = [
+        (When::WithWindows, "Starts with Windows"),
+        (When::Later, "Starts soon after Windows"),
+        (When::Needed, "Starts when something needs it"),
+        (When::Never, "Never starts"),
+    ];
+}
+
+/// When a service starts, and what is run for it.
+pub fn asked(name: &str) -> Option<(When, String)> {
+    unsafe {
+        let manager = manager(SC_MANAGER_CONNECT).ok()?;
+        let service = Handle(OpenServiceW(manager.0, &HSTRING::from(name), SERVICE_QUERY_CONFIG).ok()?);
+        // Windows says that no answer is longer than this
+        let mut data = vec![0u64; 1024];
+        let mut needed = 0;
+        QueryServiceConfigW(service.0, Some(data.as_mut_ptr().cast()), 8192, &mut needed).ok()?;
+        let config = &*data.as_ptr().cast::<QUERY_SERVICE_CONFIGW>();
+        let program = config.lpBinaryPathName.to_string().unwrap_or_default();
+        let mut late = SERVICE_DELAYED_AUTO_START_INFO::default();
+        let bytes = std::slice::from_raw_parts_mut((&raw mut late).cast::<u8>(), size_of_val(&late));
+        let _ = QueryServiceConfig2W(service.0, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, Some(bytes), &mut needed);
+        let when = match config.dwStartType {
+            SERVICE_AUTO_START if late.fDelayedAutostart.as_bool() => When::Later,
+            SERVICE_AUTO_START => When::WithWindows,
+            SERVICE_DISABLED => When::Never,
+            _ => When::Needed,
+        };
+        Some((when, program))
+    }
+}
+
+fn set_when(name: &str, when: When) -> windows::core::Result<()> {
+    unsafe {
+        let manager = manager(SC_MANAGER_CONNECT)?;
+        let service = Handle(OpenServiceW(manager.0, &HSTRING::from(name), SERVICE_CHANGE_CONFIG)?);
+        let start = match when {
+            When::WithWindows | When::Later => SERVICE_AUTO_START,
+            When::Needed => SERVICE_DEMAND_START,
+            When::Never => SERVICE_DISABLED,
+        };
+        let (kind, error) = (ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE), SERVICE_ERROR(SERVICE_NO_CHANGE));
+        ChangeServiceConfigW(service.0, kind, start, error, None, None, None, None, None, None, None)?;
+        if start == SERVICE_AUTO_START {
+            let late = SERVICE_DELAYED_AUTO_START_INFO { fDelayedAutostart: (when == When::Later).into() };
+            let late = Some((&raw const late).cast());
+            ChangeServiceConfig2W(service.0, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, late)?;
+        }
+        Ok(())
+    }
 }
 
 /// Does it and waits for it. Most services want an administrator for it.
 pub fn run(name: &str, job: Job) -> Result<(), String> {
     let plain = |e: windows::core::Error| e.message().trim().to_string();
+    if let Job::Set(when) = job {
+        return set_when(name, when).map_err(plain);
+    }
     unsafe {
         let manager = manager(SC_MANAGER_CONNECT).map_err(plain)?;
         let access = match job {
             Job::Start => SERVICE_START,
             Job::Stop => SERVICE_STOP,
-            Job::Restart => SERVICE_START | SERVICE_STOP,
+            Job::Restart | Job::Set(_) => SERVICE_START | SERVICE_STOP,
         };
         let service = OpenServiceW(manager.0, &HSTRING::from(name), access | SERVICE_QUERY_STATUS).map_err(plain)?;
         let service = Handle(service);
@@ -177,6 +245,13 @@ fn wait(service: &Handle, state: SERVICE_STATUS_CURRENT_STATE) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn when_they_start() {
+        let (when, program) = asked("EventLog").unwrap();
+        assert!(when == When::WithWindows && program.to_lowercase().contains("svchost"), "{when:?} {program}");
+        assert!(asked("no such service").is_none());
+    }
 
     #[test]
     fn sorting() {

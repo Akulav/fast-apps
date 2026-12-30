@@ -4,7 +4,7 @@ Notes for AI coding assistants working on Fast Apps (made by Akulav).
 
 ## What this is
 
-Small, fast apps for Windows x64: Rust, Win32, Direct3D 11 / Direct2D, no UI framework. A workspace with one shared library (`crates/common`), the recovery engine (`crates/recovery`) and ten programs (`apps/`): the launcher (with the tray icon), Fast Photo Viewer, Fast Video Viewer, Fast Files, Fast Disk Space, Fast File Recovery, Fast Disk Eraser, Fast Task Manager, Fast Start and Fast Search (index, Windows service, command line). See `docs/ARCHITECTURE.md` and `docs/SEARCH.md`.
+Small, fast apps for Windows x64: Rust, Win32, Direct3D 11 / Direct2D, no UI framework. A workspace with one shared library (`crates/common`), the recovery engine (`crates/recovery`) and thirteen programs (`apps/`): the launcher (with the tray icon), Fast Photo Viewer, Fast Video Viewer, Fast Files, Fast Disk Space, Fast File Recovery, Fast Disk Eraser, Fast Task Manager, Fast Start, Fast Taskbar, Fast Leftovers, Fast Registry and Fast Search (index, Windows service, command line). See `docs/ARCHITECTURE.md` and `docs/SEARCH.md`.
 
 ## Rules
 
@@ -15,6 +15,10 @@ Small, fast apps for Windows x64: Rust, Win32, Direct3D 11 / Direct2D, no UI fra
 - **Fast Disk Eraser destroys data.** Never run it in tests or by hand on anything but scratch files made for it, never on a real drive. It fails loudly: nothing is called erased that wasn't. Links are never followed, `Guard` in `erase.rs` is never weakened, and nothing is erased without confirming it in the window.
 - **The search service** opens no files, writes nothing to the disk, has no network code, and shows users only what they may list themselves (`server.rs`). It must stay easy to stop and to remove, and removing it turns Windows' own index on again (`indexer.rs`). Its program runs from `Program Files`, never from a folder users can write to. The installed service can be older than the apps: new fields go at the end of a message and may be missing.
 - **Fast Start and the Open/Save windows** put nothing into other programs and change nothing in Windows. Ending Windows' own menu and search window (`old.rs`) is fine, changing files or settings so that they can't start is not. A hook must return at once, keeps no keys, and whatever goes wrong, Windows' own menu or window must come back.
+- **Fast Taskbar** only hides Windows' own taskbars. The guard process (`own.rs`) must bring them back however the bar ends, killed included.
+- **Fast Leftovers** only suggests: nothing ticked by itself, files to the recycle bin, keys saved to a file before they go. Never run a removal in tests on anything but what the test made.
+- **The registry** (`hive.rs`, Fast Registry): every change has an opposite (`change.rs`) and looks first if things are as they were. A key is read whole and saved before it is deleted; links are never followed.
+- **Settings** that are a switch or a choice go into `crates/common/src/settings.rs`: the app and the launcher both show them from there.
 - **`unsafe` only to call Windows**, and as little of it as possible. Sizes and pointers from outside (files, other programs) are checked first. What reads disks in `crates/recovery` forbids it.
 - **Easy on the disk.** Nothing is written while an app is idle, and what is written again and again must have a limit for a whole day. Files in an archive become copies on the disk only when a program needs one (`archive::copies`), and those are cleaned up.
 - **Archives:** only ZIP can be changed. A changed one is written as a new file first, which then takes the old one's place (`pack.rs`). Names in an archive are never trusted (`archive::clean`).

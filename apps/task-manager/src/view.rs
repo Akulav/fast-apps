@@ -5,9 +5,9 @@ use std::time::Instant;
 use fast_common::canvas::{Align, Canvas, Rect, inset, inside, rect};
 use fast_common::glow::Look;
 use fast_common::page::{Page, TabItem};
-use fast_common::text;
 use fast_common::theme::Theme;
 use fast_common::window::TITLE;
+use fast_common::{settings, text};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::core::Result;
 
@@ -916,13 +916,8 @@ impl Tasks {
     fn paint_settings(&self, p: &mut Page<Hit>) -> Result<()> {
         p.title("Settings")?;
         p.theme(Hit::Theme)?;
-        let choice = |name, pause| (name, self.pause == pause, Hit::Pause(pause));
-        p.choice(
-            "How often it looks",
-            "Twice a second, every second, or every four. While its window is minimized, it looks less often.",
-            &[choice("Often", 500), choice("Normal", 1000), choice("Seldom", 4000)],
-        )?;
-        p.switch("Always on top", "The window stays above all others.", self.on_top, Hit::OnTop)?;
+        p.setting(&settings::PAUSE, self.pause, Hit::Pause)?;
+        p.setting(&settings::STAY_ON_TOP, self.on_top as u32, |_| Hit::OnTop)?;
         if self.elevated {
             p.card("Administrator", "It runs as administrator, and can end and change what belongs to others.", 0.0)?;
         } else {

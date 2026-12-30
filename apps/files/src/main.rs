@@ -5,6 +5,7 @@ mod archive;
 mod bin;
 mod colours;
 mod dialogs;
+mod extra;
 mod facts;
 mod find;
 mod icons;
@@ -37,14 +38,14 @@ use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, ShowWindow};
 
 use archive::{Fail, Job};
 use dialogs::{Asked, Kind};
-use facts::{Bit, Facts};
+use facts::{Bit, Facts, Sum256};
 use find::{Answer, Finder, Question};
 use icons::Icons;
 use listing::{Column, Item, Watch, look};
 use ops::{Op, Undo};
 use pack::Format;
 use progress::Transfer;
-use settings::{Action, Preferences};
+use settings::{Action, Preferences, Way};
 use tab::{Place, Tab};
 use view::Layout;
 use work::{Outcome, Task, Then, To};
@@ -74,6 +75,10 @@ fn symbol(command: Command) -> &'static str {
         Command::CopyPath => "\u{E71B}",
         Command::Paste => "\u{E77F}",
         Command::Undo => "\u{E7A7}",
+        Command::Redo => "\u{E7A6}",
+        Command::Shortcut => "\u{E71B}",
+        Command::Eject => "\u{F847}",
+        Command::Invert => "\u{E8B3}",
         Command::Pack => "\u{F012}",
         Command::PackAs | Command::PackIn(_) => "\u{F012}",
         Command::Extract => "\u{E7B8}",
@@ -98,11 +103,12 @@ const KEYS: &[(&str, &str)] = &[
     ("Enter", "Open"),
     ("Alt ←  →  ↑", "Back, forward, the folder above"),
     ("Ctrl T  W  Tab", "New tab, close tab, next tab"),
+    ("Ctrl Shift T", "Open the closed tab again"),
     ("Ctrl F", "Search"),
     ("Ctrl L", "Type a folder"),
     ("Letters", "Jump to a name"),
     ("Ctrl C  X  V", "Copy, cut, paste"),
-    ("Ctrl Z", "Undo moving and renaming"),
+    ("Ctrl Z  Y", "Undo moving, renaming, deleting; redo"),
     ("F2", "Rename"),
     ("Delete", "Recycle bin; with Shift for ever"),
     ("Ctrl Shift N", "New folder"),
@@ -151,6 +157,12 @@ pub enum Hit {
     Password,
     Switch(Bit),
     WindowsProperties,
+    /// Makes the checksum of a file, and copies it once it is there.
+    Checksum,
+    /// The folders in this one, as a menu.
+    Below(Place),
+    /// A folder below the address that is being typed.
+    Suggested(usize),
     /// While a file is chosen for another program: the name, the types, the buttons.
     Name,
     Filter,
@@ -208,6 +220,20 @@ pub enum Drag {
     },
     /// Marking text.
     Text,
+    /// A tab, to another place in the row.
+    Tab,
+}
+
+/// What can be done with a tab.
+#[derive(Clone, Copy, Debug)]
+enum TabWork {
+    Again,
+    Window,
+    CopyPath,
+    Close,
+    CloseOthers,
+    CloseRight,
+    Reopen,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -248,7 +274,13 @@ enum Command {
     Properties,
     FullMenu,
     SelectAll,
+    Invert,
     Undo,
+    Redo,
+    Shortcut,
+    Eject,
+    /// This folder is shown in its own way, or no longer.
+    Own(bool),
 }
 
 enum Message {
@@ -282,7 +314,20 @@ enum Message {
         /// Said when it went well.
         words: Option<String>,
     },
+    /// Something was taken back, or done again. How to turn that around, and what was left with the reason.
+    Back {
+        redo: bool,
+        result: Result<Option<Undo>, (String, Undo)>,
+        select: Vec<String>,
+    },
     Chose(Command),
+    /// Something to do with the tab that has this number.
+    ForTab(TabWork, u64),
+    /// Folders for a menu.
+    Below(Vec<PathBuf>),
+    /// Folders for the address with this question's number.
+    Suggested(u64, Vec<PathBuf>),
+    Checksum(PathBuf, Result<Option<String>, String>),
     Follow(PathBuf),
     /// An address was typed in this tab while it showed `from`.
     Typed {
@@ -373,6 +418,15 @@ struct Files {
     drops: Arc<Drops>,
     cut: Vec<PathBuf>,
     undo: Vec<Undo>,
+    redo: Vec<Undo>,
+    /// Tabs that were closed, the last one at the end.
+    closed: Vec<(Place, Vec<Place>, Vec<Place>)>,
+    /// How the open folder is shown.
+    way: Way,
+    /// Folders that go on with the address being typed, the one that is chosen, and the number of the question.
+    suggested: Vec<PathBuf>,
+    suggested_at: Option<usize>,
+    suggested_for: u64,
     typed: (String, Instant),
     keys: bool,
     settings: Option<settings::Tab>,
@@ -431,6 +485,7 @@ impl Files {
             poster.post(Message::Dropped { files, to, copy });
         });
 
+        let preferences = Preferences::load();
         let mut files = Files {
             pick: None,
             ask: None,
@@ -444,7 +499,13 @@ impl Files {
             tabs: Vec::new(),
             at: 0,
             counter: 0,
-            preferences: Preferences::load(),
+            way: preferences.way(None),
+            preferences,
+            redo: Vec::new(),
+            closed: Vec::new(),
+            suggested: Vec::new(),
+            suggested_at: None,
+            suggested_for: 0,
             known: ops::known_folders(),
             drives: Vec::new(),
             layout: Layout::default(),
@@ -488,7 +549,20 @@ impl Files {
         if let Some(asked) = asked {
             files.begin_pick(cx, asked);
         }
+        let (last, at) = match &place {
+            None if files.preferences.reopen && files.pick.is_none() && !report_time => settings::last_tabs(),
+            _ => Default::default(),
+        };
         files.new_tab(cx, place.unwrap_or(Place::Home));
+        for (i, folder) in last.iter().enumerate() {
+            let place = if folder.is_empty() { Place::Home } else { Place::Folder(folder.into()) };
+            if i == 0 { files.go(cx, place) } else { files.new_tab(cx, place) }
+        }
+        if !last.is_empty() {
+            files.tabs[0].back.clear();
+            files.at = at.min(files.tabs.len() - 1);
+            files.switched(cx);
+        }
         if files.pick.as_ref().is_some_and(|p| p.asked.kind == Kind::Save) {
             files.editing = Editing::Name;
         }
@@ -545,14 +619,119 @@ impl Files {
         if self.tabs.len() == 1 {
             return cx.close();
         }
-        self.tabs.remove(at);
+        let gone = self.tabs.remove(at);
+        self.closed.push((gone.place, gone.back, gone.forward));
         if self.at > at || self.at == self.tabs.len() {
             self.at -= 1;
         }
         self.switched(cx);
     }
 
+    fn reopen_tab(&mut self, cx: Context) {
+        if let Some((place, back, forward)) = self.closed.pop() {
+            self.new_tab(cx, place);
+            let tab = self.tab_mut();
+            (tab.back, tab.forward) = (back, forward);
+        }
+    }
+
+    fn tab_menu(&mut self, cx: Context, at: usize) {
+        let i = |name: &str, symbol: &'static str, work| MenuItem::new(name, work).symbol(symbol);
+        let tab = &self.tabs[at];
+        let (id, folder) = (tab.id, tab.place.folder().is_some());
+        let several = self.tabs.len() > 1;
+        let items = vec![
+            i("Open again in a new tab", "\u{E8A7}", TabWork::Again),
+            i("Open in a new window", "\u{E78B}", TabWork::Window).when(folder),
+            i("Copy path", "\u{E71B}", TabWork::CopyPath).when(folder),
+            MenuItem::line(),
+            i("Close\tCtrl+W", "\u{E711}", TabWork::Close),
+            i("Close the others", "", TabWork::CloseOthers).when(several),
+            i("Close those on the right", "", TabWork::CloseRight).when(at + 1 < self.tabs.len()),
+            MenuItem::line(),
+            i("Open the closed tab again\tCtrl+Shift+T", "\u{E7A7}", TabWork::Reopen).when(!self.closed.is_empty()),
+        ];
+        let poster = cx.poster.clone();
+        cx.later(move |hwnd| {
+            if let Some(work) = window::menu(hwnd, items) {
+                poster.post(Message::ForTab(work, id));
+            }
+        });
+    }
+
+    fn for_tab(&mut self, cx: Context, work: TabWork, id: u64) {
+        let Some(at) = self.tabs.iter().position(|t| t.id == id) else { return };
+        let place = self.tabs[at].place.clone();
+        match work {
+            TabWork::Again => {
+                self.at = at;
+                self.new_tab(cx, place);
+            }
+            TabWork::Window => drop_bool(apps::FILES.start(place.folder())),
+            TabWork::CopyPath => place.folder().iter().for_each(|f| shell::copy_text(&f.to_string_lossy())),
+            TabWork::Close => self.close_tab(cx, at),
+            TabWork::CloseOthers | TabWork::CloseRight => {
+                for i in (0..self.tabs.len()).rev().filter(|i| *i > at || (*i < at && work_is_all(work))) {
+                    self.close_tab(cx, i);
+                }
+                self.at = self.tabs.iter().position(|t| t.id == id).unwrap_or(0);
+                self.switched(cx);
+            }
+            TabWork::Reopen => self.reopen_tab(cx),
+        }
+    }
+
+    /// Looks for folders that go on with the address being typed.
+    fn suggest(&mut self, cx: Context) {
+        (self.suggested_at, self.suggested_for) = (None, self.count());
+        let Editing::Address(field) = &self.editing else { return };
+        let text = with_variables(field.text().trim_start().trim_start_matches('"'));
+        let Some(end) = text.rfind(['\\', '/']).filter(|_| Path::new(&text).is_absolute()) else {
+            return self.suggested.clear();
+        };
+        let (inside, start, number) = (PathBuf::from(&text[..=end]), text[end + 1..].to_string(), self.suggested_for);
+        cx.poster.run(move || Message::Suggested(number, extra::folders(&inside, &start, 8)));
+    }
+
+    /// The next or the one before of the suggested folders, written into the address.
+    fn choose_suggested(&mut self, back: bool) {
+        let count = self.suggested.len();
+        if count == 0 {
+            return;
+        }
+        let at = match (self.suggested_at, back) {
+            (None, false) => 0,
+            (None, true) => count - 1,
+            (Some(at), false) => (at + 1) % count,
+            (Some(at), true) => (at + count - 1) % count,
+        };
+        self.suggested_at = Some(at);
+        self.editing = Editing::Address(Field::new(&self.suggested[at].to_string_lossy()));
+        if let Editing::Address(field) = &mut self.editing {
+            field.select(usize::MAX, usize::MAX);
+        }
+    }
+
+    fn below_menu(&self, cx: Context, folders: Vec<PathBuf>) {
+        let item = |f: PathBuf| MenuItem::new(tab::name_of(&f).replace('&', "&&"), f).symbol("\u{E8B7}");
+        let mut items: Vec<_> = folders.into_iter().map(item).collect();
+        if items.is_empty() {
+            items.push(MenuItem::info("No folders in it"));
+        }
+        let poster = cx.poster.clone();
+        cx.later(move |hwnd| {
+            if let Some(folder) = window::menu(hwnd, items) {
+                poster.post(Message::Follow(folder));
+            }
+        });
+    }
+
     fn switched(&mut self, cx: Context) {
+        self.way = self.preferences.way(self.tab().place.folder());
+        if self.preferences.reopen && self.pick.is_none() {
+            let folder = |t: &Tab| t.place.folder().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            settings::keep_tabs(&self.tabs.iter().map(folder).collect::<Vec<_>>(), self.at);
+        }
         (self.editing, self.drag, self.hot_item) = (Editing::None, Drag::None, None);
         self.ask = None;
         self.inside = self.tab().place.folder().and_then(archive::split).map(|s| s.0);
@@ -642,7 +821,8 @@ impl Files {
         (tab.number, tab.loading) = (number, tab.place != Place::Home);
         if tab.place != Place::Home {
             let folder = tab.place.folder().map(Path::to_path_buf);
-            let (id, sort) = (tab.id, (self.preferences.sort, self.preferences.descending));
+            let way = self.preferences.way(folder.as_deref());
+            let (id, sort) = (self.tab().id, (way.sort, way.descending));
             let wanted = self.wanted_files();
             cx.poster.run(move || {
                 let listed = folder.map_or_else(|| Ok((bin::list(), false)), |f| look(&f, hidden));
@@ -955,7 +1135,14 @@ impl Files {
     fn command(&mut self, cx: Context, command: Command) {
         let anywhere = matches!(
             command,
-            Command::EmptyBin | Command::SelectAll | Command::SortMenu | Command::Sort(_) | Command::Descending(_)
+            Command::EmptyBin
+                | Command::SelectAll
+                | Command::Invert
+                | Command::Undo
+                | Command::Redo
+                | Command::SortMenu
+                | Command::Sort(_)
+                | Command::Descending(_)
         );
         if self.tab().in_bin() && !anywhere {
             return self.command_in_bin(cx, command);
@@ -1006,8 +1193,27 @@ impl Files {
                 {
                     self.cut.clear();
                     self.run(cx, if cut { Op::Move { files, to } } else { Op::Copy { files, to } });
+                } else if let Some(to) =
+                    self.tab().place.folder().filter(|f| !self.tab().searching() && !archive::is_inside(f))
+                    && extra::has_picture()
+                {
+                    let to = to.to_path_buf();
+                    cx.poster.run(move || match extra::paste_picture(&to) {
+                        Ok(name) => {
+                            let rename = Some(to.join(&name));
+                            Message::Done { result: Ok(None), select: vec![name], rename, words: None }
+                        }
+                        Err(e) => Message::Done { result: Err(e), select: Vec::new(), rename: None, words: None },
+                    });
                 }
             }
+            Command::Shortcut if !files.is_empty() => cx.poster.run(move || {
+                let (result, select) = match extra::shortcuts(&files) {
+                    Ok(names) => (Ok(None), names),
+                    Err(e) => (Err(e), Vec::new()),
+                };
+                Message::Done { result, select, rename: None, words: None }
+            }),
             Command::Rename => {
                 if let Some(item) = first {
                     let mut field = Field::new(&item.name);
@@ -1079,7 +1285,7 @@ impl Files {
                 }
             }
             Command::SortMenu => {
-                let (sort, descending) = (self.preferences.sort, self.preferences.descending);
+                let Way { sort, descending, .. } = self.way;
                 let item =
                     |name: &str, command, on| MenuItem::new(name, command).symbol(if on { "\u{E73E}" } else { "" });
                 let title = if self.tab().in_bin() { Column::title_in_bin } else { Column::title };
@@ -1088,16 +1294,27 @@ impl Files {
                 items.push(MenuItem::line());
                 items.push(item("Smallest, oldest, A first", Command::Descending(false), !descending));
                 items.push(item("Largest, newest, Z first", Command::Descending(true), descending));
+                if folder.is_some() {
+                    let own = self.preferences.has_own(folder.as_deref());
+                    items.push(MenuItem::line());
+                    items.push(item("Only for this folder, with its view", Command::Own(!own), own));
+                }
                 self.second_menu(cx, items);
             }
             Command::Sort(column) => {
-                if column != self.preferences.sort {
+                if column != self.way.sort {
                     self.sort_by(cx, column);
                 }
             }
             Command::Descending(descending) => {
-                if descending != self.preferences.descending {
-                    self.sort_by(cx, self.preferences.sort);
+                if descending != self.way.descending {
+                    self.sort_by(cx, self.way.sort);
+                }
+            }
+            Command::Own(own) => {
+                if let Some(folder) = folder {
+                    self.preferences.set_own(&folder, own);
+                    self.sort_tabs();
                 }
             }
             Command::Terminal => {
@@ -1143,25 +1360,26 @@ impl Files {
                 Ok(())
             }),
             Command::SelectAll => self.tab_mut().selected.fill(true),
-            Command::Undo => {
-                if let Some(undo) = self.undo.pop() {
+            Command::Invert => self.tab_mut().selected.iter_mut().for_each(|s| *s = !*s),
+            Command::Undo | Command::Redo => {
+                let redo = command == Command::Redo;
+                if let Some(undo) = if redo { self.redo.pop() } else { self.undo.pop() } {
+                    let files = undo.files();
                     let name = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    let select = undo.0.iter().map(|u| name(&u.0)).collect();
-                    let files: Vec<PathBuf> = undo.0.iter().map(|u| u.0.clone()).collect();
+                    let select = files.iter().map(name).collect();
                     let poster = cx.poster.clone();
-                    let shown = Transfer::back(&files, move || drop_bool(poster.post(Message::Further)));
+                    let tell = move || drop_bool(poster.post(Message::Further));
+                    let shown = Transfer::back(undo.doing(), &files, tell);
                     self.transfers.push(shown.clone());
-                    let busy = window::Busy::start();
+                    let (busy, hwnd) = (window::Busy::start(), cx.hwnd.0 as isize);
                     cx.poster.run(move || {
-                        let result = ops::undo(&undo, &shown);
+                        let result = ops::undo(HWND(hwnd as _), &undo, &shown);
                         shown.finish();
                         drop(busy);
-                        // what is left can be undone once nothing is in the way
-                        let (words, left) = result.err().unzip();
-                        Message::Done { result: Ok(left), select, rename: None, words }
+                        Message::Back { redo, result, select }
                     });
                 } else {
-                    self.notify(cx, "Nothing to undo. Deleted files are in the recycle bin.".into());
+                    self.notify(cx, if redo { "Nothing to do again." } else { "Nothing to undo." }.into());
                 }
             }
             _ => {}
@@ -1269,6 +1487,7 @@ impl Files {
             items.push(i("Copy\tCtrl+C", Command::Copy));
             items.push(i("Copy path\tCtrl+Shift+C", Command::CopyPath));
             if !inside {
+                items.push(i("Create a shortcut", Command::Shortcut).when(!searching));
                 items.push(i("Pack as ZIP", Command::Pack).when(!searching));
                 items.push(i("Pack as…", Command::PackAs).when(!searching));
             }
@@ -1295,11 +1514,14 @@ impl Files {
             items.extend([
                 i("New folder\tCtrl+Shift+N", Command::NewFolder).when(changes),
                 i("New text file", Command::NewFile).when(changes),
-                i("Paste\tCtrl+V", Command::Paste).when(changes && ops::from_clipboard().is_some()),
+                i("Paste\tCtrl+V", Command::Paste)
+                    .when(changes && (ops::from_clipboard().is_some() || !inside && extra::has_picture())),
                 i("Undo\tCtrl+Z", Command::Undo).when(!self.undo.is_empty()),
+                i("Redo\tCtrl+Y", Command::Redo).when(!self.redo.is_empty()),
                 line(),
                 i("Sort by…", Command::SortMenu),
                 i("Select all\tCtrl+A", Command::SelectAll),
+                i("Select the others", Command::Invert).when(!tab.items.is_empty()),
                 i("Copy path", Command::CopyPath),
             ]);
             if !inside {
@@ -1337,6 +1559,11 @@ impl Files {
                 item("Copy path", Command::CopyPath),
                 if pinned { pin.symbol(UNPIN) } else { pin },
                 MenuItem::line(),
+            ]);
+            if self.drives.iter().any(|d| d.removable && d.path == path) {
+                items.push(item("Eject", Command::Eject));
+            }
+            items.extend([
                 item("Properties", Command::Properties),
                 item("More from other programs…", Command::FullMenu),
             ]);
@@ -1365,6 +1592,24 @@ impl Files {
             Command::DiskSpace => drop_bool(apps::DISK_SPACE.start([place])),
             Command::CopyPath => shell::copy_text(&place.to_string_lossy()),
             Command::Pin => self.pin(place),
+            Command::Eject => {
+                // it can't go while a tab looks into it
+                for at in 0..self.tabs.len() {
+                    if self.tabs[at].place.folder().is_some_and(|f| f.starts_with(&place)) {
+                        let before = std::mem::replace(&mut self.at, at);
+                        self.go(cx, Place::Home);
+                        self.at = before;
+                    }
+                }
+                self.switched(cx);
+                let hwnd = cx.hwnd.0 as isize;
+                cx.poster.run(move || {
+                    let _ = unsafe { OleInitialize(None) };
+                    // Windows says it if a program still uses it
+                    shell::verb(HWND(hwnd as _), &place, "eject");
+                    Message::Drives(shell::drives())
+                });
+            }
             Command::Properties => self.show_facts(cx, facts::item(&place).into_iter().collect()),
             _ => cx.later(move |hwnd| drop(ops::full_menu(hwnd, &[place]))),
         }
@@ -1461,6 +1706,7 @@ impl Files {
                 self.at = (self.at + if shift { count - 1 } else { 1 }) % count;
                 self.switched(cx);
             }
+            VK_T if ctrl && shift => self.reopen_tab(cx),
             VK_T if ctrl => {
                 let place = self.tab().place.clone();
                 self.new_tab(cx, place);
@@ -1478,7 +1724,9 @@ impl Files {
             VK_C if ctrl => self.command(cx, Command::Copy),
             VK_X if ctrl => self.command(cx, Command::Cut),
             VK_V if ctrl => self.command(cx, Command::Paste),
+            VK_Z if ctrl && shift => self.command(cx, Command::Redo),
             VK_Z if ctrl => self.command(cx, Command::Undo),
+            VK_Y if ctrl => self.command(cx, Command::Redo),
             VK_A if ctrl => self.command(cx, Command::SelectAll),
             VK_H if ctrl => self.set(cx, Action::Hidden),
             VK_R if ctrl => self.refresh(cx),
@@ -1568,6 +1816,7 @@ impl Files {
     fn edit_address(&mut self, cx: Context) {
         let path = self.tab().place.folder().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         self.editing = Editing::Address(Field::new(&path));
+        (self.suggested, self.suggested_at) = (Vec::new(), None);
         cx.redraw();
     }
 
@@ -1603,6 +1852,21 @@ impl Files {
                 }
             }
             (Editing::Search, _) if edited == Edited::Text => self.search_typed(cx),
+            (Editing::Address(_), _) if edited == Edited::Text => self.suggest(cx),
+            (Editing::Address(_), VK_UP | VK_DOWN) => self.choose_suggested(key.code == VK_UP),
+            (Editing::Address(_), VK_TAB) if !key.ctrl => {
+                // takes the first one, and goes on inside it
+                if self.suggested_at.is_none() {
+                    self.choose_suggested(false);
+                }
+                if let (Editing::Address(field), false) = (&mut self.editing, self.suggested.is_empty()) {
+                    field.typed('\\');
+                    self.suggest(cx);
+                }
+            }
+            (Editing::Address(_), VK_ESCAPE) if !self.suggested.is_empty() => {
+                (self.suggested, self.suggested_for) = (Vec::new(), self.count());
+            }
             (Editing::Address(field), VK_RETURN) => {
                 let text = field.text();
                 self.editing = Editing::None;
@@ -1632,7 +1896,12 @@ impl Files {
                     self.search_typed(cx);
                 }
             }
-            Editing::Address(field) | Editing::Rename(_, field) | Editing::Password(field) => drop(field.typed(c)),
+            Editing::Address(field) => {
+                if field.typed(c) {
+                    self.suggest(cx);
+                }
+            }
+            Editing::Rename(_, field) | Editing::Password(field) => drop(field.typed(c)),
             Editing::Name => drop(self.pick.as_mut().map(|p| p.name.typed(c))),
             Editing::None => {
                 if self.facts.is_some() {
@@ -1677,7 +1946,36 @@ impl Files {
                 self.refresh(cx);
                 self.look_around(cx);
             }
-            Hit::View => self.set(cx, Action::Large(!self.preferences.large)),
+            Hit::View => self.set(cx, Action::Large(!self.way.large)),
+            Hit::Below(place) => match place.folder().map(Path::to_path_buf) {
+                Some(folder) => cx.poster.run(move || Message::Below(extra::folders(&folder, "", 100))),
+                None => self.below_menu(cx, self.drives.iter().map(|d| d.path.clone()).collect()),
+            },
+            Hit::Suggested(at) => {
+                if let Some(folder) = self.suggested.get(at).cloned() {
+                    self.go(cx, Place::Folder(folder));
+                }
+            }
+            Hit::Checksum => {
+                let Some((facts, file)) = self.facts.as_mut().and_then(|f| f.one_file().map(|p| (f, p))) else {
+                    return;
+                };
+                match &facts.checksum {
+                    Sum256::Is(sum) => {
+                        shell::copy_text(sum);
+                        self.notify(cx, "The checksum is on the clipboard".into());
+                    }
+                    Sum256::Counting => {}
+                    Sum256::No => {
+                        facts.checksum = Sum256::Counting;
+                        let number = facts.number;
+                        cx.poster.run(move || {
+                            let sum = extra::checksum(&file, || facts::is_newest(number));
+                            Message::Checksum(file, sum)
+                        });
+                    }
+                }
+            }
             Hit::Preview => self.set(cx, Action::Preview),
             Hit::Settings => self.show_settings(cx, Some(settings::Tab::General)),
             Hit::Address => self.edit_address(cx),
@@ -1746,12 +2044,20 @@ impl Files {
             };
             return self.search_typed(cx);
         }
-        let p = &mut self.preferences;
-        p.descending = if p.sort == column { !p.descending } else { natural };
-        p.sort = column;
-        p.save();
-        let (sort, descending) = (p.sort, p.descending);
-        self.tabs.iter_mut().filter(|t| !t.searching()).for_each(|t| t.sort(sort, descending));
+        let folder = self.tab().place.folder().map(Path::to_path_buf);
+        let descending = if self.way.sort == column { !self.way.descending } else { natural };
+        self.preferences.set_way(folder.as_deref(), Way { sort: column, descending, ..self.way });
+        self.sort_tabs();
+    }
+
+    /// After the order was changed, for one folder or for all.
+    fn sort_tabs(&mut self) {
+        self.preferences.save();
+        self.way = self.preferences.way(self.tab().place.folder());
+        for tab in self.tabs.iter_mut().filter(|t| !t.searching()) {
+            let way = self.preferences.way(tab.place.folder());
+            tab.sort(way.sort, way.descending);
+        }
     }
 
     fn mouse_down(&mut self, cx: Context, canvas: MousePoint, button: Button, double: bool, ctrl: bool, shift: bool) {
@@ -1800,7 +2106,15 @@ impl Files {
         }
         match (hit, button) {
             (Some(Hit::Scroll), Button::Left) => return self.grab_scroll(cx, y),
-            (Some(hit), Button::Left) => return self.press(cx, hit),
+            (Some(hit), Button::Left) => {
+                let on_tab = matches!(hit, Hit::Tab(_));
+                self.press(cx, hit);
+                if on_tab {
+                    self.drag = Drag::Tab;
+                    cx.capture();
+                }
+                return;
+            }
             (Some(Hit::Tab(at) | Hit::CloseTab(at)), Button::Middle) => return self.close_tab(cx, at),
             (Some(Hit::Go(place)), Button::Middle) => return self.new_tab(cx, place),
             _ => {}
@@ -1958,6 +2272,18 @@ impl Files {
                 self.written().drag(x);
                 return cx.redraw();
             }
+            Drag::Tab => {
+                if let Some(Hit::Tab(to) | Hit::CloseTab(to)) = page::hit(&self.spots, x, y)
+                    && to != self.at
+                    && to < self.tabs.len()
+                {
+                    let tab = self.tabs.remove(self.at);
+                    self.tabs.insert(to, tab);
+                    self.at = to;
+                    cx.redraw();
+                }
+                return;
+            }
             Drag::None => {}
         }
         self.point(cx);
@@ -1996,6 +2322,9 @@ impl Files {
         }
         if button == Button::Right && self.settings.is_none() && self.facts.is_none() && self.ask.is_none() {
             let (x, y) = self.mouse;
+            if let Some(Hit::Tab(at) | Hit::CloseTab(at)) = page::hit(&self.spots, x, y) {
+                return self.tab_menu(cx, at);
+            }
             if let Some(Hit::Go(place)) = page::hit(&self.spots, x, y).filter(|h| *h != Hit::Go(Place::Home)) {
                 return self.place_menu(cx, place);
             }
@@ -2060,10 +2389,15 @@ impl Files {
                 p.folder_sizes = !p.folder_sizes;
                 self.refresh(cx);
             }
+            // on the settings page it is about all folders
+            Action::Large(large) if self.settings.is_some() => p.large = large,
             Action::Large(large) => {
-                p.large = large;
+                let folder = self.tabs[self.at].place.folder();
+                p.set_way(folder, Way { large, ..self.way });
+                self.way.large = large;
                 self.reveal = self.tab().focus;
             }
+            Action::Reopen => p.reopen = !p.reopen,
             Action::ReplaceExplorer => {
                 if self.replaced {
                     explorer::give_back();
@@ -2160,7 +2494,7 @@ impl Files {
             }
             Message::Sizes(folder, sizes) => {
                 let sizes: std::collections::HashMap<String, u64> = sizes.into_iter().collect();
-                let (sort, descending) = (self.preferences.sort, self.preferences.descending);
+                let Way { sort, descending, .. } = self.preferences.way(Some(&folder));
                 for tab in self.tabs.iter_mut().filter(|t| t.place.folder() == Some(&folder) && !t.searching()) {
                     for item in tab.items.iter_mut().filter(|i| i.folder) {
                         item.size = sizes.get(&item.name).copied();
@@ -2218,6 +2552,9 @@ impl Files {
                 words.into_iter().for_each(|w| self.notify(cx, w));
                 match result {
                     Ok(undo) => {
+                        if undo.is_some() {
+                            self.redo.clear();
+                        }
                         self.undo.extend(undo);
                         // unless another folder is shown by now
                         let new = rename.filter(|new| new.parent() == self.tab().place.folder());
@@ -2229,6 +2566,39 @@ impl Files {
                     Err(e) => self.notify(cx, e),
                 }
                 self.refresh(cx);
+            }
+            Message::Back { redo, result, select } => {
+                self.show_transfers(cx);
+                let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
+                match result {
+                    Ok(again) => to.extend(again),
+                    Err((words, left)) => {
+                        // what is left can be taken back once nothing is in the way
+                        from.extend(Some(left).filter(|l| !l.files().is_empty()));
+                        self.notify(cx, words);
+                    }
+                }
+                self.tab_mut().wanted = select;
+                self.refresh(cx);
+            }
+            Message::ForTab(work, id) => self.for_tab(cx, work, id),
+            Message::Below(folders) => self.below_menu(cx, folders),
+            Message::Suggested(number, folders) => {
+                if number == self.suggested_for {
+                    self.suggested = folders;
+                }
+            }
+            Message::Checksum(file, sum) => {
+                let copied = extra::copied_checksum();
+                let facts = self.facts.as_mut().filter(|f| f.one_file().as_ref() == Some(&file));
+                match (facts, sum) {
+                    (Some(facts), Ok(Some(sum))) => facts.show_checksum(sum, copied),
+                    (Some(facts), Err(e)) => {
+                        facts.checksum = Sum256::No;
+                        self.notify(cx, e);
+                    }
+                    _ => {}
+                }
             }
             Message::Chose(command) => self.command(cx, command),
             Message::ChoseFor(command, place) => self.chose_for(cx, command, place),
@@ -2284,6 +2654,10 @@ impl Files {
 }
 
 fn drop_bool(_: bool) {}
+
+fn work_is_all(work: TabWork) -> bool {
+    matches!(work, TabWork::CloseOthers)
+}
 
 struct MousePoint {
     x: f32,
@@ -2373,6 +2747,11 @@ impl App for Files {
             }
             Event::Active(false) => self.name_clicked = None,
             Event::Dropped(_) => {} // see `ops::accept_drops`
+            Event::Settings => {
+                self.preferences = Preferences::load();
+                self.sort_tabs();
+                self.refresh(cx);
+            }
             Event::Message(message) => self.receive(cx, message),
         }
         // whatever happened may have selected another file

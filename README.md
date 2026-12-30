@@ -17,7 +17,7 @@ No bloat. No telemetry. No ads. No account.
 ![Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/license-source--available-5c6270?style=flat-square)
 
-[Download](#%EF%B8%8F-download) · [Fast Files](#fast-files) · [Fast Search](#fast-search) · [Fast Disk Space](#fast-disk-space) · [Fast File Recovery](#fast-file-recovery) · [Fast Disk Eraser](#fast-disk-eraser) · [Fast Task Manager](#fast-task-manager) · [Fast Start](#fast-start) · [Fast Photo Viewer](#fast-photo-viewer) · [Fast Video Viewer](#fast-video-viewer) · [Updates](#-updates-and-privacy) · [Build](#%EF%B8%8F-building-from-source) · [Docs](#-documentation)
+[Download](#%EF%B8%8F-download) · [Fast Files](#fast-files) · [Fast Search](#fast-search) · [Fast Disk Space](#fast-disk-space) · [Fast File Recovery](#fast-file-recovery) · [Fast Disk Eraser](#fast-disk-eraser) · [Fast Task Manager](#fast-task-manager) · [Fast Start](#fast-start) · [Fast Taskbar](#fast-taskbar) · [Fast Leftovers](#fast-leftovers) · [Fast Registry](#fast-registry) · [Fast Photo Viewer](#fast-photo-viewer) · [Fast Video Viewer](#fast-video-viewer) · [Updates](#-updates-and-privacy) · [Build](#%EF%B8%8F-building-from-source) · [Docs](#-documentation)
 
 ### [⬇ Download the latest release](https://github.com/Akulav/fast-apps/releases/latest)
 
@@ -34,9 +34,12 @@ No bloat. No telemetry. No ads. No account.
 | <img src="assets/icons/fast-disk-eraser.png" width="40" alt=""> | [**Fast Disk Eraser**](#fast-disk-eraser) | Erases files, folders and free space, so that recovery programs find nothing |
 | <img src="assets/icons/fast-task-manager.png" width="40" alt=""> | [**Fast Task Manager**](#fast-task-manager) | What the PC is doing, how warm it gets and how worn its disks are |
 | <img src="assets/icons/fast-start.png" width="40" alt=""> | [**Fast Start**](#fast-start) | A Start menu like it used to be, with a search that knows your apps |
+| <img src="assets/icons/fast-taskbar.png" width="40" alt=""> | [**Fast Taskbar**](#fast-taskbar) | A clean taskbar: your windows, the time, and little else |
+| <img src="assets/icons/fast-leftovers.png" width="40" alt=""> | [**Fast Leftovers**](#fast-leftovers) | Finds what uninstalled apps left in folders and in the registry |
+| <img src="assets/icons/fast-registry.png" width="40" alt=""> | [**Fast Registry**](#fast-registry) | A registry explorer with search and undo |
 | <img src="assets/icons/fast-photo-viewer.png" width="40" alt=""> | [**Fast Photo Viewer**](#fast-photo-viewer) | Open a photo and see it. HDR, camera RAW, forty more formats |
 | <img src="assets/icons/fast-video-viewer.png" width="40" alt=""> | [**Fast Video Viewer**](#fast-video-viewer) | Plays videos on the graphics card. HEVC and Dolby Digital built in |
-| <img src="assets/icons/fast-apps.png" width="40" alt=""> | **Fast Apps** | The launcher: starts them, updates them together, removes the ones you don't want. With an icon next to the clock |
+| <img src="assets/icons/fast-apps.png" width="40" alt=""> | **Fast Apps** | The launcher: starts them, updates them together, removes the ones you don't want, and has the settings of all in one place. With an icon next to the clock |
 
 Every app has a dark and a light theme, follows Windows or your choice, and is drawn by the graphics card.
 
@@ -57,18 +60,19 @@ Every release also has `fast-apps-X.Y.Z-SHA256SUMS.txt`, so you can check your d
 | | |
 | --- | --- |
 | **There at once** | `System32` with its 5,000 files is on the screen about 0.11 s after the start. Explorer takes about 0.76 s for it on the same PC (middle of 5 runs each). |
-| **Tabs** | `Ctrl+T`, middle click on a folder, or **Open in a new tab**. |
+| **Tabs** | `Ctrl+T`, middle click on a folder, or **Open in a new tab**. Drag them into another order, open a closed one again, and start with those that were open last if you like. |
 | **Instant search** | Type, and every file on the PC that fits is there. Everywhere or in this folder. |
 | **Sizes of folders** | In the list, like those of files, and you can sort by them. Needs Fast Search. |
 | **Pictures** | Thumbnails, loaded without holding up the list. |
 | **Nothing in the way** | No ads, no "recommended", no cloud, no ribbon. A right click opens a short menu at once; **More from other programs…** has the rest. |
-| **Safe copying** | Copy, move and delete are Windows' own, recycle bin and questions included. A card in the corner shows how far it is, with pause and stop. `Ctrl+Z` takes back moving and renaming. |
+| **Safe copying** | Copy, move and delete are Windows' own, recycle bin and questions included. A card in the corner shows how far it is, with pause and stop. `Ctrl+Z` takes back moving, renaming and deleting, `Ctrl+Y` does it again. |
 | **The recycle bin** | Look into it, put things back or empty it, without Explorer. |
-| **Replaces Explorer, if you like** | One switch: `Win+E`, the recycle bin and folders opened by other programs open Fast Files. Off again just like that. The desktop and the taskbar stay Windows', and a program that starts Explorer by name still gets Explorer. |
+| **Replaces Explorer, if you like** | One switch: `Win+E`, the recycle bin and folders opened by other programs open Fast Files. Off again just like that. The desktop stays Windows', and a program that starts Explorer by name still gets Explorer. |
 | **Open and Save in other programs** | Where a browser or another program asks for a file, Fast Files opens in place of Windows' old window, with the same types, names and questions. One switch turns it off. Programs that put something of their own into that window, and those run as administrator, keep Windows'. |
 | **Preview** | Pictures, documents and the beginning of text files, next to the list. |
 | **Archives open like folders** | Double-click a ZIP, 7z, RAR or [any other](#archives): look around, search, sort, preview, open, drag files out. Passwords too. |
-| **Properties** | Size with everything inside, dates, what opens it, read-only and hidden. For one file, a folder or many at once, and in archives. |
+| **Properties** | Size with everything inside, dates, what opens it, read-only and hidden. For one file, a folder or many at once, and in archives. The SHA-256 checksum too, compared with the one you copied. |
+| **A view for each folder** | Order, pictures or list: for all folders, or for one alone. |
 | **Rename like in Windows** | `F2`, or click the name of a selected file once more. |
 
 #### Archives
@@ -91,11 +95,11 @@ Every release also has `fast-apps-X.Y.Z-SHA256SUMS.txt`, so you can check your d
 | --- | --- |
 | `Enter`, `Ctrl+Enter` | Open, open in a new tab |
 | `Alt+←` `Alt+→` `Alt+↑`, `Backspace`, mouse back / forward | Back, forward, the folder above |
-| `Ctrl+T` `Ctrl+W` `Ctrl+Tab` | New tab, close tab, next tab |
+| `Ctrl+T` `Ctrl+W` `Ctrl+Tab`, `Ctrl+Shift+T` | New tab, close tab, next tab, open the closed one again |
 | `Ctrl+F`, `F3` | Search |
 | `Ctrl+L`, `Alt+D` | Type a folder; `%AppData%` works too |
 | Letters | Jump to a name |
-| `Ctrl+C` `Ctrl+X` `Ctrl+V`, `Ctrl+Z` | Copy, cut, paste, undo |
+| `Ctrl+C` `Ctrl+X` `Ctrl+V`, `Ctrl+Z` `Ctrl+Y` | Copy, cut, paste, undo, redo |
 | `Ctrl+Shift+C` | Copy the path |
 | `F2`, `Ctrl+Shift+N` | Rename, new folder |
 | `Delete`, `Shift+Delete` | To the recycle bin, for ever |
@@ -125,7 +129,7 @@ More, and how it works: [docs/SEARCH.md](docs/SEARCH.md)
 
 ![Fast Disk Space](docs/images/fast-disk-space.png)
 
-Every folder is a box as large as the space it takes, with its files inside. Click to go into a folder, right-click to show it in Fast Files or move it to the recycle bin. With Fast Search on, a whole drive is there at once; without it, a folder with 81,000 files takes 0.4 s.
+Every folder is a box as large as the space it takes, with its files inside. Click to go into a folder, right-click to show it in Fast Files or move it to the recycle bin. **Largest files** lists the biggest ones below it. With Fast Search on, a whole drive is there at once; without it, a folder with 81,000 files takes 0.4 s.
 
 ## Fast File Recovery
 
@@ -160,11 +164,11 @@ SSDs and USB sticks decide themselves where they write, so an old copy can stay 
 | | |
 | --- | --- |
 | **There at once** | The first list is on the screen about 0.1 s after the start, and watching it takes less than a tenth of a percent of the processor. |
-| **Processes** | Processor, memory, disk, network and graphics of each, together with those that belong to it. End it or the whole tree, change its priority, pause it, find its file. |
+| **Processes** | Processor, memory, disk, network and graphics of each, together with those that belong to it. End it or the whole tree, change its priority, pause it, find its file. Go to its window, or ask it to close as its X does. Those that don't answer are marked. |
 | **Performance** | Processor (all cores too), memory, every disk, network and graphics card, with graphs that have a scale and a time axis. |
 | **Temperatures** | Of disks and graphics cards. That of the processor too, if HWiNFO or MSI Afterburner shares it: Windows keeps it for itself. |
 | **Wear of disks** | How much of an SSD's life is used, what was written in all, hours, errors and warnings. Some of it needs an administrator. |
-| **Startup apps, services** | Turn off what starts with Windows and see where it is. Start, stop and sort services. |
+| **Startup apps, services** | Turn off what starts with Windows and see where it is. Start, stop and restart services, and choose when they start. |
 
 ## Fast Start
 
@@ -175,7 +179,36 @@ A Start menu in two columns: your apps on the left, your folders and Windows' pl
 - **Pin** apps with a right click. The arrow behind an app shows what you opened with it.
 - `Ctrl+Shift+Enter` starts an app as administrator. `Ctrl+Shift+Esc` can open Fast Task Manager.
 
+With more than one screen, it opens where you click, or for the key where the mouse is.
+
 While a program that runs as administrator is in front, Windows keeps the key for itself and opens its own menu.
+
+## Fast Taskbar
+
+Start, your pinned apps, the open windows, and on the right the network, the volume and the clock. On every screen. It is **off until you turn it on**.
+
+- Windows' own taskbar is only hidden, not changed. Turn this off, end it or let it crash, and Windows' own is back.
+- A click opens, brings to front or minimizes. A right click pins and closes. The mouse wheel over the volume changes it.
+- **The arrow** shows Windows' own taskbar for a moment, for the icons next to the clock.
+- What it doesn't have: numbers and progress on the icons, previews of windows, and the lists of recent files behind them. It doesn't save memory either, as Explorer keeps its own taskbar loaded.
+
+## Fast Leftovers
+
+Finds what apps left behind when they were uninstalled: entries in the list of apps, shortcuts and startup entries that lead nowhere, folders nobody has used for months, and keys in the registry.
+
+- **It only suggests.** *Sure* is what names a program that isn't there any more, *maybe* is what only looks forgotten. Nothing is ticked before you do it.
+- **Everything can come back.** Folders and shortcuts go to the recycle bin. Keys are saved as a file first, and **Put back** reads it again.
+- Folders that may hold saved games say so.
+
+Don't expect a faster PC from it: leftovers cost space and order, hardly any speed.
+
+## Fast Registry
+
+- **Search** through keys, names and texts: all 426,000 keys of a PC in about 5 seconds.
+- **Undo.** `Ctrl+Z` takes back every change made in the window, deleted keys included. Those are also saved as a file first.
+- **An address bar** that takes `HKCU\Software` and the like, favourites, back and forward.
+- Every kind of value can be changed, and keys saved and read as `.reg` files. What reading a file changes is the one thing that can't be undone.
+- What belongs to the whole PC can only be changed as administrator: the shield at the top opens the window again that way.
 
 ## Fast Photo Viewer
 
@@ -211,6 +244,8 @@ What it leaves out on purpose: filters and retouching, albums, tags, accounts, c
 | `Ctrl+S` | Save the turned copy |
 | `F`, `F11`, `Enter` | Full screen |
 | `Ctrl+C` | Copy the picture and the file |
+| `P` | Slide show |
+| `Ctrl+P` | Print |
 | `Ctrl+O`, or drop a file or folder | Open |
 | `I` | Details: size, date, camera, lens, exposure |
 | `E` | Show in folder |

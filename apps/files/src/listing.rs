@@ -112,6 +112,9 @@ pub fn list(folder: &Path, hidden: bool) -> Result<Vec<Item>, Fail> {
     if let Some((archive, inside)) = archive::split(folder) {
         return archive::open(&archive)?.list(&inside, hidden);
     }
+    if let Some(server) = crate::extra::server(folder) {
+        return Ok(crate::extra::shares(folder, &server)?);
+    }
     let entries = std::fs::read_dir(folder).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => "This folder does not exist, or its drive is not there.".to_string(),
         std::io::ErrorKind::PermissionDenied => "You may not look into this folder.".into(),

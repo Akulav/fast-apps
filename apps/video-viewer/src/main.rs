@@ -15,7 +15,7 @@ use fast_common::canvas::{Align, Canvas, Image, Rect, inside, rect};
 use fast_common::page::{self, Page, Spot, TabItem};
 use fast_common::theme::Choice;
 use fast_common::window::{self, App, BUTTONS, Button, Buttons, Cx, Event, Item, Key, Options, TITLE};
-use fast_common::{apps, dialog, registry, shell, update};
+use fast_common::{apps, dialog, registry, settings, shell, update};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER;
@@ -51,6 +51,7 @@ const KEYS: &[(&str, &str)] = &[
     ("S", "Subtitles"),
     ("A", "Next sound track"),
     ("L", "Again and again"),
+    ("T", "Stay above other windows"),
     ("Ctrl O", "Open"),
     ("F1", "These keys"),
 ];
@@ -80,6 +81,7 @@ enum Hit {
     Close,
     Theme(Choice),
     Loop,
+    OnTop,
     GoOn,
     Default,
     Author,
@@ -121,6 +123,8 @@ struct Viewer {
     muted: bool,
     speed: f64,
     again: bool,
+    /// Stays above the other windows.
+    on_top: bool,
     go_on: bool,
     sounds: Vec<Sound>,
     sound: usize,
@@ -196,8 +200,9 @@ impl Viewer {
             volume,
             muted: registry::read_flag(KEY, "Muted", false),
             speed: 1.0,
-            again: registry::read_flag(KEY, "Loop", false),
-            go_on: registry::read_flag(KEY, "GoOn", true),
+            again: settings::LOOP.on(),
+            on_top: false,
+            go_on: settings::GO_ON.on(),
             sounds: Vec::new(),
             sound: 0,
             subtitles: Vec::new(),
@@ -438,14 +443,20 @@ impl Viewer {
             Hit::Theme(choice) => cx.later(move |_| choice.save()),
             Hit::Loop => {
                 self.again = !self.again;
-                registry::write_number(KEY, "Loop", self.again as u32);
+                settings::LOOP.write(self.again as u32);
                 if self.section.is_none() {
                     self.notify(cx, if self.again { "Again and again" } else { "Only once" });
                 }
             }
+            Hit::OnTop => {
+                self.on_top = !self.on_top;
+                let on = self.on_top;
+                cx.later(move |hwnd| window::on_top(hwnd, on));
+                self.notify(cx, if on { "Stays above other windows" } else { "Like other windows" });
+            }
             Hit::GoOn => {
                 self.go_on = !self.go_on;
-                registry::write_number(KEY, "GoOn", self.go_on as u32);
+                settings::GO_ON.write(self.go_on as u32);
             }
             Hit::Default => shell::open("ms-settings:defaultapps?registeredAppUser=Fast%20Video%20Viewer"),
             Hit::Author => shell::open(update::AUTHOR),
@@ -554,6 +565,7 @@ impl Viewer {
             VK_S => self.next_subtitle(cx),
             VK_A => self.next_sound(cx),
             VK_L => self.press(cx, Hit::Loop),
+            VK_T => self.press(cx, Hit::OnTop),
             VK_OEM_4 => self.faster(cx, -1),
             VK_OEM_6 => self.faster(cx, 1),
             VK_OEM_COMMA | VK_OEM_PERIOD => {
@@ -587,6 +599,11 @@ impl Viewer {
             i(format!("{}\tL", if self.again { "Play only once" } else { "Again and again" }), "\u{E8EE}", Hit::Loop),
             Item::line(),
             i("Full screen\tF".into(), "\u{E740}", Hit::Full),
+            i(
+                format!("{}\tT", if self.on_top { "Like other windows" } else { "Always on top" }),
+                "\u{E718}",
+                Hit::OnTop,
+            ),
             i("Open…\tCtrl+O".into(), "\u{E8E5}", Hit::Open),
             i("Settings".into(), "\u{E713}", Hit::Settings),
         ];
@@ -838,13 +855,8 @@ impl Viewer {
             Section::General => {
                 p.title("General")?;
                 p.theme(Hit::Theme)?;
-                p.switch(
-                    "Go on with the next video",
-                    "When a video ends, the next one in its folder starts.",
-                    self.go_on,
-                    Hit::GoOn,
-                )?;
-                p.switch("Again and again", "A video starts from the beginning when it ends.", self.again, Hit::Loop)?;
+                p.setting(&settings::GO_ON, self.go_on as u32, |_| Hit::GoOn)?;
+                p.setting(&settings::LOOP, self.again as u32, |_| Hit::Loop)?;
                 p.card_buttons(
                     "Open videos with this app",
                     "Windows asks you which types it should open.",
@@ -1032,6 +1044,10 @@ impl App for Viewer {
                 if let Some(path) = files.into_iter().next() {
                     cx.poster.post(Message::Open(path));
                 }
+            }
+            Event::Settings => {
+                (self.go_on, self.again) = (settings::GO_ON.on(), settings::LOOP.on());
+                cx.redraw();
             }
             Event::Message(message) => self.receive(cx, message),
             _ => {}

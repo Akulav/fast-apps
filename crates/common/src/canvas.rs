@@ -12,6 +12,7 @@ use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::InvalidateRect;
@@ -444,7 +445,13 @@ impl Canvas {
         }
         unsafe {
             self.context.EndDraw(None, None)?;
-            self.swapchain.Present(1, DXGI_PRESENT(0)).ok()
+            self.swapchain.Present(1, DXGI_PRESENT(0)).ok()?;
+            // that waits for the screen, unless the graphics driver is set not to, as many players have it. A thousand
+            // frames a second would only keep the processor busy.
+            if self.moving.get() && self.clock.get().elapsed() < Duration::from_millis(2) {
+                let _ = DwmFlush();
+            }
+            Ok(())
         }
     }
 
@@ -824,7 +831,11 @@ impl Canvas {
 
     /// A line at the bottom that goes away by itself.
     pub fn notice(&self, text: &str) -> Result<()> {
-        let area = self.notice_box();
+        let mut area = self.notice_box();
+        // longer words get more room
+        let more = (self.measure(text, 13.0, true)? + 48.0 * self.dpi - (area.right - area.left)).max(0.0) / 2.0;
+        area.left = (area.left - more).max(16.0 * self.dpi).round();
+        area.right = (area.right + more).min(self.width - 16.0 * self.dpi).round();
         self.round_box(area, 19.0, self.theme.accent, 0.97);
         self.line_in(text, inset(area, 6.0 * self.dpi), 13.0, true, Align::Centre, self.theme.on_accent)
     }

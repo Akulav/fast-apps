@@ -126,6 +126,11 @@ impl Field {
         at
     }
 
+    /// Nothing comes after the caret, and nothing is marked.
+    pub fn at_end(&self) -> bool {
+        self.caret == self.text.len() && self.anchor == self.caret
+    }
+
     pub fn key(&mut self, key: &Key) -> Edited {
         let target = match key.code {
             VK_LEFT if key.ctrl => self.word(false),

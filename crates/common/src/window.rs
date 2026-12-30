@@ -87,6 +87,8 @@ pub enum Event<M> {
         ctrl: bool,
     },
     Timer(usize),
+    /// The launcher changed one of this app's settings.
+    Settings,
     /// The window is in front again, or no longer.
     Active(bool),
     /// Files were dropped on a window that asked for them with `Cx::accept_files`.
@@ -263,6 +265,12 @@ thread_local! {
     static AGAIN: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Keeps a window above all others, or no longer.
+pub fn on_top(hwnd: HWND, on: bool) {
+    let place = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    let _ = unsafe { SetWindowPos(hwnd, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+}
+
 /// Does the window fill the whole screen?
 pub fn is_full_screen() -> bool {
     BEFORE.get().is_some()
@@ -431,6 +439,7 @@ impl<A: App> Running for Window<A> {
             Event::Wheel { by, ctrl } => Event::Wheel { by, ctrl },
             Event::Timer(id) => Event::Timer(id),
             Event::Active(a) => Event::Active(a),
+            Event::Settings => Event::Settings,
             Event::Dropped(files) => Event::Dropped(files),
             Event::Message(()) => return Vec::new(),
         };
@@ -525,6 +534,10 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             redraw();
         }
         return other();
+    }
+    if message == crate::settings::changed_message() {
+        dispatch(hwnd, Event::Settings);
+        return LRESULT(0);
     }
     if let Some(done) = menu::message(message, wparam, lparam) {
         return done;
@@ -878,6 +891,23 @@ pub fn show_popup(hwnd: HWND, area: RECT) {
         let _ = ShowWindow(hwnd, SW_SHOW);
         to_front(hwnd);
         let _ = SetFocus(Some(hwnd));
+    }
+}
+
+/// Shows such a window without giving it the keyboard: a bar at the edge of the screen. Only from `Cx::later`.
+pub fn place_popup(hwnd: HWND, area: RECT) {
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE.0 as isize);
+        let (w, h) = (area.right - area.left, area.bottom - area.top);
+        for _ in 0..2 {
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), area.left, area.top, w, h, SWP_NOACTIVATE);
+        }
+        with(|r| {
+            r.canvas().dpi = GetDpiForWindow(hwnd) as f32 / 96.0;
+            r.paint();
+        });
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
 }
 

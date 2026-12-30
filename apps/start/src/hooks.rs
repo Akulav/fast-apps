@@ -6,13 +6,15 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 use crate::old::{self, REPLACED};
 
@@ -192,6 +194,40 @@ pub fn start_button(taskbar: HWND) -> Option<RECT> {
     }
 }
 
+/// The one of Fast Taskbar, which says how far its edges are from the bar's left one.
+fn our_button(bar: HWND) -> Option<RECT> {
+    let button = unsafe { GetPropW(bar, w!("FastStartButton")) }.0 as usize;
+    let mut area = RECT::default();
+    unsafe { GetWindowRect(bar, &mut area) }.ok()?;
+    let (left, right) = (area.left + (button & 0xffff) as i32, area.left + (button >> 16 & 0xffff) as i32);
+    (right > left).then_some(RECT { left, right, ..area })
+}
+
+/// The taskbar of the screen the mouse is on, and its Start button: that is where the key opens the menu.
+pub fn at_the_mouse() -> (Option<RECT>, Option<RECT>) {
+    let mut at = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut at) };
+    let screen = unsafe { MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST) };
+    let find = |class: PCWSTR| {
+        let mut last = None;
+        while let Ok(window) = unsafe { FindWindowExW(None, last, class, None) } {
+            if unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) } == screen {
+                return Some(window);
+            }
+            last = Some(window);
+        }
+        None
+    };
+    let Some(own) = find(w!("Shell_TrayWnd")).or_else(|| find(w!("Shell_SecondaryTrayWnd"))) else {
+        return (None, None);
+    };
+    let ours = find(w!("FastTaskbarBar"));
+    let ours = ours.filter(|o| unsafe { IsWindowVisible(*o) }.as_bool()).and_then(our_button);
+    let mut area = RECT::default();
+    let known = unsafe { GetWindowRect(own, &mut area) }.is_ok();
+    (known.then_some(area), ours.or_else(|| start_button(own)))
+}
+
 fn class_of(window: HWND) -> String {
     let mut name = [0u16; 32];
     let length = unsafe { GetClassNameW(window, &mut name) } as usize;
@@ -211,6 +247,9 @@ fn is_taskbar(window: HWND) -> bool {
 
 fn over_start(at: POINT) -> Option<RECT> {
     let taskbar = unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) };
+    if class_of(taskbar) == fast_common::resident::TASKBAR.class {
+        return our_button(taskbar).filter(|b| (b.left..b.right).contains(&at.x));
+    }
     if !is_taskbar(taskbar) {
         // StartAllBack and others lay a button of their own over the taskbar, which owns it
         let mut area = RECT::default();
@@ -344,6 +383,21 @@ pub fn listen(told: impl Fn(Heard) + Send + 'static) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_the_screen_of_the_mouse() {
+        use windows::Win32::Graphics::Gdi::MonitorFromRect;
+        let (bar, button) = at_the_mouse();
+        let mut at = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut at) };
+        println!("mouse {at:?}, taskbar {bar:?}, button {button:?}");
+        for area in bar.iter().chain(&button) {
+            let screens = unsafe {
+                [MonitorFromRect(area, MONITOR_DEFAULTTONEAREST), MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST)]
+            };
+            assert_eq!(screens[0], screens[1]);
+        }
+    }
 
     #[test]
     fn with_other_keys() {

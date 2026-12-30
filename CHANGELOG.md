@@ -4,6 +4,25 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-30
+
+### Added
+
+- **Fast Taskbar**: a clean taskbar with Start, your apps, network, volume and clock, on every screen. Off until you turn it on. Windows' own is only hidden, and comes back however this one ends.
+- **Fast Leftovers** finds what uninstalled apps left in folders, shortcuts and the registry. It suggests, you tick. Files go to the recycle bin, keys are saved first and can be put back.
+- **Fast Registry**: a registry explorer with a search through everything in about 5 seconds, an address bar, favourites, and undo for every change.
+- Fast Apps has the settings of all apps in one place. Open windows follow at once.
+- Fast Files: redo with `Ctrl+Y`, and undo for deleting. A view for one folder alone. Closed tabs open again with `Ctrl+Shift+T`, tabs can be dragged and have a menu, and the last ones can open at the start. Typing an address suggests folders. SHA-256 checksum in the properties. Create a shortcut, eject a drive, select the others, paste a copied picture as a file, and see what another PC shares.
+- Fast Task Manager: go to an app's window or ask it to close, restart services and choose when they start, and show a service's process.
+- Fast Disk Space lists the largest files.
+- Fast Photo Viewer: slide show with `P`, print, put a picture on the desktop.
+- Fast Video Viewer can stay above other windows (`T`).
+
+### Fixed
+
+- Fast Start always opened on the main screen when the Windows key was pressed. It opens on the screen the mouse is on.
+- Animations kept the processor busy where the graphics driver is set not to wait for the screen.
+
 ## [2.6.0] - 2026-12-30
 
 ### Changed
