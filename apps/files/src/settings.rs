@@ -142,27 +142,6 @@ pub fn keep_tabs(tabs: &[String], at: usize) {
     registry::write_number(KEY, "Tab", at as u32);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn own_ways() {
-        let mut p =
-            Preferences { own: Vec::new(), sort: Column::Name, descending: false, large: false, ..Preferences::load() };
-        let (one, two) = (Path::new("C:\\one"), Path::new("C:\\two"));
-        p.set_own(one, true);
-        p.set_way(Some(one), Way { sort: Column::Modified, descending: true, large: false });
-        assert_eq!((p.way(Some(one)).sort, p.way(Some(two)).sort), (Column::Modified, Column::Name));
-        p.set_way(Some(two), Way { sort: Column::Size, descending: true, large: true });
-        assert_eq!((p.way(None).sort, p.way(Some(one)).large), (Column::Size, false));
-        assert_eq!(read_own(&write_own(&p.own)), p.own);
-        assert!(read_own("9 0 0|C:\\x\nnonsense\n1|C:\\y").is_empty());
-        p.set_own(one, false);
-        assert_eq!(p.way(Some(one)).sort, Column::Size);
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tab {
     General,
@@ -259,4 +238,25 @@ pub fn draw(canvas: &Canvas, s: &State) -> Result<Vec<Spot<Action>>> {
         )?,
     }
     Ok(p.spots)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_ways() {
+        let mut p =
+            Preferences { own: Vec::new(), sort: Column::Name, descending: false, large: false, ..Preferences::load() };
+        let (one, two) = (Path::new("C:\\one"), Path::new("C:\\two"));
+        p.set_own(one, true);
+        p.set_way(Some(one), Way { sort: Column::Modified, descending: true, large: false });
+        assert_eq!((p.way(Some(one)).sort, p.way(Some(two)).sort), (Column::Modified, Column::Name));
+        p.set_way(Some(two), Way { sort: Column::Size, descending: true, large: true });
+        assert_eq!((p.way(None).sort, p.way(Some(one)).large), (Column::Size, false));
+        assert_eq!(read_own(&write_own(&p.own)), p.own);
+        assert!(read_own("9 0 0|C:\\x\nnonsense\n1|C:\\y").is_empty());
+        p.set_own(one, false);
+        assert_eq!(p.way(Some(one)).sort, Column::Size);
+    }
 }
