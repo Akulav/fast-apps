@@ -57,6 +57,7 @@ The programs sit next to each other in one folder and find each other there. Eac
 | `update.rs` | Finding, checking and installing a newer version |
 | `pictures.rs` | Icons of apps, loaded on a thread of their own |
 | `resident.rs` | The parts that stay in the background: starting, finding and ending them |
+| `folders.rs` | Choosing a folder inside of an app's window |
 | `settings.rs` | The settings of all apps in one list, for the apps and for the launcher |
 | `hive.rs` | The whole registry, for the apps that work on it: reading, changing, `.reg` files |
 | `shell.rs`, `registry.rs`, `apps.rs` | Clipboard, recycle bin, drives; settings; the other apps |
@@ -159,17 +160,18 @@ The simple ones stand in `settings.rs`, once: the app's own settings page and th
 - A ZIP is changed by writing a new one, in which everything else is copied without unpacking it, and putting that in the old one's place.
 - The right-click menu is the app's own and opens at once. **More from other programs…** (or `Shift`) builds Explorer's, with everything others added to it.
 - **Replace Explorer** (`crates/common/src/explorer.rs`) adds a verb for folders and drives and a command for `Win+E` under `HKEY_CURRENT_USER\Software\Classes`. What was set before is remembered and put back when it is turned off or the app is uninstalled. Programs that start `explorer.exe` themselves stay Windows'.
-- **Open and Save in other programs** puts nothing into other programs and changes nothing in Windows. `fast-files.exe --dialogs` sleeps in the background (2 MB) until Windows says that such a window opens. It makes that one invisible before it is ever seen and starts `fast-files.exe --pick`, which reads what is asked for, and in the end writes the choice into Windows' window and presses its button. So the program gets its answer from Windows, with all of Windows' own checks. Windows' window is simply made visible again if it holds something a program added, if Fast Files ends without an answer, or if the answer is not taken.
+- **A folder is chosen in the window that needs it** (`folders.rs` in `crates/common`), by every app. A second window can end up behind the first, which is locked until it is answered. Parts such as this one and the pages of the network have messages of their own: `Cx::part` wraps them into those of the app.
+- **Open and Save in other programs** puts nothing into other programs and changes nothing in Windows. `fast-files.exe --dialogs` sleeps in the background (2 MB) until Windows says that such a window opens. It makes that one invisible before it is ever seen and starts `fast-files.exe --pick`, which reads what is asked for, and in the end writes the choice into Windows' window and presses its button. So the program gets its answer from Windows, with all of Windows' own checks. Our window belongs to Windows' one (`belongs_to`), so it stays above the program that waits. Windows' window is simply made visible again if it holds something a program added, if Fast Files ends without an answer, or if the answer is not taken.
 
 ### Folders in the network
 
-A window of its own, run by the same program (`--network`, `--share <folder>`), in `apps/files/src/network`.
+Pages in the window of Fast Files (`--network` and `--share <folder>` open it there), in `apps/files/src/network`.
 
 | File | What it does |
 | --- | --- |
 | `connect.rs` | Finding PCs, signing in, drive letters |
 | `share.rs` | Sharing a folder, and stopping it |
-| `mod.rs`, `view.rs` | The window, step by step |
+| `mod.rs`, `view.rs` | The pages, step by step |
 
 - **Windows does all of it.** We have no network code: signing in is `WNetAddConnection2`, the password goes into Windows' own safe (`CredWrite`) and nowhere else.
 - **Sharing needs an administrator**, so the program starts itself once more with those rights, does that one thing and ends. What to do, and the password, go through a pipe with a random name that only this process may use: every program can read a command line.

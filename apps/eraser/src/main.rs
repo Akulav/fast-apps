@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use fast_common::canvas::{Canvas, Image, Rect, inside};
+use fast_common::folders::{self, Ask, Folders, Step};
 use fast_common::page::{self, Spot};
 use fast_common::scroll::Wheel;
 use fast_common::shell::{self, Taskbar};
@@ -78,6 +79,7 @@ enum Hit {
 }
 
 enum Message {
+    Folders(folders::Message),
     Added(Added),
     Drives(Vec<Drive>),
     Finished(Report),
@@ -96,6 +98,7 @@ struct Card {
 type Context<'a> = &'a Cx<Message>;
 
 struct Eraser {
+    folders: Folders<()>,
     screen: Screen,
     section: Option<Section>,
     entries: Vec<Entry>,
@@ -130,6 +133,7 @@ impl Eraser {
     fn new(cx: Context, canvas: &Canvas) -> Self {
         window::at_the_end(work::end);
         let mut app = Eraser {
+            folders: Folders::default(),
             screen: Screen::Files,
             section: None,
             entries: Vec::new(),
@@ -304,14 +308,22 @@ impl Eraser {
             Hit::Settings => self.show_section(cx, Some(Section::General)),
             Hit::Section(section) => self.show_section(cx, Some(section)),
             Hit::CloseSettings => self.show_section(cx, None),
-            Hit::AddFile | Hit::AddFolder => {
+            Hit::AddFolder => {
+                let ask = Ask {
+                    title: "Which folder should be erased, with everything in it?",
+                    button: "Add",
+                    // no folder is one key away from being erased
+                    start: Some(PathBuf::new()),
+                    create: false,
+                    before: Vec::new(),
+                };
+                self.hot = None;
+                self.folders.ask(cx, Message::Folders, ask, ());
+            }
+            Hit::AddFile => {
                 let poster = cx.poster.clone();
                 cx.later(move |hwnd| {
-                    let path = match hit {
-                        Hit::AddFile => dialog::file(hwnd, "Erase this file", None, &[]),
-                        _ => dialog::folder(hwnd, "Erase this folder and everything in it", None),
-                    };
-                    if let Some(path) = path {
+                    if let Some(path) = dialog::file(hwnd, "Erase this file", None, &[]) {
                         poster.post(Message::Added(Added::asked(path)));
                     }
                 });
@@ -402,6 +414,7 @@ impl Eraser {
         match message {
             Message::Added(Added { asked: Some(path), .. }) => self.add(cx, vec![path]),
             Message::Added(added) => self.on_added(added),
+            Message::Folders(message) => return self.folders.receive(message, cx, Message::Folders),
             Message::Drives(drives) => {
                 // the number of free bytes changes all the time, the choice must not
                 if !drives.iter().any(|d| Some(&d.about.path) == self.drive.as_ref()) {
@@ -428,10 +441,17 @@ impl App for Eraser {
     type Message = Message;
 
     fn draw(&mut self, c: &Canvas) -> Result<()> {
-        self.paint(c)
+        self.paint(c)?;
+        self.folders.draw(c)
     }
 
     fn event(&mut self, event: Event<Message>, cx: &Cx<Message>) {
+        let event = match self.folders.event(event, cx, Message::Folders) {
+            Step::App(event) => event,
+            Step::Taken => return,
+            // only onto the list: erasing it is still asked for
+            Step::Chosen(folder, ()) => return self.receive(cx, Message::Added(Added::asked(folder))),
+        };
         match event {
             Event::Key(key) => self.key(cx, key),
             Event::Move(x, y) => {

@@ -1,35 +1,34 @@
-//! The window for the network, a program of its own next to Fast Files: connecting to folders of other PCs, and sharing
-//! one's own, step by step. `connect.rs` and `share.rs` do the work, `view.rs` draws.
+//! The pages for the network, in the window of Fast Files: connecting to folders of other PCs, and sharing one's own,
+//! step by step. `connect.rs` and `share.rs` do the work, `view.rs` draws.
 
 pub mod connect;
 pub mod share;
 mod view;
 
-use std::ffi::OsString;
 use std::path::PathBuf;
 
 use fast_common::canvas::{Canvas, Rect, inside};
+use fast_common::folders::{self, Ask, Folders, Step};
 use fast_common::page::{self, Spot};
 use fast_common::text::{Edited, Field};
-use fast_common::window::{self, App, Button, Cx, Event, Item, Key, Options, Poster};
-use fast_common::{dialog, shell, update};
+use fast_common::window::{self, Button, Cx, Event, Item, Key, Poster};
+use fast_common::{shell, update};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::Result;
 
 use connect::Refused;
 use share::{Job, Shared};
 
-/// The switches that open this window instead of the files. After the second can come the folder to share.
+/// The switches that open these pages. After the second can come the folder to share.
 pub const SWITCH: &str = "--network";
 pub const SHARE: &str = "--share";
-const NOTICE: usize = 1;
+/// Fast Files has the smaller numbers.
+pub const NOTICE: usize = 40;
 
-/// Opens it from the other window.
-pub fn open(tab: Tab, folder: Option<PathBuf>) {
-    let switch = if tab == Tab::Share { SHARE } else { SWITCH };
-    if let Ok(program) = std::env::current_exe() {
-        let _ = std::process::Command::new(program).arg(switch).args(folder).spawn();
-    }
+/// The pages are left: back to the files, or to a folder.
+pub enum Done {
+    Close,
+    Open(PathBuf),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,14 +84,15 @@ enum Hit {
     Stop(Shared),
     Disconnect(char),
     Author,
+    Close,
 }
 
-enum Message {
+pub enum Message {
     Found(Vec<String>),
     /// With the number of the try: an answer to an earlier one is too late.
     SignedIn(u64, std::result::Result<Vec<String>, Refused>),
     Connected(u64, std::result::Result<char, Refused>),
-    Chosen(PathBuf),
+    Folders(folders::Message),
     Letter(char),
     Shared(std::result::Result<Shared, String>),
     Stopped(std::result::Result<(), String>),
@@ -143,7 +143,10 @@ struct Sharing {
     done: Option<Shared>,
 }
 
-struct Network {
+pub struct Network {
+    /// Set when the pages are to be left.
+    pub done: Option<Done>,
+    folders: Folders<()>,
     tab: Tab,
     connecting: Connecting,
     sharing: Sharing,
@@ -177,10 +180,11 @@ fn own_name() -> String {
 }
 
 impl Network {
-    fn new(cx: Context, tab: Tab, folder: Option<PathBuf>) -> Self {
+    pub fn new(cx: Context, tab: Tab, folder: Option<PathBuf>) -> Self {
         let (name, address) = share::addresses();
-        cx.accept_files();
         let mut network = Network {
+            done: None,
+            folders: Folders::default(),
             tab,
             connecting: Connecting::default(),
             sharing: Sharing::default(),
@@ -206,6 +210,8 @@ impl Network {
         network.first_field();
         if let Some(folder) = folder {
             network.chosen(folder);
+        } else if tab == Tab::Share {
+            network.choose(cx);
         }
         network
     }
@@ -376,6 +382,18 @@ impl Network {
 
     // ---- sharing ----
 
+    fn choose(&mut self, cx: Context) {
+        let ask = Ask {
+            title: "Which folder do you want to share?",
+            button: "Share",
+            start: self.sharing.folder.clone(),
+            create: true,
+            before: Vec::new(),
+        };
+        self.hot = None;
+        self.folders.ask(cx, Message::Folders, ask, ());
+    }
+
     fn next_sharing(&mut self) {
         let s = &self.sharing;
         let Some(folder) = s.folder.clone() else {
@@ -424,6 +442,8 @@ impl Network {
                 self.first_field();
                 if tab == Tab::Now {
                     self.look();
+                } else if tab == Tab::Share && self.sharing.step == 0 && self.sharing.folder.is_none() {
+                    self.choose(cx);
                 }
             }
             Hit::Field(focus) => self.focus = Some(focus),
@@ -468,28 +488,18 @@ impl Network {
                 self.first_field();
             }
             Hit::Open(folder) => {
-                let program = std::env::current_exe();
-                if let Ok(program) = program {
-                    let _ = std::process::Command::new(program).arg(folder).spawn();
-                }
-                window::leave();
+                self.done = Some(Done::Open(folder));
             }
             Hit::Anew => {
                 if self.tab == Tab::Connect {
                     self.begin_connecting()
                 } else {
-                    self.begin_sharing()
+                    self.begin_sharing();
+                    self.choose(cx);
                 }
                 self.first_field();
             }
-            Hit::Choose => {
-                let (poster, start) = (cx.poster.clone(), self.sharing.folder.clone());
-                cx.later(move |hwnd| {
-                    if let Some(folder) = dialog::folder(hwnd, "Which folder do you want to share?", start.as_deref()) {
-                        poster.post(Message::Chosen(folder));
-                    }
-                });
-            }
+            Hit::Choose => self.choose(cx),
             Hit::Write(write) => self.sharing.write = write,
             Hit::Own(own) => {
                 self.sharing.own = own;
@@ -515,6 +525,7 @@ impl Network {
                 self.poster.run(move || Message::Stopped(connect::disconnect(letter)));
             }
             Hit::Author => shell::open(update::AUTHOR),
+            Hit::Close => self.done = Some(Done::Close),
         }
         cx.redraw();
     }
@@ -551,7 +562,7 @@ impl Network {
                 }
             }
             Message::SignedIn(..) | Message::Connected(..) => return,
-            Message::Chosen(folder) => self.chosen(folder),
+            Message::Folders(message) => return self.folders.receive(message, cx, Message::Folders),
             Message::Letter(letter) => self.connecting.letter = letter,
             Message::Shared(result) => {
                 self.busy = false;
@@ -612,7 +623,7 @@ impl Network {
                     (self.busy, self.tries) = (false, self.tries + 1);
                 }
             }
-            VK_ESCAPE => cx.close(),
+            VK_ESCAPE => self.done = Some(Done::Close),
             VK_RETURN if self.focus.is_some() => self.press(cx, Hit::Next),
             VK_RETURN | VK_SPACE if self.focus.is_none() => {
                 let hit = self.hot.clone();
@@ -631,19 +642,23 @@ impl Network {
     }
 }
 
-impl App for Network {
-    type Message = Message;
-
-    fn draw(&mut self, c: &Canvas) -> Result<()> {
+impl Network {
+    pub fn draw(&mut self, c: &Canvas) -> Result<()> {
         self.notice_area = c.notice_box();
         self.paint(c)?;
+        self.folders.draw(c)?;
         match &self.notice {
             Some(words) => c.notice(words),
             None => Ok(()),
         }
     }
 
-    fn event(&mut self, event: Event<Message>, cx: &Cx<Message>) {
+    pub fn event(&mut self, event: Event<Message>, cx: &Cx<Message>) {
+        let event = match self.folders.event(event, cx, Message::Folders) {
+            Step::App(event) => event,
+            Step::Taken => return,
+            Step::Chosen(folder, ()) => return self.chosen(folder),
+        };
         match event {
             Event::Message(message) => self.receive(cx, message),
             Event::Key(key) => self.key(cx, key),
@@ -702,6 +717,7 @@ impl App for Network {
                 if let Some(folder) = files.into_iter().find(|f| f.is_dir())
                     && !self.busy
                 {
+                    self.folders.close();
                     self.begin_sharing();
                     self.tab = Tab::Share;
                     self.chosen(folder);
@@ -713,25 +729,11 @@ impl App for Network {
                 self.notice = None;
                 cx.redraw();
             }
-            Event::Settings => cx.redraw(),
             _ => {}
         }
     }
 
-    fn draggable(&self, x: f32, y: f32) -> bool {
+    pub fn draggable(&self, x: f32, y: f32) -> bool {
         page::hit(&self.spots, x, y).is_none()
     }
-}
-
-/// The program as this window.
-pub fn run(tab: Tab, mut arguments: impl Iterator<Item = OsString>) -> ! {
-    let folder = arguments.next().map(PathBuf::from);
-    let options = Options {
-        name: "Fast Files, network",
-        key: "Software\\Akulav\\Fast Files\\Network",
-        size: (900, 720),
-        smallest: (820, 700),
-        video: false,
-    };
-    window::run(options, |cx, _| Network::new(cx, tab, folder))
 }

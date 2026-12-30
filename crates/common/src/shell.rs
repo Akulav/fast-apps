@@ -93,6 +93,19 @@ pub fn known_folder(id: &GUID) -> Option<PathBuf> {
     unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().map(|p| take_text(p).into()) }
 }
 
+/// The folders everybody has: name, symbol, and where each is.
+pub fn known_folders() -> Vec<(&'static str, &'static str, PathBuf)> {
+    let folders: [(&str, &str, &GUID); 6] = [
+        ("Desktop", "\u{E8FC}", &FOLDERID_Desktop),
+        ("Downloads", "\u{E896}", &FOLDERID_Downloads),
+        ("Documents", "\u{E8A5}", &FOLDERID_Documents),
+        ("Pictures", "\u{E8B9}", &FOLDERID_Pictures),
+        ("Music", "\u{E8D6}", &FOLDERID_Music),
+        ("Videos", "\u{E8B2}", &FOLDERID_Videos),
+    ];
+    folders.into_iter().filter_map(|(name, symbol, id)| Some((name, symbol, known_folder(id)?))).collect()
+}
+
 /// The apps as the Start menu has them: what Windows calls each, and its name. `wanted` looks at the first and saves
 /// asking for the names of the others. Needs COM, and takes some tens of milliseconds.
 pub fn installed_apps(wanted: impl Fn(&str) -> bool) -> Vec<(String, String)> {

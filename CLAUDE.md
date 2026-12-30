@@ -26,6 +26,7 @@ Small, fast apps for Windows x64: Rust, Win32, Direct3D 11 / Direct2D, no UI fra
 - **Archives:** only ZIP can be changed. A changed one is written as a new file first, which then takes the old one's place (`pack.rs`). Names in an archive are never trusted (`archive::clean`).
 - **Decoders are Rust**, with a licence that fits (MIT, Apache, BSD, Zlib; not GPL or AGPL). C code only as what Windows already ships.
 - Anything that shows another window, a menu or a dialog, or resizes this one, runs through `cx.later` (in the photo viewer's `main.rs`: outside `with(...)`): Windows calls back into the window procedure.
+- **A folder is chosen inside the window that needs it** (`crates/common/src/folders.rs`), never in a second one, and with as few clicks as possible.
 - Colours come from the theme, and everything is checked in dark and in light.
 - Removing an app (`apps/launcher/src/remove.rs`) leaves nothing of it: what a new feature writes down must be deleted there and in the uninstaller.
 - A new photo extension goes into `EXTENSIONS` in `apps/photo-viewer/src/decode.rs` **and** `installer/fast-apps.iss` (a test compares them).

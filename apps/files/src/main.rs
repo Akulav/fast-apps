@@ -25,11 +25,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fast_common::canvas::{Canvas, Image, Rect, inside};
+use fast_common::folders::{self, Ask, Folders, Step};
 use fast_common::page::{self, Spot};
 use fast_common::shell::{self, Drive, Pixels};
 use fast_common::text::{Edited, Field};
 use fast_common::window::{self, App, Button, Cx, Event, Item as MenuItem, Key, Options, TITLE};
-use fast_common::{apps, dialog, explorer, resident, service, update};
+use fast_common::{apps, explorer, resident, service, update};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ScreenToClient};
 use windows::Win32::System::Ole::OleInitialize;
@@ -43,6 +44,7 @@ use facts::{Bit, Facts, Sum256};
 use find::{Answer, Finder, Question};
 use icons::Icons;
 use listing::{Column, Item, Watch, look};
+use network::Network;
 use ops::{Op, Undo};
 use pack::Format;
 use progress::Transfer;
@@ -173,7 +175,7 @@ pub enum Hit {
     Choose,
     Cancel,
     WindowsDialog,
-    /// The window for connecting to other PCs and for sharing.
+    /// The pages for connecting to other PCs and for sharing.
     Network,
     Share,
     /// Copying and the like: pause it or go on, and stop it.
@@ -362,12 +364,13 @@ enum Message {
     Working(String),
     /// Work with an archive is over.
     Over(Task, archive::Res<Outcome>),
-    Begin(Task),
     Facts(Box<Facts>),
     /// Another program takes several files.
     Several(bool),
     Filter(usize),
     Answered(dialogs::Answer),
+    Network(network::Message),
+    Folders(folders::Message),
 }
 
 /// Shared with the code that gets files dropped on the window.
@@ -380,7 +383,7 @@ struct Drops {
 }
 
 /// The card that asks for an archive's password, and what goes on once it is there.
-struct Ask {
+struct Locked {
     archive: PathBuf,
     /// The last one did not fit.
     wrong: bool,
@@ -401,8 +404,12 @@ fn with_variables(typed: &str) -> String {
 }
 
 struct Files {
+    /// Its pages, while they are open.
+    network: Option<Box<Network>>,
+    /// Asks where to extract these archives.
+    folders: Folders<Vec<PathBuf>>,
     pick: Option<Pick>,
-    ask: Option<Ask>,
+    ask: Option<Locked>,
     facts: Option<Facts>,
     /// The archive the tab shows, if it does: looked up when it goes somewhere, not with every drawing.
     inside: Option<PathBuf>,
@@ -503,6 +510,8 @@ impl Files {
 
         let preferences = Preferences::load();
         let mut files = Files {
+            network: None,
+            folders: Folders::default(),
             pick: None,
             ask: None,
             facts: None,
@@ -522,7 +531,7 @@ impl Files {
             suggested: Vec::new(),
             suggested_at: None,
             suggested_for: 0,
-            known: ops::known_folders(),
+            known: shell::known_folders(),
             drives: Vec::new(),
             layout: Layout::default(),
             spots: Vec::new(),
@@ -1030,7 +1039,7 @@ impl Files {
         field.secret = true;
         self.editing = Editing::Password(field);
         self.notice = None;
-        self.ask = Some(Ask { archive, wrong, task });
+        self.ask = Some(Locked { archive, wrong, task });
         cx.redraw();
     }
 
@@ -1287,14 +1296,15 @@ impl Files {
                 if command == Command::ExtractAll && !copy {
                     return archives.into_iter().for_each(|a| self.start(cx, Task::Extract(a, To::New(start.clone()))));
                 }
-                let poster = cx.poster.clone();
-                cx.later(move |hwnd| {
-                    if let Some(folder) = dialog::folder(hwnd, "Extract to", Some(&start)) {
-                        for archive in archives {
-                            poster.post(Message::Begin(Task::Extract(archive, To::New(folder.clone()))));
-                        }
-                    }
-                });
+                let ask = Ask {
+                    title: "Where should it be extracted to?",
+                    button: "Extract to",
+                    start: Some(start),
+                    create: true,
+                    before: Vec::new(),
+                };
+                (self.hot, self.hot_item) = (None, None);
+                self.folders.ask(cx, Message::Folders, ask, archives);
             }
             Command::LookInside => {
                 if let Some(file) = files.into_iter().next() {
@@ -1350,8 +1360,9 @@ impl Files {
                 apps::DOCUMENTS.start(target);
             }
             Command::Share => {
-                if let Some(folder) = self.tab().chosen().next().filter(|f| f.folder) {
-                    network::open(network::Tab::Share, Some(folder.path()));
+                let folder = self.tab().chosen().next().filter(|f| f.folder).map(Item::path);
+                if let Some(folder) = folder {
+                    self.show_network(cx, network::Tab::Share, Some(folder));
                 }
             }
             Command::Erase => {
@@ -1637,7 +1648,7 @@ impl Files {
             Command::Documents => drop_bool(apps::DOCUMENTS.start([place])),
             Command::CopyPath => shell::copy_text(&place.to_string_lossy()),
             Command::Pin => self.pin(place),
-            Command::Share => network::open(network::Tab::Share, Some(place)),
+            Command::Share => self.show_network(cx, network::Tab::Share, Some(place)),
             Command::Eject | Command::Disconnect => {
                 // it can't go while a tab looks into it
                 for at in 0..self.tabs.len() {
@@ -2061,8 +2072,8 @@ impl Files {
             Hit::Cancel => cx.close(),
             Hit::Filter => self.filter_menu(cx),
             Hit::WindowsDialog => self.give_back(cx),
-            Hit::Network => network::open(network::Tab::Connect, None),
-            Hit::Share => network::open(network::Tab::Share, None),
+            Hit::Network => self.show_network(cx, network::Tab::Connect, None),
+            Hit::Share => self.show_network(cx, network::Tab::Share, None),
             Hit::ExtractAll(there) => {
                 self.command(cx, if there { Command::ExtractTo } else { Command::ExtractAll });
             }
@@ -2606,6 +2617,9 @@ impl Files {
                 self.notice.as_mut().unwrap().1 = true;
             }
             Message::Update(_) => {}
+            Message::Dropped { files, to, .. } if to == Path::new(ops::TO_SHARE) => {
+                return self.in_network(cx, Event::Dropped(files));
+            }
             Message::Dropped { files, to, copy } => {
                 self.run(cx, if copy { Op::Copy { files, to } } else { Op::Move { files, to } })
             }
@@ -2684,6 +2698,8 @@ impl Files {
                 }
             }
             Message::Answered(answer) => self.answered(cx, answer),
+            Message::Network(message) => return self.in_network(cx, Event::Message(message)),
+            Message::Folders(message) => return self.folders.receive(message, cx, Message::Folders),
             Message::Text(path, text) => {
                 if let Some(shown) = self.text.as_mut().filter(|t| t.0 == path) {
                     shown.2 = Some(text.unwrap_or_default());
@@ -2692,7 +2708,6 @@ impl Files {
             Message::Working(words) => self.notify(cx, words),
             Message::Further => self.show_transfers(cx),
             Message::Over(task, result) => self.over(cx, task, result),
-            Message::Begin(task) => self.start(cx, task),
             Message::Facts(facts) => {
                 // counting goes on, but a card that was closed stays closed
                 let first = self.facts.is_none() && !facts.rows.is_empty() && facts::is_newest(facts.number);
@@ -2736,6 +2751,10 @@ impl App for Files {
             self.icons.loaded(canvas, key, pixels);
         }
         self.paint(canvas)?;
+        if self.folders.is_open() {
+            self.drops.areas.lock().unwrap().clear(); // nothing is dropped behind the card
+            self.folders.draw(canvas)?;
+        }
         if self.listed {
             let count = self.tab().items.len();
             let _ = writeln!(std::io::stdout(), "{count} items on screen {:.0} ms after launch", shell::since_launch());
@@ -2746,6 +2765,22 @@ impl App for Files {
 
     fn event(&mut self, event: Event<Message>, cx: &Cx<Message>) {
         let held = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) } < 0;
+        let event = if self.network.is_some() {
+            match event.input() {
+                Ok(event) => return self.in_network(cx, event),
+                Err(event) => event,
+            }
+        } else {
+            event
+        };
+        let event = match self.folders.event(event, cx, Message::Folders) {
+            Step::App(event) => event,
+            Step::Taken => return,
+            Step::Chosen(folder, archives) => {
+                let tasks = archives.into_iter().map(|a| Task::Extract(a, To::New(folder.clone())));
+                return tasks.for_each(|t| self.start(cx, t));
+            }
+        };
         match event {
             Event::Key(key) => {
                 self.name_clicked = None;
@@ -2792,6 +2827,7 @@ impl App for Files {
                     self.refresh(cx);
                 }
             }
+            Event::Timer(network::NOTICE) => self.in_network(cx, Event::Timer(network::NOTICE)),
             Event::Timer(TIMER_PICK) => self.look_after_pick(cx),
             Event::Timer(TIMER_RENAME) => {
                 cx.stop_timer(TIMER_RENAME);
@@ -2822,11 +2858,34 @@ impl App for Files {
     }
 
     fn draggable(&self, x: f32, y: f32) -> bool {
+        if let Some(network) = &self.network {
+            return network.draggable(x, y);
+        }
         y < TITLE * self.dpi && page::hit(&self.spots, x, y).is_none()
     }
 }
 
 impl Files {
+    // ---- the network ----
+
+    fn show_network(&mut self, cx: Context, tab: network::Tab, folder: Option<PathBuf>) {
+        (self.hot, self.hot_item, self.settings, self.editing) = (None, None, None, Editing::None);
+        self.network = Some(Box::new(cx.part(Message::Network, |cx| Network::new(cx, tab, folder))));
+        cx.redraw();
+    }
+
+    fn in_network(&mut self, cx: Context, event: Event<network::Message>) {
+        let Some(network) = &mut self.network else { return };
+        cx.part(Message::Network, |cx| network.event(event, cx));
+        let Some(done) = network.done.take() else { return };
+        self.network = None;
+        if let network::Done::Open(folder) = done {
+            self.go(cx, Place::Folder(folder));
+        }
+        self.look_around(cx);
+        cx.redraw();
+    }
+
     // ---- a file for another program ----
 
     fn begin_pick(&mut self, cx: Context, asked: Asked) {
@@ -2840,7 +2899,11 @@ impl Files {
         self.pick = Some(Pick { asked, name, filter, several: false, chosen: Vec::new(), answering: false });
         cx.poster.run(move || Message::Several(dialogs::takes_several(&for_later)));
         cx.timer(TIMER_PICK, 250);
-        cx.later(window::to_front);
+        let dialog = self.pick.as_ref().map_or(0, |p| p.asked.dialog());
+        cx.later(move |hwnd| {
+            dialogs::belongs_to(hwnd, Some(dialog));
+            window::to_front(hwnd);
+        });
     }
 
     /// Which files are shown. Folders always are.
@@ -2940,10 +3003,13 @@ impl Files {
             return;
         }
         let (asked, filter) = (pick.asked.clone(), pick.filter);
-        cx.later(|hwnd| {
+        let poster = cx.poster.clone();
+        cx.later(move |hwnd| {
             let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            // Windows closes a window together with the one it belongs to, and this one still waits for the answer
+            dialogs::belongs_to(hwnd, None);
+            poster.run(move || Message::Answered(dialogs::answer(&asked, &paths, filter)));
         });
-        cx.poster.run(move || Message::Answered(dialogs::answer(&asked, &paths, filter)));
     }
 
     /// Windows' own window instead, this time.
@@ -2982,7 +3048,9 @@ impl Files {
         let Some(pick) = &mut self.pick else { return };
         pick.answering = false;
         if answer == dialogs::Answer::Again {
-            return cx.later(|hwnd| {
+            let dialog = pick.asked.dialog();
+            return cx.later(move |hwnd| {
+                dialogs::belongs_to(hwnd, Some(dialog));
                 let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
                 window::to_front(hwnd);
             });
@@ -3017,10 +3085,13 @@ fn main() {
         // the launcher and the uninstaller ask for this
         std::process::exit(network::share::stop_all().is_err().into());
     }
-    for (switch, tab) in [(network::SWITCH, network::Tab::Connect), (network::SHARE, network::Tab::Share)] {
-        if arguments.first().is_some_and(|a| a == switch) {
-            network::run(tab, arguments.into_iter().skip(1));
-        }
+    let network = [(network::SWITCH, network::Tab::Connect), (network::SHARE, network::Tab::Share)]
+        .into_iter()
+        .find(|(switch, _)| arguments.first().is_some_and(|a| a == switch))
+        .map(|(_, tab)| (tab, arguments.drain(..).nth(1).map(PathBuf::from)));
+    // the launcher changed the setting
+    if arguments.first().is_some_and(|a| a == "--dialogs-changed") {
+        return dialogs::set_wanted(dialogs::wanted());
     }
     if arguments.first().is_some_and(|a| a == "--dialogs") {
         let _ = dialogs::watch();
@@ -3062,6 +3133,9 @@ fn main() {
         }
         if search {
             files.edit_search(cx);
+        }
+        if let Some((tab, folder)) = network {
+            files.show_network(cx, tab, folder);
         }
         files
     })

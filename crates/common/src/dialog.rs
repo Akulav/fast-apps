@@ -1,4 +1,4 @@
-//! Windows' own dialogs for choosing a file or a folder. They show a window: call them through `Cx::later`.
+//! Windows' own dialogs for choosing a file. A folder is chosen in our own windows: `folders.rs`. They show a window: call them through `Cx::later`.
 
 use std::path::{Path, PathBuf};
 
@@ -20,13 +20,7 @@ fn new<T: Interface>(which: &GUID) -> Option<T> {
     }
 }
 
-/// Asks for a folder. None if the user changed their mind.
-pub fn folder(hwnd: HWND, title: &str, start: Option<&Path>) -> Option<PathBuf> {
-    let dialog: IFileOpenDialog = new(&FileOpenDialog)?;
-    ask(hwnd, &dialog, title, start, &[], FOS_PICKFOLDERS)
-}
-
-/// Asks for a file that is there.
+/// Asks for a file that is there. None if the user changed their mind.
 pub fn file(hwnd: HWND, title: &str, start: Option<&Path>, kinds: Kinds) -> Option<PathBuf> {
     let dialog: IFileOpenDialog = new(&FileOpenDialog)?;
     ask(hwnd, &dialog, title, start, kinds, FOS_FILEMUSTEXIST)

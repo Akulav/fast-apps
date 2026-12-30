@@ -73,6 +73,15 @@ pub const PREVIEW: Setting = switch(
 pub const REOPEN: Setting =
     switch(FILES, "Reopen", false, "Open where you left off", "Starts with the tabs that were open last.");
 
+pub const DIALOGS: Setting = switch(
+    FILES,
+    "Dialogs",
+    true,
+    "Open and Save in other programs",
+    "Where a browser or another program asks for a file, Fast Files opens in place of Windows’ own window. That one is \
+     still a click away, at the bottom left.",
+);
+
 const PHOTOS: &str = "Software\\Akulav\\Fast Photo Viewer";
 pub const HDR: Setting = switch(PHOTOS, "Hdr", true, "HDR pictures", "Brighter than white, on a screen that can.");
 pub const WHEEL_ZOOMS: Setting = Setting {
@@ -159,14 +168,14 @@ pub const TASKBAR_NAMES: Setting = switch(
 pub const TASKBAR_SECONDS: Setting =
     switch(TASKBAR, "Seconds", false, "Seconds in the clock", "It is drawn once a second then.");
 
-/// The apps that have settings of this kind.
-pub const ALL: &[(App, &[Setting])] = &[
-    (apps::FILES, &[VIEW, HIDDEN, FOLDER_SIZES, PREVIEW, REOPEN]),
-    (apps::PHOTOS, &[HDR, WHEEL_ZOOMS, FULL_SCREEN, BLACK]),
-    (apps::VIDEOS, &[GO_ON, LOOP]),
-    (apps::TASKS, &[PAUSE, GROUPED, EVERY_THREAD, STAY_ON_TOP]),
-    (apps::START, &[START_ON, START_REPLACES, START_FILES, START_TASKS]),
-    (apps::TASKBAR, &[TASKBAR_ON, TASKBAR_PLACE, TASKBAR_NAMES, TASKBAR_SECONDS]),
+/// The apps that have settings of this kind, each with a short name for its tab.
+pub const ALL: &[(App, &str, &[Setting])] = &[
+    (apps::FILES, "Files", &[VIEW, HIDDEN, FOLDER_SIZES, PREVIEW, REOPEN, DIALOGS]),
+    (apps::PHOTOS, "Photos", &[HDR, WHEEL_ZOOMS, FULL_SCREEN, BLACK]),
+    (apps::VIDEOS, "Videos", &[GO_ON, LOOP]),
+    (apps::TASKS, "Tasks", &[PAUSE, GROUPED, EVERY_THREAD, STAY_ON_TOP]),
+    (apps::START, "Start", &[START_ON, START_REPLACES, START_FILES, START_TASKS]),
+    (apps::TASKBAR, "Taskbar", &[TASKBAR_ON, TASKBAR_PLACE, TASKBAR_NAMES, TASKBAR_SECONDS]),
 ];
 
 #[cfg(test)]
@@ -176,7 +185,7 @@ mod tests {
     #[test]
     fn each_belongs_to_its_app() {
         let mut seen = std::collections::HashSet::new();
-        for (app, settings) in ALL {
+        for (app, _, settings) in ALL {
             for s in *settings {
                 assert_eq!(s.key, format!("Software\\Akulav\\{}", app.name));
                 assert!(seen.insert((s.key, s.name)), "{} twice", s.name);

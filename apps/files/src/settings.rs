@@ -205,13 +205,7 @@ pub fn draw(canvas: &Canvas, s: &State) -> Result<Vec<Spot<Action>>> {
                 s.replaced,
                 Action::ReplaceExplorer,
             )?;
-            p.switch(
-                "Open and Save in other programs",
-                "Where a browser or another program asks for a file, Fast Files opens in place of Windows’ own window. \
-                 That one is still a click away, at the bottom left.",
-                chosen.dialogs,
-                Action::Dialogs,
-            )?;
+            p.setting(&settings::DIALOGS, chosen.dialogs as u32, |_| Action::Dialogs)?;
         }
         Tab::Search => {
             p.title("Instant search")?;

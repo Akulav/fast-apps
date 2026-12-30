@@ -177,6 +177,26 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
         Ok(())
     }
 
+    /// Tabs in a row, and as many rows as it takes.
+    pub fn tabs(&mut self, tabs: &[(&str, bool, A)]) -> Result<()> {
+        let (d, t, c) = (self.d(), self.canvas.theme, self.canvas);
+        let (mut x, high) = (self.left, 32.0 * d);
+        for (name, open, action) in tabs {
+            let width = (c.measure(name, 13.0, true)? + 22.0 * d).round();
+            if x + width > self.right + 1.0 && x > self.left {
+                (x, self.y) = (self.left, self.y + high + 4.0 * d);
+            }
+            let area = rect(x, self.y, x + width, self.y + high);
+            c.round_box(area, 9.0, t.raised, 0.6 * c.fade(("tab", name), area, self.is_hot(action)));
+            c.round_box(area, 9.0, t.accent, c.fade(("open tab", name), area, *open));
+            c.line_in(name, area, 13.0, true, Align::Centre, if *open { t.on_accent } else { t.text })?;
+            self.spots.push((area, action.clone()));
+            x = area.right + 4.0 * d;
+        }
+        self.y += high + 14.0 * d;
+        Ok(())
+    }
+
     /// A card with a title and an explanation; `room` is left free on the right. Returns the card.
     pub fn card(&mut self, title: &str, detail: &str, room: f32) -> Result<Rect> {
         let (d, t) = (self.d(), self.canvas.theme);

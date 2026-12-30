@@ -8,8 +8,9 @@ use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
@@ -96,6 +97,23 @@ pub enum Event<M> {
     Message(M),
 }
 
+impl<M> Event<M> {
+    /// What the mouse and the keyboard did, for a part of the window that has messages of its own. The rest comes back.
+    pub fn input<N>(self) -> std::result::Result<Event<N>, Event<M>> {
+        Ok(match self {
+            Event::Key(key) => Event::Key(key),
+            Event::Char(c) => Event::Char(c),
+            Event::Move(x, y) => Event::Move(x, y),
+            Event::Leave => Event::Leave,
+            Event::Down { button, x, y, double } => Event::Down { button, x, y, double },
+            Event::Up { button, x, y } => Event::Up { button, x, y },
+            Event::Lost => Event::Lost,
+            Event::Wheel { by, ctrl } => Event::Wheel { by, ctrl },
+            other => return Err(other),
+        })
+    }
+}
+
 /// What an app is to its window.
 pub trait App: 'static {
     type Message: Send + 'static;
@@ -125,7 +143,7 @@ pub enum Buttons {
 
 /// Sends messages to the app from any thread.
 pub struct Poster<M> {
-    send: Sender<M>,
+    send: Arc<dyn Fn(M) -> bool + Send + Sync>,
     hwnd: isize,
 }
 
@@ -138,7 +156,7 @@ impl<M> Clone for Poster<M> {
 impl<M: Send + 'static> Poster<M> {
     /// False if the window is gone.
     pub fn post(&self, message: M) -> bool {
-        let sent = self.send.send(message).is_ok();
+        let sent = (self.send)(message);
         let hwnd = HWND(self.hwnd as _);
         sent && unsafe { PostMessageW(Some(hwnd), WM_WAKE, WPARAM(0), LPARAM(0)) }.is_ok()
     }
@@ -164,6 +182,16 @@ pub struct Cx<M> {
 }
 
 impl<M: Send + 'static> Cx<M> {
+    /// The same for a part of the window that has messages of its own. They come to the app in `wrap`.
+    pub fn part<N: Send + 'static, R>(&self, wrap: fn(N) -> M, work: impl FnOnce(&Cx<N>) -> R) -> R {
+        let send = self.poster.send.clone();
+        let poster = Poster { send: Arc::new(move |message| send(wrap(message))), hwnd: self.poster.hwnd };
+        let cx = Cx { hwnd: self.hwnd, poster, later: Default::default() };
+        let result = work(&cx);
+        self.later.borrow_mut().append(&mut cx.later.borrow_mut());
+        result
+    }
+
     pub fn redraw(&self) {
         let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
     }
@@ -998,7 +1026,7 @@ fn open<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) -> 
             Canvas::new(&device, hwnd, w, h, dpi, theme)?
         };
         let (send, messages) = channel();
-        let poster = Poster { send, hwnd: hwnd.0 as isize };
+        let poster = Poster { send: Arc::new(move |m| send.send(m).is_ok()), hwnd: hwnd.0 as isize };
         let cx = Cx { hwnd, poster, later: Default::default() };
         let app = new(&cx, &canvas);
         let started = Instant::now();

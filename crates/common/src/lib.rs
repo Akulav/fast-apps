@@ -4,6 +4,7 @@ pub mod apps;
 pub mod canvas;
 pub mod dialog;
 pub mod explorer;
+pub mod folders;
 pub mod glow;
 pub mod hive;
 pub mod menu;

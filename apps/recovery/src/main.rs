@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use fast_common::canvas::{Canvas, Image, Rect, inside};
+use fast_common::folders::{self, Ask, Folders, Step};
 use fast_common::page::{self, Spot};
 use fast_common::scroll::Wheel;
 use fast_common::shell::{self, Taskbar};
@@ -98,6 +99,7 @@ enum Hit {
 }
 
 enum Message {
+    Folders(folders::Message),
     Disks(Vec<DeviceInfo>),
     ImageOpened(std::result::Result<DeviceInfo, String>),
     SearchOpened(std::result::Result<Box<Session>, String>),
@@ -130,6 +132,7 @@ struct Card {
 type Context<'a> = &'a Cx<Message>;
 
 struct Recovery {
+    folders: Folders<Shared>,
     screen: Screen,
     section: Option<Section>,
     /// None until they were read.
@@ -190,6 +193,7 @@ impl Recovery {
         window::at_the_end(work::end);
         let looks = cx.poster.clone();
         let app = Recovery {
+            folders: Folders::default(),
             screen: Screen::Start,
             section: None,
             disks: None,
@@ -422,15 +426,24 @@ impl Recovery {
         if self.occupied(cx) {
             return;
         }
-        self.card = None;
-        let (needed, poster) = (self.ticks.bytes, cx.poster.clone());
-        cx.later(move |hwnd| {
-            let Some(to) = dialog::folder(hwnd, "Bring the files back to, on another disk", None) else { return };
-            poster.run(move || {
-                let source = session.read().unwrap().source.device.clone();
-                let objection = work::objection(&source, &to, needed);
-                Message::To(to, objection)
-            });
+        (self.card, self.hot, self.typing) = (None, None, false);
+        let ask = Ask {
+            title: "Bring the files back to which folder, on another disk?",
+            button: "Bring back to",
+            start: None,
+            // it could be made on the disk that is searched
+            create: false,
+            before: Vec::new(),
+        };
+        self.folders.ask(cx, Message::Folders, ask, session);
+    }
+
+    fn chose_where(&mut self, cx: Context, session: Shared, to: PathBuf) {
+        let needed = self.ticks.bytes;
+        cx.poster.run(move || {
+            let source = session.read().unwrap().source.device.clone();
+            let objection = work::objection(&source, &to, needed);
+            Message::To(to, objection)
         });
     }
 
@@ -944,6 +957,7 @@ impl Recovery {
                     self.look = Some((id, look, None));
                 }
             }
+            Message::Folders(message) => return self.folders.receive(message, cx, Message::Folders),
             Message::To(_, Some(objection)) => self.say(
                 "Not there",
                 objection,
@@ -989,10 +1003,16 @@ impl App for Recovery {
     type Message = Message;
 
     fn draw(&mut self, c: &Canvas) -> Result<()> {
-        self.paint(c)
+        self.paint(c)?;
+        self.folders.draw(c)
     }
 
     fn event(&mut self, event: Event<Message>, cx: &Cx<Message>) {
+        let event = match self.folders.event(event, cx, Message::Folders) {
+            Step::App(event) => event,
+            Step::Taken => return,
+            Step::Chosen(to, session) => return self.chose_where(cx, session, to),
+        };
         match event {
             Event::Key(key) => self.key(cx, key),
             Event::Char(letter) => {

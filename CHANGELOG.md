@@ -4,6 +4,23 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.8.1] - 2026-12-30
+
+### Added
+
+- The launcher's settings have a tab for each app: no more going back and forth. `←` and `→` change them too.
+- "Open and Save in other programs" is in the launcher's settings as well.
+
+### Changed
+
+- **Folders are chosen inside the window** that asks for them, in every app: type to find one, paste a path, or click through. Where it makes sense, a new folder can be made right there.
+- Fast Documents starts with that choice, and folders from before are one click away.
+- Connecting to a PC and sharing a folder are pages in the window of Fast Files, no window of their own. Sharing begins with choosing the folder.
+
+### Fixed
+
+- When another program asked for a file or a folder, Fast Files could open behind that program, which was locked meanwhile: nothing could be clicked. It always stays in front now.
+
 ## [2.8.0] - 2026-12-30
 
 ### Added

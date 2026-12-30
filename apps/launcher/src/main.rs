@@ -36,7 +36,6 @@ const APPS: [(apps::App, &str, &[u8]); 13] = [
     (apps::REGISTRY, "registry", include_bytes!("../../../assets/icons/fast-registry.ico")),
 ];
 /// Where Fast Photo Viewer and Fast Files stand in that list.
-const PHOTOS: usize = 0;
 const FILES: usize = 2;
 const SEARCH_COMPONENT: &str = "search";
 const SEARCH_ICON: &[u8] = include_bytes!("../../../assets/icons/fast-search.ico");
@@ -77,7 +76,7 @@ enum Action {
     FindFiles,
     TrayIcon,
     Theme(Choice),
-    /// Shows the settings of an app, or all of them again.
+    /// Shows the settings of an app, or those for all of them.
     Settings(Option<usize>),
     /// One of an app's settings, and its new value.
     Set(usize, usize, u32),
@@ -114,6 +113,8 @@ struct Launcher {
     service_busy: bool,
     /// The app whose settings are open.
     settings: Option<usize>,
+    /// How far the settings are scrolled, and how far they can be.
+    scroll: (f32, f32),
     /// The icon next to the clock is wanted.
     tray: bool,
     update: State,
@@ -148,6 +149,7 @@ impl Launcher {
             service: service::State::Working,
             service_busy: false,
             settings: None,
+            scroll: (0.0, 0.0),
             tray: tray::wanted(),
             update: State::Checking,
             adding: None,
@@ -194,11 +196,15 @@ impl Launcher {
 
     fn press(&mut self, cx: Context, action: Action) {
         match action {
-            Action::Tab(tab) => (self.tab, self.hot, self.settings) = (tab, None, None),
-            Action::Settings(app) => (self.settings, self.hot) = (app, None),
+            // the settings stay at the app they were at
+            Action::Tab(tab) => (self.tab, self.hot, self.scroll) = (tab, None, (0.0, 0.0)),
+            Action::Settings(app) => (self.settings, self.hot, self.scroll) = (app, None, (0.0, 0.0)),
             Action::Set(app, which, value) => {
-                let (app, all) = &settings::ALL[app];
+                let (app, _, all) = &settings::ALL[app];
                 all[which].set(value);
+                if all[which].title == settings::DIALOGS.title {
+                    app.start(["--dialogs-changed"]); // it stays in the background, too
+                }
                 if [apps::START.exe, apps::TASKBAR.exe].contains(&app.exe) {
                     app.start(["--follow"]); // what stays in the background has no window that listens
                 }
@@ -277,6 +283,10 @@ impl Launcher {
     fn key(&mut self, cx: Context, key: Key) {
         let at = TABS.iter().position(|t| t.0 == self.tab).unwrap_or(0);
         match key.code {
+            VK_TAB if key.ctrl && self.tab == Tab::Settings => self.next_settings(cx, key.shift),
+            VK_RIGHT | VK_LEFT if self.tab == Tab::Settings => self.next_settings(cx, key.code == VK_LEFT),
+            VK_PRIOR => self.scroll(cx, 3.0),
+            VK_NEXT => self.scroll(cx, -3.0),
             VK_TAB => self.hot = page::next_spot(&self.spots, self.hot.as_ref(), key.shift),
             VK_RETURN | VK_SPACE => {
                 if let Some(action) = self.hot {
@@ -287,10 +297,27 @@ impl Launcher {
             VK_UP => self.press(cx, Action::Tab(TABS[(at + TABS.len() - 1) % TABS.len()].0)),
             VK_F5 => self.press(cx, Action::Check),
             VK_ESCAPE if self.removing.is_some() => self.press(cx, Action::Keep),
-            VK_ESCAPE | VK_BACK if self.settings.is_some() => self.press(cx, Action::Settings(None)),
             VK_ESCAPE => cx.close(),
             _ => return,
         }
+        cx.redraw();
+    }
+
+    /// The apps that are here and have settings.
+    fn with_settings() -> impl Iterator<Item = usize> {
+        settings::ALL.iter().enumerate().filter(|(_, a)| a.0.path().is_some()).map(|(at, _)| at)
+    }
+
+    fn next_settings(&mut self, cx: Context, back: bool) {
+        let all: Vec<Option<usize>> = std::iter::once(None).chain(Self::with_settings().map(Some)).collect();
+        let at = all.iter().position(|a| *a == self.settings).unwrap_or(0);
+        let next = (at + if back { all.len() - 1 } else { 1 }) % all.len();
+        self.press(cx, Action::Settings(all[next]));
+    }
+
+    fn scroll(&mut self, cx: Context, by: f32) {
+        let (at, most) = self.scroll;
+        self.scroll.0 = (at - by * 60.0).clamp(0.0, most);
         cx.redraw();
     }
 
@@ -433,6 +460,55 @@ impl Launcher {
         Ok(())
     }
 
+    /// The settings of the app whose tab is open, or those for all.
+    fn app_settings(&self, p: &mut Page<Action>) -> Result<()> {
+        let Some(at) = self.settings else {
+            p.theme(Action::Theme)?;
+            p.switch(
+                "Look for updates",
+                "Once a day, asks GitHub for the newest version number. Nothing is installed before you say so.",
+                update::automatic(),
+                Action::Automatic,
+            )?;
+            if !self.has_search {
+                return Ok(());
+            }
+            return p.switch(
+                "Icon next to the clock",
+                "Shows what the search service does and how much memory and processor it uses, and stops it. Starts with \
+                 Windows.",
+                self.tray,
+                Action::TrayIcon,
+            );
+        };
+        let (app, _, all) = &settings::ALL[at];
+        for (which, setting) in all.iter().enumerate() {
+            p.setting(setting, setting.value(), |value| Action::Set(at, which, value))?;
+        }
+        if app.exe == apps::FILES.exe {
+            p.switch(
+                "Replace Explorer",
+                "Win+E, the recycle bin and folders opened by other programs open Fast Files. Only for you, and off again \
+                 just like that.",
+                self.replaced,
+                Action::ReplaceExplorer,
+            )?;
+        }
+        if app.exe == apps::PHOTOS.exe {
+            p.card_buttons(
+                "Default app",
+                "Make Fast Photo Viewer the app that opens your pictures.",
+                &[("Choose", false, Action::PhotoSettings)],
+            )?;
+        }
+        if let Some(here) = APPS.iter().position(|a| a.0.exe == app.exe) {
+            let y = p.y + 4.0 * p.canvas.dpi;
+            p.button(&format!("Open {}", app.name), p.left, y, false, Action::Start(here))?;
+            p.y = y + 46.0 * p.canvas.dpi;
+        }
+        Ok(())
+    }
+
     fn paint(&mut self, c: &Canvas) -> Result<()> {
         let tabs =
             TABS.map(|(tab, symbol, name)| TabItem { symbol, name, open: self.tab == tab, action: Action::Tab(tab) });
@@ -523,63 +599,30 @@ impl Launcher {
                     0.0,
                 )?;
             }
-            Tab::Settings if let Some(at) = self.settings => {
-                let (app, all) = &settings::ALL[at];
-                p.title(app.name)?;
-                for (which, setting) in all.iter().enumerate() {
-                    p.setting(setting, setting.value(), |value| Action::Set(at, which, value))?;
-                }
-                let y = p.y + 4.0 * c.dpi;
-                let next = p.button("Back", p.left, y, false, Action::Settings(None))?;
-                if let Some(app) = APPS.iter().position(|a| a.0.exe == app.exe) {
-                    p.button("Open the app", next, y, false, Action::Start(app))?;
-                }
-            }
             Tab::Settings => {
                 p.title("Settings")?;
-                p.theme(Action::Theme)?;
-                if self.installed[FILES] {
-                    p.switch(
-                        "Replace Explorer",
-                        "Win+E, the recycle bin and folders opened by other programs open Fast Files. Only for you, and off again just like that.",
-                        self.replaced,
-                        Action::ReplaceExplorer,
-                    )?;
+                // one that was removed meanwhile has none
+                self.settings = self.settings.filter(|at| Self::with_settings().any(|a| a == *at));
+                let mut tabs = vec![("All apps", self.settings.is_none(), Action::Settings(None))];
+                let tab = |at: usize| (settings::ALL[at].1, self.settings == Some(at), Action::Settings(Some(at)));
+                tabs.extend(Self::with_settings().map(tab));
+                p.tabs(&tabs)?;
+                // what doesn't fit is scrolled, below the tabs
+                let (top, fixed) = (p.y, p.spots.len());
+                let room = rect(0.0, top - 4.0 * c.dpi, c.width, c.height);
+                p.y -= self.scroll.0 * c.dpi;
+                let begin = p.y;
+                c.clipped(room, || self.app_settings(&mut p))?;
+                self.scroll.1 = ((p.y - begin - (c.height - top - 4.0 * c.dpi)) / c.dpi).max(0.0);
+                if self.scroll.0 > self.scroll.1 {
+                    self.scroll.0 = self.scroll.1;
+                    c.keep_moving();
                 }
-                if self.installed[PHOTOS] {
-                    p.card_buttons(
-                        "Photos",
-                        "Make Fast Photo Viewer the app that opens your pictures.",
-                        &[("Default app", false, Action::PhotoSettings)],
-                    )?;
-                }
-                // all of them in one card, so that they fit into a small window
-                let here = settings::ALL.iter().enumerate().filter(|(_, a)| a.0.path().is_some());
-                let here: Vec<_> = here.map(|(at, a)| (at, a.0.name)).collect();
-                if !here.is_empty() {
-                    const ROW: usize = 3;
-                    let d = c.dpi;
-                    let high = (46.0 + here.len().div_ceil(ROW) as f32 * 44.0) * d;
-                    c.round_box(rect(p.left, p.y, p.right, p.y + high), 14.0, c.theme.surface, 1.0);
-                    c.text(
-                        "Settings of each app",
-                        p.left + 16.0 * d,
-                        p.y + 12.0 * d,
-                        400.0 * d,
-                        14.0,
-                        true,
-                        c.theme.text,
-                    )?;
-                    let width = ((p.right - p.left - 32.0 * d - 10.0 * d * (ROW - 1) as f32) / ROW as f32).floor();
-                    for (row, apps) in here.chunks(ROW).enumerate() {
-                        let mut x = p.left + 16.0 * d;
-                        for (at, name) in apps {
-                            let y = p.y + (42.0 + row as f32 * 44.0) * d;
-                            x = p.button_of(width, name, x, y, false, Action::Settings(Some(*at)))?;
-                        }
-                    }
-                    p.y += high + 8.0 * d;
-                }
+                let below = p.spots.split_off(fixed);
+                p.spots.extend(below.into_iter().filter(|(r, _)| r.bottom > room.top).map(|(mut r, a)| {
+                    r.top = r.top.max(room.top);
+                    (r, a)
+                }));
             }
             Tab::About => p.about(
                 "Fast Apps",
@@ -623,6 +666,7 @@ impl App for Launcher {
                     self.press(cx, action);
                 }
             }
+            Event::Wheel { by, .. } if self.tab == Tab::Settings => self.scroll(cx, by),
             Event::Timer(NOTICE) => {
                 cx.stop_timer(NOTICE);
                 self.notice = None;

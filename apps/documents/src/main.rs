@@ -21,12 +21,13 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use fast_common::canvas::{Canvas, Image, Rect, inside};
+use fast_common::folders::{self, Ask, Folders, Step};
 use fast_common::page::{self, Spot};
 use fast_common::scroll::{Line, Wheel};
 use fast_common::text::{Edited, Field};
 use fast_common::theme::Choice;
 use fast_common::window::{self, App, Button, Cx, Event, Item, Key, Options, Poster};
-use fast_common::{apps, dialog, registry, shell, text, update};
+use fast_common::{apps, registry, shell, text, update};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::Result;
 
@@ -76,8 +77,6 @@ enum Command {
     Show,
     Copy,
     CopyText,
-    Choose,
-    Use(PathBuf),
     Edit(VIRTUAL_KEY),
 }
 
@@ -106,7 +105,7 @@ enum Message {
     Places(u64, Places),
     News(u64, Option<News>),
     Chose(Command),
-    Folder(PathBuf),
+    Folders(folders::Message),
     /// The folders that are known, and how much their indexes take.
     Known(Vec<(PathBuf, u64)>),
     Update(update::State),
@@ -124,6 +123,7 @@ struct Progress {
 }
 
 struct Documents {
+    folders: Folders<()>,
     poster: Poster<Message>,
     folder: Option<PathBuf>,
     words: Field,
@@ -231,6 +231,7 @@ impl Documents {
         cx.accept_files();
         cx.poster.run(|| Message::Update(update::soon()));
         let mut documents = Documents {
+            folders: Folders::default(),
             poster: cx.poster.clone(),
             folder: None,
             words: Field::default(),
@@ -268,6 +269,8 @@ impl Documents {
         };
         if let Some(folder) = start.or_else(|| folders().into_iter().next()) {
             documents.use_folder(cx, folder);
+        } else {
+            documents.choose(cx);
         }
         documents
     }
@@ -289,6 +292,7 @@ impl Documents {
         self.serial.fetch_add(1, Relaxed);
         (self.index, self.found, self.worker, self.places) = (None, None, None, None);
         (self.looked, self.problems, self.section) = (false, false, None);
+        self.folders.close();
         self.open_index();
         self.look(cx);
         cx.redraw();
@@ -436,7 +440,7 @@ impl Documents {
 
     fn press(&mut self, cx: Context, hit: Hit, double: bool) {
         match hit {
-            Hit::Folder => return self.folder_menu(cx),
+            Hit::Folder => self.choose(cx),
             Hit::Words => {}
             Hit::Clear => {
                 self.words = Field::default();
@@ -498,26 +502,18 @@ impl Documents {
         });
     }
 
-    fn folder_menu(&self, cx: Context) {
-        let mut items = vec![Item::new("Choose a folder…", Command::Choose).symbol("\u{E838}")];
-        let others: Vec<PathBuf> =
-            folders().into_iter().filter(|f| !self.folder.as_ref().is_some_and(|o| same(o, f))).collect();
-        if !others.is_empty() {
-            items.push(Item::line());
-        }
-        items.extend(
-            others.into_iter().map(|f| Item::new(f.to_string_lossy().into_owned(), Command::Use(f)).symbol("\u{E8B7}")),
-        );
-        self.show_menu(cx, items);
-    }
-
-    fn choose(&self, cx: Context) {
-        let (poster, start) = (cx.poster.clone(), self.folder.clone());
-        cx.later(move |hwnd| {
-            if let Some(folder) = dialog::folder(hwnd, "Which folder has your documents?", start.as_deref()) {
-                poster.post(Message::Folder(folder));
-            }
-        });
+    /// Another folder, in this window. Those from before are one click away.
+    fn choose(&mut self, cx: Context) {
+        let other = |f: &PathBuf| !self.folder.as_ref().is_some_and(|o| same(o, f));
+        let ask = Ask {
+            title: "Where are your documents?",
+            button: "Search in",
+            start: self.folder.clone(),
+            create: false,
+            before: folders().into_iter().filter(other).collect(),
+        };
+        self.hot = None;
+        self.folders.ask(cx, Message::Folders, ask, ());
     }
 
     fn right_click(&mut self, cx: Context) {
@@ -545,7 +541,7 @@ impl Documents {
         items
     }
 
-    fn chose(&mut self, cx: Context, command: Command) {
+    fn chose(&mut self, command: Command) {
         let line = match self.hot {
             Some(Hit::Place(at)) => self.places.as_ref().and_then(|p| p.lines.get(at)),
             _ => None,
@@ -563,8 +559,6 @@ impl Documents {
                     shell::copy_text(&path.to_string_lossy());
                 }
             }
-            Command::Choose => self.choose(cx),
-            Command::Use(folder) => self.use_folder(cx, folder),
             Command::Edit(code) => {
                 if self.words.edit(code) == Edited::Text {
                     self.typed();
@@ -623,8 +617,8 @@ impl Documents {
                 }
             }
             Message::News(opened, news) if opened == self.opened => self.news(cx, news),
-            Message::Chose(command) => self.chose(cx, command),
-            Message::Folder(folder) => self.use_folder(cx, folder),
+            Message::Chose(command) => self.chose(command),
+            Message::Folders(message) => return self.folders.receive(message, cx, Message::Folders),
             Message::Known(known) => self.known = known,
             Message::Update(update::State::Available(version)) => {
                 self.notify(cx, format!("Version {version} is available"));
@@ -660,7 +654,7 @@ impl Documents {
             VK_DOWN => self.mark(cx, self.marked + 1),
             VK_PRIOR => self.mark(cx, self.marked.saturating_sub(self.fit)),
             VK_NEXT => self.mark(cx, self.marked + self.fit),
-            VK_RETURN if key.ctrl => self.chose(cx, Command::Show),
+            VK_RETURN if key.ctrl => self.chose(Command::Show),
             VK_RETURN => self.open(self.lines.get(&self.marked).map_or(0, |l| l.part)),
             _ => {
                 if self.words.key(&key) == Edited::Text {
@@ -710,6 +704,7 @@ impl App for Documents {
 
     fn draw(&mut self, c: &Canvas) -> Result<()> {
         self.paint(c)?;
+        self.folders.draw(c)?;
         self.want();
         match &self.notice {
             Some((words, _)) => c.notice(words),
@@ -718,6 +713,11 @@ impl App for Documents {
     }
 
     fn event(&mut self, event: Event<Message>, cx: &Cx<Message>) {
+        let event = match self.folders.event(event, cx, Message::Folders) {
+            Step::App(event) => event,
+            Step::Taken => return,
+            Step::Chosen(folder, ()) => return self.use_folder(cx, folder),
+        };
         match event {
             Event::Message(message) => self.receive(cx, message),
             Event::Key(key) => self.key(cx, key),

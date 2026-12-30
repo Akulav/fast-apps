@@ -109,6 +109,15 @@ impl Files {
         self.icons.frame += 1;
         self.spots.clear();
         self.drops.areas.lock().unwrap().clear();
+        if let Some(network) = &mut self.network {
+            // a folder that is dropped here is shared
+            self.drops.areas.lock().unwrap().push((
+                rect(0.0, 0.0, c.width, c.height),
+                0.0,
+                crate::ops::TO_SHARE.into(),
+            ));
+            return network.draw(c);
+        }
         if let Some(tab) = self.settings {
             let state = settings::State {
                 tab,

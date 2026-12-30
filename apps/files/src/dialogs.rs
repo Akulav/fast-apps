@@ -121,7 +121,7 @@ impl Asked {
 /// Where the last file for another program came from, for those that don't say where to start.
 pub fn last_folder() -> Option<PathBuf> {
     let kept = registry::read_text(PICK_KEY, "Folder").map(PathBuf::from).filter(|f| f.is_dir());
-    kept.or_else(|| crate::ops::known_folders().into_iter().find(|k| k.0 == "Downloads").map(|k| k.2))
+    kept.or_else(|| fast_common::shell::known_folders().into_iter().find(|k| k.0 == "Downloads").map(|k| k.2))
 }
 
 struct Part {
@@ -227,7 +227,7 @@ fn inspect(dialog: HWND) -> Option<Asked> {
     }
     let (lines, filter) = types.map_or((Vec::new(), 0), lines_of);
     let address = all.iter().find(|p| p.id == 1001 && class_of(parent(p.window)) == "Breadcrumb Parent");
-    let known = crate::ops::known_folders();
+    let known = fast_common::shell::known_folders();
     Some(Asked {
         dialog: dialog.0 as isize,
         kind,
@@ -292,6 +292,13 @@ fn is_hidden(dialog: HWND) -> bool {
     let (mut alpha, mut flags) = (255, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
     let read = unsafe { GetLayeredWindowAttributes(dialog, None, Some(&mut alpha), Some(&mut flags)) };
     read.is_ok() && flags.contains(LWA_ALPHA) && alpha == 0
+}
+
+/// Ties our window to Windows' one, as that one is tied to the program that asks: Windows then keeps it above both. Else
+/// it can end up behind a program that waits for it and can't be moved away.
+pub fn belongs_to(hwnd: HWND, dialog: Option<isize>) {
+    let owner = dialog.filter(|d| unsafe { IsWindow(Some(HWND(*d as _))) }.as_bool()).unwrap_or(0);
+    unsafe { SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner) };
 }
 
 /// Gives Windows' own window back.

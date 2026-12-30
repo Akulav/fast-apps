@@ -82,12 +82,13 @@ impl Network {
         let tabs = [
             (Tab::Connect, "\u{E8CE}", "Connect"),
             (Tab::Share, "\u{E72D}", "Share a folder"),
-            (Tab::Now, "\u{E968}", "What there is"),
+            (Tab::Now, "\u{E968}", "Overview"),
         ];
         let tabs =
             tabs.map(|(tab, symbol, name)| TabItem { symbol, name, open: tab == self.tab, action: Hit::Tab(tab) });
         let hot = self.hot.clone();
         let mut p = Page::new(c, "Network", &tabs, hot, TITLE * c.dpi, Hit::Author)?;
+        p.close(TITLE * c.dpi, Hit::Close)?;
         match (self.tab, self.connecting.step, self.sharing.step) {
             (Tab::Connect, 0, _) => self.which_server(&mut p)?,
             (Tab::Connect, 1, _) => self.who_are_you(&mut p)?,
@@ -365,6 +366,7 @@ impl Network {
         let gap = 6.0 * d;
         let wide = (p.right - p.left - gap * 4.0) / 5.0;
         for (i, (platform, name)) in all.iter().enumerate() {
+            let name = if wide < 96.0 * d { name.split(',').next().unwrap_or(name) } else { name };
             let x = p.left + i as f32 * (wide + gap);
             let area = rect(x, p.y, x + wide, p.y + 36.0 * d);
             let (on, hit) = (*platform == self.platform, Hit::Platform(*platform));

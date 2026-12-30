@@ -16,7 +16,7 @@ use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON, MK_SHIFT, M
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, GUID, HRESULT, HSTRING, Interface, PCSTR, PCWSTR, Ref, Result, w};
+use windows::core::{BOOL, HRESULT, HSTRING, Interface, PCSTR, PCWSTR, Ref, Result, w};
 use windows_core::implement;
 
 use crate::archive;
@@ -360,19 +360,6 @@ pub fn linked_folder(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// The user's own folders: a name, a symbol, the path.
-pub fn known_folders() -> Vec<(&'static str, &'static str, PathBuf)> {
-    let folders: [(&str, &str, &GUID); 6] = [
-        ("Desktop", "\u{E8FC}", &FOLDERID_Desktop),
-        ("Downloads", "\u{E896}", &FOLDERID_Downloads),
-        ("Documents", "\u{E8A5}", &FOLDERID_Documents),
-        ("Pictures", "\u{E8B9}", &FOLDERID_Pictures),
-        ("Music", "\u{E8D6}", &FOLDERID_Music),
-        ("Videos", "\u{E8B2}", &FOLDERID_Videos),
-    ];
-    folders.into_iter().filter_map(|(name, symbol, id)| Some((name, symbol, shell::known_folder(id)?))).collect()
-}
-
 // ---- clipboard and dragging ----
 
 fn effect_format() -> u32 {
@@ -675,10 +662,13 @@ fn dragged_as(data: &IDataObject, format: u16) -> Vec<PathBuf> {
     }
 }
 
+/// Stands for the pages of the network in place of a folder: nothing is copied or moved there.
+pub const TO_SHARE: &str = "";
+
 /// As in Explorer: on the same drive files are moved, to another one copied; Ctrl copies, Shift moves.
 fn copies(files: &[PathBuf], to: &Path, keys: MODIFIERKEYS_FLAGS) -> bool {
     // nothing leaves an archive, or the disk for an archive, by being dragged
-    if archive::is_inside(to) || files.first().is_some_and(|f| archive::is_inside(f)) {
+    if to == Path::new(TO_SHARE) || archive::is_inside(to) || files.first().is_some_and(|f| archive::is_inside(f)) {
         return true;
     }
     if keys.contains(MK_CONTROL) || keys.contains(MK_SHIFT) {
