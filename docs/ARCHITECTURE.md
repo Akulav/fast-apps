@@ -48,7 +48,7 @@ The programs sit next to each other in one folder and find each other there. Eac
 | `canvas.rs` | Boxes, text, symbols and pictures on Direct3D 11 / Direct2D |
 | `glow.rs` | Highlights on springs: `Canvas::glow` glides between things, `Canvas::fade` turns one on and off |
 | `scroll.rs` | The line beside a list that can be dragged, and wheels and touchpads |
-| `page.rs` | Settings pages: cards, switches, choices, buttons, About |
+| `page.rs` | Settings pages: the way back, cards, switches, choices, buttons, About. They scroll if the window is too small |
 | `menu.rs` | Right-click menus in the colours of the theme |
 | `theme.rs` | The colours of the dark and the light theme |
 | `text.rs` | A text field; sizes, numbers and dates as text |

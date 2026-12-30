@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::InvalidateRect;
-use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VIRTUAL_KEY, VK_NEXT, VK_PRIOR, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, DestroyIcon, GetCaretBlinkTime, LR_DEFAULTCOLOR, SPI_GETCLIENTAREAANIMATION, SetTimer,
     SystemParametersInfoW,
@@ -160,8 +160,22 @@ struct Kept<T> {
 }
 
 /// The window's drawing surface.
+/// A page that is longer than the window, in units of 96 dpi.
+#[derive(Clone, Copy, Default)]
+struct Long {
+    page: u64,
+    at: f32,
+    /// How far it can go.
+    most: f32,
+    /// The frame it was last drawn in.
+    seen: u32,
+    /// The keyboard went on to something: it has to be seen.
+    follow: bool,
+}
+
 pub struct Canvas {
     hwnd: HWND,
+    long: Cell<Long>,
     glows: RefCell<HashMap<&'static str, Kept<Glow>>>,
     fades: RefCell<HashMap<u64, Kept<f32>>>,
     /// When the last frame began, and how long before this one that was.
@@ -275,6 +289,7 @@ impl Canvas {
             let write = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let mut canvas = Canvas {
                 hwnd,
+                long: Default::default(),
                 glows: Default::default(),
                 fades: Default::default(),
                 clock: Cell::new(Instant::now()),
@@ -475,6 +490,13 @@ impl Canvas {
         self.writable.borrow_mut().push(area);
     }
 
+    /// Something lies over all that was drawn so far: the text fields below it are out of reach, and the page
+    /// stays where it is.
+    pub fn covered(&self) {
+        self.writable.borrow_mut().clear();
+        self.long.set(Long { most: 0.0, ..self.long.get() });
+    }
+
     pub fn is_writable(&self, x: f32, y: f32) -> bool {
         self.writable.borrow().iter().any(|r| inside(r, x, y))
     }
@@ -646,6 +668,42 @@ impl Canvas {
             self.context.DrawGeometry(&line, self.paint(rgb, 1.0), width * self.dpi, None);
         });
         Ok(())
+    }
+
+    /// How far this page is scrolled, and if it has to go to what the keyboard has reached. One that was not there a frame
+    /// ago begins at the top.
+    pub(crate) fn scrolled(&self, page: u64) -> (f32, bool) {
+        let long = self.long.get();
+        let there = long.page == page && self.frame.get().wrapping_sub(long.seen) <= 1;
+        if there { (long.at, long.follow) } else { (0.0, false) }
+    }
+
+    pub(crate) fn set_scrolled(&self, page: u64, at: f32, most: f32) {
+        self.long.set(Long { page, at, most, seen: self.frame.get(), follow: false });
+    }
+
+    /// Moves the page that is shown. False if there is none, or if all of it can be seen.
+    pub fn scroll(&self, by: f32) -> bool {
+        let long = self.long.get();
+        let can = long.most > 0.0 && long.seen == self.frame.get();
+        if can {
+            self.long.set(Long { at: (long.at + by).clamp(0.0, long.most), follow: false, ..long });
+        }
+        can
+    }
+
+    /// What a key does to a page. True if that was all it is for.
+    pub fn scroll_key(&self, key: VIRTUAL_KEY) -> bool {
+        let far = self.height / self.dpi * 0.7;
+        match key {
+            VK_PRIOR => self.scroll(-far),
+            VK_NEXT => self.scroll(far),
+            VK_TAB => {
+                self.long.set(Long { follow: true, ..self.long.get() });
+                false
+            }
+            _ => false,
+        }
     }
 
     /// Nothing drawn meanwhile leaves the box.

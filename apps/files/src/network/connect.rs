@@ -66,6 +66,8 @@ pub fn look_around() -> Vec<String> {
 pub enum Refused {
     /// A name and a password are wanted, or those there are don't fit.
     WhoAreYou,
+    /// They would let a guest in, but Windows doesn't go: anybody could pretend to be that server.
+    NoGuests(String),
     Other(String),
 }
 
@@ -73,6 +75,9 @@ impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Refused::WhoAreYou => f.write_str("This name and password don’t fit."),
+            Refused::NoGuests(server) => {
+                write!(f, "Windows doesn’t connect to {server} without a password. Make a user with a password there.")
+            }
             Refused::Other(why) => f.write_str(why),
         }
     }
@@ -84,6 +89,8 @@ fn refused(code: WIN32_ERROR, server: &str) -> Refused {
         | ERROR_LOGON_FAILURE
         | ERROR_INVALID_PASSWORD
         | ERROR_ACCOUNT_RESTRICTION
+        | ERROR_ACCOUNT_DISABLED
+        | ERROR_LOGON_TYPE_NOT_GRANTED
         | ERROR_INVALID_LOGON_HOURS
         | ERROR_NO_SUCH_LOGON_SESSION => return Refused::WhoAreYou,
         ERROR_BAD_NETPATH
@@ -106,10 +113,7 @@ fn refused(code: WIN32_ERROR, server: &str) -> Refused {
             "This password has run out and must be changed there.".into()
         }
         ERROR_ALREADY_ASSIGNED | ERROR_DEVICE_ALREADY_REMEMBERED => "This letter is taken. Choose another.".into(),
-        // guests without a password: Windows blocks them, because anybody could pretend to be that server
-        WIN32_ERROR(1272) => {
-            format!("Windows doesn’t connect to {server} without a password. Make a user with a password there.")
-        }
+        WIN32_ERROR(1272) => return Refused::NoGuests(server.into()),
         code => Error::from_hresult(code.to_hresult()).message(),
     };
     Refused::Other(why)
@@ -147,7 +151,12 @@ fn wide(text: &str) -> Vec<u16> {
 /// Signs in and returns the folders that are shared there. Without a name: as whoever Windows knows, or as a guest.
 pub fn sign_in(server: &str, who: Option<(&str, &str)>) -> std::result::Result<Vec<String>, Refused> {
     let list = || crate::extra::shares(Path::new(&format!(r"\\{server}")), server);
-    if let Err(code) = add(&format!(r"\\{server}\IPC$"), None, who, false) {
+    let door = format!(r"\\{server}\IPC$");
+    if who.is_some() {
+        // what an earlier try left open under another name would stand in the way
+        let _ = unsafe { WNetCancelConnection2W(&HSTRING::from(&*door), NET_CONNECT_FLAGS(0), false) };
+    }
+    if let Err(code) = add(&door, None, who, false) {
         return Err(refused(code, server));
     }
     match list() {

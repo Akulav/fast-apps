@@ -21,7 +21,7 @@ struct Way {
 fn way(platform: Platform, pc: &str, address: Option<&str>, share: &str) -> Way {
     // a number always works; a name only where the router or the system knows it
     let host = address.unwrap_or(pc);
-    let linked = share.replace(' ', "%20");
+    let linked = share.replace(' ', "%20").replace('#', "%23");
     let (steps, address): (&[&str], String) = match platform {
         Platform::Apple => (
             &[
@@ -87,18 +87,18 @@ impl Network {
         let tabs =
             tabs.map(|(tab, symbol, name)| TabItem { symbol, name, open: tab == self.tab, action: Hit::Tab(tab) });
         let hot = self.hot.clone();
-        let mut p = Page::new(c, "Network", &tabs, hot, TITLE * c.dpi, Hit::Author)?;
-        p.close(TITLE * c.dpi, Hit::Close)?;
-        match (self.tab, self.connecting.step, self.sharing.step) {
-            (Tab::Connect, 0, _) => self.which_server(&mut p)?,
-            (Tab::Connect, 1, _) => self.who_are_you(&mut p)?,
-            (Tab::Connect, 2, _) => self.which_folder(&mut p)?,
-            (Tab::Connect, ..) => self.connected(&mut p)?,
-            (Tab::Share, _, 0) => self.what_to_share(&mut p)?,
-            (Tab::Share, _, 1) => self.for_whom(&mut p)?,
-            (Tab::Share, ..) => self.how_to_connect(&mut p)?,
-            (Tab::Now, ..) => self.what_there_is(&mut p)?,
-        }
+        let mut p = Page::new(c, "Network", &tabs, hot, TITLE * c.dpi, Some(Hit::Close), Hit::Author)?;
+        let which = (self.tab as u32, self.connecting.step, self.sharing.step);
+        p.scrolled(which, |p| match (self.tab, self.connecting.step, self.sharing.step) {
+            (Tab::Connect, 0, _) => self.which_server(p),
+            (Tab::Connect, 1, _) => self.who_are_you(p),
+            (Tab::Connect, 2, _) => self.which_folder(p),
+            (Tab::Connect, ..) => self.connected(p),
+            (Tab::Share, _, 0) => self.what_to_share(p),
+            (Tab::Share, _, 1) => self.for_whom(p),
+            (Tab::Share, ..) => self.how_to_connect(p),
+            (Tab::Now, ..) => self.what_there_is(p),
+        })?;
         self.spots = p.spots;
         Ok(())
     }
@@ -176,11 +176,8 @@ impl Network {
             let area = rect(p.left, y, p.right, y + 34.0 * d);
             return c.line_in(words, area, 14.0, false, Align::Left, t.dim);
         }
-        let x = p.button(next, p.left, y, true, Hit::Next)?;
-        if back {
-            p.button("Back", x, y, false, Hit::Back)?;
-        }
-        Ok(())
+        let x = if back { p.button("Back", p.left, y, false, Hit::Back)? } else { p.left };
+        p.button(next, x, y, true, Hit::Next).map(drop)
     }
 
     /// Lines to choose from, on one card.
@@ -223,8 +220,7 @@ impl Network {
                 let row = |f: &'_ String| ("\u{E7F4}", f.clone(), Hit::Server(f.clone()));
                 let rows: Vec<_> = found.iter().map(row).collect();
                 let rows: Vec<_> = rows.iter().map(|r| (r.0, &*r.1, false, r.2.clone())).collect();
-                let room = ((c.height - p.y - 20.0 * d) / (42.0 * d)) as usize;
-                self.rows(p, &rows, room.max(1))
+                self.rows(p, &rows, rows.len())
             }
             Some(_) => {
                 let words = "Windows sees no other PC. That is common: type the name or address above.";
@@ -266,6 +262,12 @@ impl Network {
             let at = rows.iter().position(|r| r.2).unwrap_or(0);
             let room = ((p.canvas.height - p.y) / p.canvas.dpi - 270.0).max(84.0) as usize / 42;
             self.rows(p, &rows[(at + 1).saturating_sub(room)..], room)?;
+            if rows.len() > room {
+                let (c, t) = (p.canvas, p.canvas.theme);
+                let words = format!("{} folders: the mouse wheel and ↑ ↓ go through them.", rows.len());
+                p.y -= 8.0 * c.dpi;
+                p.y += c.text(&words, p.left, p.y, p.right - p.left, 12.0, false, t.dim)? + 12.0 * c.dpi;
+            }
         }
         let letter = format!("{}:", c.letter);
         p.card_buttons(
@@ -335,6 +337,15 @@ impl Network {
             let before = p.y;
             p.button("Make one for me", p.left, before - 4.0 * p.canvas.dpi, false, Hit::NewPassword)?;
             p.y = before + 44.0 * p.canvas.dpi;
+            let same = |o: &&Shared| o.ours && o.user.eq_ignore_ascii_case(&s.user.text());
+            if let Some(other) = self.shares.iter().find(same) {
+                let (c, t) = (p.canvas, p.canvas.theme);
+                let words = format!(
+                    "{} is for this user as well. The password you type here is then the one for both.",
+                    other.name
+                );
+                p.y += c.text(&words, p.left, p.y, p.right - p.left, 13.0, false, t.dim)? + 12.0 * c.dpi;
+            }
         }
         if s.public {
             let words = "Windows takes your network for a public one and hides this PC in it. Turn this on if it is your own, \

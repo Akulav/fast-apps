@@ -35,7 +35,7 @@ const APPS: [(apps::App, &str, &[u8]); 13] = [
     (apps::LEFTOVERS, "leftovers", include_bytes!("../../../assets/icons/fast-leftovers.ico")),
     (apps::REGISTRY, "registry", include_bytes!("../../../assets/icons/fast-registry.ico")),
 ];
-/// Where Fast Photo Viewer and Fast Files stand in that list.
+/// Where Fast Files stands in that list.
 const FILES: usize = 2;
 const SEARCH_COMPONENT: &str = "search";
 const SEARCH_ICON: &[u8] = include_bytes!("../../../assets/icons/fast-search.ico");
@@ -113,8 +113,6 @@ struct Launcher {
     service_busy: bool,
     /// The app whose settings are open.
     settings: Option<usize>,
-    /// How far the settings are scrolled, and how far they can be.
-    scroll: (f32, f32),
     /// The icon next to the clock is wanted.
     tray: bool,
     update: State,
@@ -149,7 +147,6 @@ impl Launcher {
             service: service::State::Working,
             service_busy: false,
             settings: None,
-            scroll: (0.0, 0.0),
             tray: tray::wanted(),
             update: State::Checking,
             adding: None,
@@ -197,8 +194,8 @@ impl Launcher {
     fn press(&mut self, cx: Context, action: Action) {
         match action {
             // the settings stay at the app they were at
-            Action::Tab(tab) => (self.tab, self.hot, self.scroll) = (tab, None, (0.0, 0.0)),
-            Action::Settings(app) => (self.settings, self.hot, self.scroll) = (app, None, (0.0, 0.0)),
+            Action::Tab(tab) => (self.tab, self.hot) = (tab, None),
+            Action::Settings(app) => (self.settings, self.hot) = (app, None),
             Action::Set(app, which, value) => {
                 let (app, _, all) = &settings::ALL[app];
                 all[which].set(value);
@@ -232,6 +229,7 @@ impl Launcher {
             }
             Action::Keep if self.removing.is_some_and(|r| !r.1) => self.removing = None,
             Action::AskRemove(_) | Action::Remove(_) | Action::Keep => {}
+            Action::Check if matches!(self.update, State::Downloading(..) | State::Installing) => {}
             Action::Check => {
                 self.update = State::Checking;
                 cx.poster.run(|| Message::Update(update::check()));
@@ -285,8 +283,6 @@ impl Launcher {
         match key.code {
             VK_TAB if key.ctrl && self.tab == Tab::Settings => self.next_settings(cx, key.shift),
             VK_RIGHT | VK_LEFT if self.tab == Tab::Settings => self.next_settings(cx, key.code == VK_LEFT),
-            VK_PRIOR => self.scroll(cx, 3.0),
-            VK_NEXT => self.scroll(cx, -3.0),
             VK_TAB => self.hot = page::next_spot(&self.spots, self.hot.as_ref(), key.shift),
             VK_RETURN | VK_SPACE => {
                 if let Some(action) = self.hot {
@@ -313,12 +309,6 @@ impl Launcher {
         let at = all.iter().position(|a| *a == self.settings).unwrap_or(0);
         let next = (at + if back { all.len() - 1 } else { 1 }) % all.len();
         self.press(cx, Action::Settings(all[next]));
-    }
-
-    fn scroll(&mut self, cx: Context, by: f32) {
-        let (at, most) = self.scroll;
-        self.scroll.0 = (at - by * 60.0).clamp(0.0, most);
-        cx.redraw();
     }
 
     fn receive(&mut self, cx: Context, message: Message) {
@@ -512,7 +502,7 @@ impl Launcher {
     fn paint(&mut self, c: &Canvas) -> Result<()> {
         let tabs =
             TABS.map(|(tab, symbol, name)| TabItem { symbol, name, open: self.tab == tab, action: Action::Tab(tab) });
-        let mut p = Page::new(c, "Fast Apps", &tabs, self.hot, TITLE * c.dpi, Action::Author)?;
+        let mut p = Page::new(c, "Fast Apps", &tabs, self.hot, TITLE * c.dpi, None, Action::Author)?;
         match self.tab {
             Tab::Apps => {
                 p.title("Apps")?;
@@ -607,22 +597,7 @@ impl Launcher {
                 let tab = |at: usize| (settings::ALL[at].1, self.settings == Some(at), Action::Settings(Some(at)));
                 tabs.extend(Self::with_settings().map(tab));
                 p.tabs(&tabs)?;
-                // what doesn't fit is scrolled, below the tabs
-                let (top, fixed) = (p.y, p.spots.len());
-                let room = rect(0.0, top - 4.0 * c.dpi, c.width, c.height);
-                p.y -= self.scroll.0 * c.dpi;
-                let begin = p.y;
-                c.clipped(room, || self.app_settings(&mut p))?;
-                self.scroll.1 = ((p.y - begin - (c.height - top - 4.0 * c.dpi)) / c.dpi).max(0.0);
-                if self.scroll.0 > self.scroll.1 {
-                    self.scroll.0 = self.scroll.1;
-                    c.keep_moving();
-                }
-                let below = p.spots.split_off(fixed);
-                p.spots.extend(below.into_iter().filter(|(r, _)| r.bottom > room.top).map(|(mut r, a)| {
-                    r.top = r.top.max(room.top);
-                    (r, a)
-                }));
+                p.scrolled(("app", self.settings), |p| self.app_settings(p))?;
             }
             Tab::About => p.about(
                 "Fast Apps",
@@ -666,7 +641,6 @@ impl App for Launcher {
                     self.press(cx, action);
                 }
             }
-            Event::Wheel { by, .. } if self.tab == Tab::Settings => self.scroll(cx, by),
             Event::Timer(NOTICE) => {
                 cx.stop_timer(NOTICE);
                 self.notice = None;

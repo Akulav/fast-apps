@@ -6,6 +6,7 @@ pub mod share;
 mod view;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use fast_common::canvas::{Canvas, Rect, inside};
 use fast_common::folders::{self, Ask, Folders, Step};
@@ -169,6 +170,12 @@ pub struct Network {
 
 type Context<'a> = &'a Cx<Message>;
 
+/// A number for every try, also when the pages were left and opened again meanwhile.
+fn next_try() -> u64 {
+    static TRIES: AtomicU64 = AtomicU64::new(1);
+    TRIES.fetch_add(1, Relaxed)
+}
+
 fn secret() -> Field {
     let mut field = Field::default();
     field.secret = true;
@@ -305,12 +312,27 @@ impl Network {
 
     fn sign_in(&mut self) {
         let (server, who) = (self.connecting.server.clone(), self.who());
-        (self.busy, self.tries) = (true, self.tries + 1);
+        (self.busy, self.tries) = (true, next_try());
         let number = self.tries;
         self.poster.run(move || {
             let who = who.as_ref().map(|w| (&*w.0, &*w.1));
             Message::SignedIn(number, connect::sign_in(&server, who))
         });
+    }
+
+    /// Is this the page with the list of folders?
+    fn choosing(&self) -> bool {
+        self.tab == Tab::Connect && self.connecting.step == 2 && !self.connecting.folders.is_empty() && !self.busy
+    }
+
+    /// The next folder in the list, or the one before.
+    fn other_folder(&mut self, by: isize) {
+        let c = &mut self.connecting;
+        let chosen = c.folder.text();
+        let at = c.folders.iter().position(|f| f.eq_ignore_ascii_case(&chosen));
+        let to = at.map_or(0, |at| at.saturating_add_signed(by).min(c.folders.len() - 1));
+        c.folder = Field::new(&c.folders[to]);
+        self.wrong.clear();
     }
 
     fn next_connecting(&mut self) {
@@ -342,7 +364,7 @@ impl Network {
                     return;
                 }
                 let who = self.who();
-                (self.busy, self.tries) = (true, self.tries + 1);
+                (self.busy, self.tries) = (true, next_try());
                 let number = self.tries;
                 self.poster.run(move || {
                     let who = who.as_ref().map(|w| (&*w.0, &*w.1));
@@ -368,7 +390,7 @@ impl Network {
                 self.first_field();
             }
             // the first try was without a name
-            Err(Refused::WhoAreYou) if self.connecting.step == 0 => {
+            Err(Refused::WhoAreYou | Refused::NoGuests(_)) if self.connecting.step == 0 => {
                 self.connecting.step = 1;
                 self.connecting.known = false;
                 self.first_field();
@@ -418,6 +440,12 @@ impl Network {
             && let Some(wrong) = share::wrong_user(&user).or(share::wrong_password(&password))
         {
             self.wrong = wrong.into();
+            return;
+        }
+        // two of them would take the right to open the folder away from each other
+        let same = |o: &Shared| o.folder == folder && o.user.eq_ignore_ascii_case(&user);
+        if let Some(o) = self.shares.iter().find(|o| same(o)) {
+            self.wrong = format!("You share this folder with {user} already, as {}. Take another user name.", o.name);
             return;
         }
         let what = Shared { name, folder, user, ours: !s.own };
@@ -620,7 +648,7 @@ impl Network {
             VK_ESCAPE if self.busy => {
                 // whatever comes later isn't waited for. Windows' own question can't be taken back like this
                 if self.tab == Tab::Connect {
-                    (self.busy, self.tries) = (false, self.tries + 1);
+                    (self.busy, self.tries) = (false, next_try());
                 }
             }
             VK_ESCAPE => self.done = Some(Done::Close),
@@ -629,6 +657,7 @@ impl Network {
                 let hit = self.hot.clone();
                 return self.press(cx, hit.unwrap_or(Hit::Next));
             }
+            VK_UP | VK_DOWN if self.choosing() => self.other_folder(if key.code == VK_UP { -1 } else { 1 }),
             _ => {
                 if !self.busy
                     && let Some(field) = self.field()
@@ -678,6 +707,10 @@ impl Network {
                     cx.redraw();
                 }
             }
+            Event::Wheel { by, .. } if self.choosing() => {
+                self.other_folder(if by > 0.0 { -1 } else { 1 });
+                cx.redraw();
+            }
             Event::Leave => {
                 self.hot = None;
                 cx.redraw();
@@ -694,6 +727,15 @@ impl Network {
                     field.press(x, double, shift);
                     cx.capture();
                 }
+            }
+            // a step back, and from the first one to the files
+            Event::Down { button: Button::Back, .. } => {
+                let step = match self.tab {
+                    Tab::Connect => self.connecting.step,
+                    Tab::Share => self.sharing.step,
+                    Tab::Now => 0,
+                };
+                self.press(cx, if step == 1 || self.choosing() { Hit::Back } else { Hit::Close });
             }
             Event::Up { button: Button::Left, .. } => {
                 if self.field().is_some_and(Field::let_go) {

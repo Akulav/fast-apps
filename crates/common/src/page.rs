@@ -1,6 +1,8 @@
 //! The settings pages, and the pieces they are made of. A page is painted from top to bottom and collects everything that
 //! can be pressed while doing so: there is one layout, not two. `A` is what an app calls its actions.
 
+use std::hash::{Hash, Hasher};
+
 use windows::core::Result;
 
 use crate::canvas::{Align, Canvas, Image, Rect, inset, inside, rect};
@@ -63,6 +65,14 @@ pub fn start<A: Clone + PartialEq>(
 }
 
 const SIDE: &str = "side";
+/// How wide the bar on the left is, at 96 dpi. A narrow window has only room for its symbols.
+const WIDE: f32 = 196.0;
+const SLIM: f32 = 60.0;
+const NARROW: f32 = 640.0;
+
+fn side(canvas: &Canvas) -> f32 {
+    if canvas.width < NARROW * canvas.dpi { SLIM * canvas.dpi } else { WIDE * canvas.dpi }
+}
 
 /// The highlight that follows the mouse along a side bar: before its `side_item`s.
 pub fn side_glow(canvas: &Canvas) {
@@ -89,24 +99,38 @@ pub struct Page<'a, A> {
 }
 
 impl<'a, A: Clone + PartialEq> Page<'a, A> {
-    /// The whole window: a title and tabs on the left. `top` is what a window without a title bar keeps free.
+    /// The whole window: a title and tabs on the left, and before the title the way back, if the page can be left. `top`
+    /// is what a window without a title bar keeps free.
     pub fn new(
         canvas: &'a Canvas,
         title: &str,
         tabs: &[TabItem<A>],
         hot: Option<A>,
         top: f32,
+        back: Option<A>,
         author: A,
     ) -> Result<Self> {
         let (d, t) = (canvas.dpi, &canvas.theme);
         canvas.fill(rect(0.0, 0.0, canvas.width, canvas.height), t.background, 1.0);
-        let side = 196.0 * d;
+        let slim = canvas.width < NARROW * d;
+        let side = side(canvas);
         canvas.fill(rect(0.0, 0.0, side, canvas.height), t.surface, 1.0);
         side_glow(canvas);
         let (left, right) = middle(canvas, side, 720.0);
         let mut p = Page { canvas, hot, spots: Vec::new(), left, right, y: top + 24.0 * d };
 
-        canvas.text(title, 20.0 * d, top + 20.0 * d, side, 20.0, true, t.text)?;
+        let mut x = 20.0 * d;
+        if let Some(back) = back {
+            let left = if slim { 13.0 } else { 10.0 } * d;
+            let area = rect(left, top + 17.0 * d, left + 34.0 * d, top + 51.0 * d);
+            canvas.round_box(area, 9.0, t.raised, canvas.fade("back", area, p.is_hot(&back)));
+            canvas.symbol("\u{E72B}", area, 14.0, t.text)?;
+            p.spots.push((area, back));
+            x = 50.0 * d;
+        }
+        if !slim {
+            canvas.text(title, x, top + 20.0 * d, side - x, 20.0, true, t.text)?;
+        }
         for (i, tab) in tabs.iter().enumerate() {
             let y = top + (68.0 + 42.0 * i as f32) * d;
             p.side_item(rect(10.0 * d, y, side - 10.0 * d, y + 38.0 * d), tab)?;
@@ -115,7 +139,11 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
         if p.is_hot(&author) {
             canvas.light(SIDE, (0.0, 0.0), foot, 9.0);
         }
-        p.signature(20.0 * d, foot.top + 8.0 * d, 13.0)?;
+        if slim {
+            canvas.line_in("♥", foot, 15.0, true, Align::Centre, t.heart)?;
+        } else {
+            p.signature(20.0 * d, foot.top + 8.0 * d, 13.0)?;
+        }
         p.spots.push((foot, author));
         Ok(p)
     }
@@ -146,18 +174,10 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
         let symbol = rect(area.left + 4.0 * d, area.top, area.left + 36.0 * d, area.bottom);
         c.symbol(item.symbol, symbol, 15.0, colour)?;
         let name = rect(area.left + 42.0 * d, area.top, area.right - 6.0 * d, area.bottom);
-        c.line_in(item.name, name, 14.0, item.open, Align::Left, ink)?;
+        if name.right > name.left {
+            c.line_in(item.name, name, 14.0, item.open, Align::Left, ink)?;
+        }
         self.spots.push((area, item.action.clone()));
-        Ok(())
-    }
-
-    /// The button in the top right corner that closes a page.
-    pub fn close(&mut self, top: f32, action: A) -> Result<()> {
-        let (d, t, c) = (self.d(), self.canvas.theme, self.canvas);
-        let area = rect(c.width - 46.0 * d, top + 14.0 * d, c.width - 14.0 * d, top + 46.0 * d);
-        c.round_box(area, 9.0, t.raised, c.fade("close", area, self.is_hot(&action)));
-        c.symbol("\u{E711}", area, 13.0, t.dim)?;
-        self.spots.push((area, action));
         Ok(())
     }
 
@@ -167,6 +187,49 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
         self.canvas.text(words, x, y, 400.0 * d, size, true, t.text)?;
         let width = self.canvas.measure(words, size, true)?;
         self.canvas.text("♥", x + width + size * 0.4 * d, y, 60.0 * d, size, true, t.heart)?;
+        Ok(())
+    }
+
+    /// Everything `draw` puts on the page moves with the mouse wheel if the window is too small for it. What was drawn
+    /// before stays where it is. `which` says what is shown: another page begins at the top.
+    pub fn scrolled(&mut self, which: impl Hash, draw: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        let mut hasher = std::hash::DefaultHasher::new();
+        which.hash(&mut hasher);
+        let (c, d, id) = (self.canvas, self.d(), hasher.finish());
+        let (at, follow) = c.scrolled(id);
+        let (top, fixed) = (self.y, self.spots.len());
+        let room = rect(side(c), top - 8.0 * d, c.width, c.height);
+        self.y -= at * d;
+        let begin = self.y;
+        c.clipped(room, || draw(self))?;
+        let most = ((self.y - begin - (c.height - top)) / d).max(0.0);
+        let mut to = at;
+        let hot = self.spots[fixed..].iter().find(|s| self.is_hot(&s.1)).map(|s| s.0);
+        if let Some(hot) = hot.filter(|_| follow) {
+            if self.spots[fixed..].first().is_some_and(|s| self.is_hot(&s.1)) {
+                to = 0.0; // with the title above it
+            } else if hot.top < top {
+                to -= (top - hot.top) / d;
+            } else if hot.bottom > c.height - 8.0 * d {
+                to += (hot.bottom - c.height) / d + 8.0;
+            }
+        }
+        to = to.clamp(0.0, most);
+        if to != at {
+            c.keep_moving(); // it is drawn where it belongs in the next frame
+        }
+        c.set_scrolled(id, to, most);
+        // what is scrolled away can still be reached with the keyboard, but not with the mouse
+        for (area, _) in &mut self.spots[fixed..] {
+            area.top = area.top.max(room.top);
+        }
+        if most > 0.0 {
+            let long = c.height - top;
+            let size = (long * long / (long + most * d)).max(28.0 * d);
+            let y = top + (long - size) * to / most;
+            let line = rect(c.width - 8.0 * d, y, c.width - 4.5 * d, y + size - 4.0 * d);
+            c.round_box(line, 1.75, c.theme.dim, 0.5);
+        }
         Ok(())
     }
 
@@ -201,11 +264,14 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
     pub fn card(&mut self, title: &str, detail: &str, room: f32) -> Result<Rect> {
         let (d, t) = (self.d(), self.canvas.theme);
         let width = self.right - self.left - (32.0 + room) * d;
-        let height = self.canvas.measure_height(detail, 13.0, width)? + 52.0 * d;
+        // a long name, such as a folder's, takes more than one line
+        let name = self.canvas.size_of(&self.canvas.layout(title, 14.0, true, width)?)?.1;
+        let below = 35.0 * d + (name - 24.0 * d).max(0.0);
+        let height = self.canvas.measure_height(detail, 13.0, width)? + below + 17.0 * d;
         let area = rect(self.left, self.y, self.right, self.y + height.round());
         self.canvas.round_box(area, 12.0, t.surface, 1.0);
         self.canvas.text(title, self.left + 16.0 * d, self.y + 13.0 * d, width, 14.0, true, t.text)?;
-        self.canvas.text(detail, self.left + 16.0 * d, self.y + 35.0 * d, width, 13.0, false, t.dim)?;
+        self.canvas.text(detail, self.left + 16.0 * d, self.y + below, width, 13.0, false, t.dim)?;
         self.y = area.bottom + 8.0 * d;
         Ok(area)
     }

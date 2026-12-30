@@ -669,7 +669,11 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
                 shift: down(VK_SHIFT),
                 alt: alt && !ctrl,
             };
-            dispatch(hwnd, Event::Key(key));
+            if with(|r| r.canvas().scroll_key(key.code)) == Some(true) {
+                redraw();
+            } else {
+                dispatch(hwnd, Event::Key(key));
+            }
             // Alt+F4 and Alt+Space. A window that waits hidden isn't ended by them.
             if message == WM_SYSKEYDOWN && !POPUP.get() {
                 return other();
@@ -721,8 +725,13 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         }
         WM_CAPTURECHANGED => dispatch(hwnd, Event::Lost),
         WM_MOUSEWHEEL => {
-            let event = Event::Wheel { by: high as i16 as f32 / 120.0, ctrl: wparam.0 & 8 != 0 };
-            dispatch(hwnd, event);
+            let by = high as i16 as f32 / 120.0;
+            // a page that is too long for the window
+            if with(|r| r.canvas().scroll(-by * 60.0)) == Some(true) {
+                redraw();
+            } else {
+                dispatch(hwnd, Event::Wheel { by, ctrl: wparam.0 & 8 != 0 });
+            }
         }
         WM_SETCURSOR if NO_CURSOR.get() && lparam.0 as u32 & 0xffff == HTCLIENT => {
             unsafe { SetCursor(None) };

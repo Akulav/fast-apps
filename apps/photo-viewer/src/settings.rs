@@ -62,19 +62,18 @@ pub struct State<'a> {
 pub fn draw(canvas: &Canvas, state: &State) -> Result<Vec<Spot<Action>>> {
     let tabs =
         TABS.map(|(tab, symbol, name)| TabItem { symbol, name, open: state.tab == tab, action: Action::Tab(tab) });
-    let mut page = Page::new(canvas, "Settings", &tabs, state.hot, 0.0, Action::Author)?;
-    page.close(0.0, Action::Close)?;
-    match state.tab {
-        Tab::Viewing => viewing(&mut page, state)?,
-        Tab::Default => default_app(&mut page, state)?,
+    let mut page = Page::new(canvas, "Settings", &tabs, state.hot, 0.0, Some(Action::Close), Action::Author)?;
+    page.scrolled(state.tab as u32, |page| match state.tab {
+        Tab::Viewing => viewing(page, state),
+        Tab::Default => default_app(page, state),
         Tab::About => page.about(
             "Fast Photo Viewer",
             "Open a photo and see it",
             "image, zune-jpeg, heifer, jxl-oxide, resvg, moxcms, rayon, half and windows-rs. Each keeps its own licence.",
             state.icon,
             [Action::Author, Action::Project, Action::Launcher],
-        )?,
-    }
+        ),
+    })?;
     Ok(page.spots)
 }
 

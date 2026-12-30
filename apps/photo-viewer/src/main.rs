@@ -1191,7 +1191,11 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         WM_KEYDOWN => {
             let pressed = VIRTUAL_KEY(wparam.0 as u16);
             if with(|a| a.settings.is_some()) == Some(true) {
-                settings_key(hwnd, pressed);
+                if with(|a| a.canvas.scroll_key(pressed)) == Some(true) {
+                    with(|a| a.update());
+                } else {
+                    settings_key(hwnd, pressed);
+                }
             } else if with(|a| a.crop.is_some()) == Some(true) {
                 crop_key(hwnd, pressed);
             } else if let Some(command) = key(pressed) {
@@ -1203,7 +1207,11 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             let _ = unsafe { ScreenToClient(hwnd, &mut at) };
             let ctrl = wparam.0 & 8 != 0;
             with(|a| {
-                if a.crop.is_some() || a.settings.is_some() {
+                if a.settings.is_some() {
+                    if a.canvas.scroll(high as f32 / -120.0 * 60.0) {
+                        a.update();
+                    }
+                } else if a.crop.is_some() {
                 } else if a.preferences.wheel_zooms != ctrl {
                     a.zoom(a.scale() * 1.25f32.powf(high as f32 / 120.0), (at.x as f32, at.y as f32));
                 } else {
@@ -1284,6 +1292,14 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             }
         }
         // every second quick press comes as a double click
+        WM_XBUTTONDOWN | WM_XBUTTONDBLCLK if with(|a| a.settings.is_some()) == Some(true) => {
+            if high as u16 == XBUTTON1 {
+                press(hwnd, Action::Close);
+            }
+            return LRESULT(1);
+        }
+        // the frame belongs to this picture
+        WM_XBUTTONDOWN | WM_XBUTTONDBLCLK if with(|a| a.crop.is_some()) == Some(true) => return LRESULT(1),
         WM_XBUTTONDOWN | WM_XBUTTONDBLCLK => {
             run(hwnd, if high as u16 == XBUTTON1 { Command::Previous } else { Command::Next });
             return LRESULT(1);

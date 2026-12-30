@@ -2131,6 +2131,11 @@ impl Files {
         let MousePoint { x, y } = canvas;
         self.name_clicked = None;
         match button {
+            Button::Back if self.settings.is_some() => return self.show_settings(cx, None),
+            // nothing moves behind a card
+            Button::Back | Button::Forward if self.settings.is_some() || self.facts.is_some() || self.ask.is_some() => {
+                return;
+            }
             Button::Back => return self.go_back(cx, false),
             Button::Forward => return self.go_back(cx, true),
             _ => {}

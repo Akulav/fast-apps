@@ -187,6 +187,8 @@ struct Explorer {
     open: HashSet<Place>,
     nodes: Vec<Node>,
     place: Place,
+    /// The key that `values` are from: another one than `place` while that is being read.
+    shown: Place,
     values: Vec<Value>,
     error: Option<Error>,
     marked: Option<usize>,
@@ -194,6 +196,8 @@ struct Explorer {
     forward: Vec<Place>,
     /// Counts what is asked for: older answers are not wanted.
     number: u64,
+    /// Counts the searches.
+    searches: u64,
     undo: Vec<Change>,
     redo: Vec<Change>,
     busy: bool,
@@ -264,12 +268,14 @@ impl Explorer {
             open: HashSet::new(),
             nodes: Vec::new(),
             place: Place::new(hive::USER, ""),
+            shown: Place::default(),
             values: Vec::new(),
             error: None,
             marked: None,
             back: Vec::new(),
             forward: Vec::new(),
             number: 0,
+            searches: 0,
             undo: Vec::new(),
             redo: Vec::new(),
             busy: false,
@@ -304,8 +310,9 @@ impl Explorer {
 
     // ---- reading ----
 
-    /// Shows a key: reads it and those above it.
+    /// Shows a key: reads it and those above it. It is the open one at once: a held key must not wait for the reading.
     fn read(&mut self, cx: Context, place: Place, mark: Option<String>) {
+        self.place = place.clone();
         self.number += 1;
         let number = self.number;
         cx.poster.run(move || {
@@ -407,8 +414,8 @@ impl Explorer {
         if wanted.is_empty() {
             return;
         }
-        self.number += 1;
-        let (number, progress) = (self.number, Arc::new(Progress::default()));
+        self.searches += 1;
+        let (number, progress) = (self.searches, Arc::new(Progress::default()));
         let start = if self.here { vec![self.place.clone()] } else { find::everywhere() };
         let search =
             Search { number, found: Vec::new(), progress: progress.clone(), done: false, marked: 0, scroll: 0 };
@@ -433,10 +440,12 @@ impl Explorer {
 
     fn open_found(&mut self, cx: Context, at: usize) {
         let Some(found) = self.search.as_ref().and_then(|s| s.found.get(at)).cloned() else { return };
-        self.back.push(self.place.clone());
-        self.forward.clear();
         self.end_search(cx);
         self.focus = if found.value.is_some() { Focus::Values } else { Focus::Tree };
+        if found.place != self.place {
+            self.back.push(self.place.clone());
+            self.forward.clear();
+        }
         self.read(cx, found.place, found.value.map(|v| v.0));
     }
 
@@ -445,7 +454,7 @@ impl Explorer {
     /// Carries out a change on another thread. `back`: it undoes one (true), or does it again (false).
     fn change(&mut self, cx: Context, change: Change, back: Option<bool>) {
         if std::mem::replace(&mut self.busy, true) {
-            return;
+            return self.notify(cx, "The last change isn’t done yet. This one was not made.".into());
         }
         cx.poster.run(move || {
             // a key never goes without a copy on the disk
@@ -563,7 +572,7 @@ impl Explorer {
     }
 
     fn command(&mut self, cx: Context, command: Command) {
-        let value = self.marked.and_then(|m| self.values.get(m)).cloned();
+        let value = self.marked.and_then(|m| self.values.get(m)).filter(|_| self.shown == self.place).cloned();
         let on_value = self.focus == Focus::Values && self.search.is_none();
         match command {
             Command::NewKey => self.panel = Some(Panel::NewKey { name: Field::default(), wrong: String::new() }),
@@ -590,7 +599,7 @@ impl Explorer {
             Command::Rename => {
                 let old = match (on_value, value) {
                     (true, Some(v)) if !v.name.is_empty() => Some(v.name),
-                    (false, _) if !self.place.path.is_empty() => None,
+                    (false, _) if !self.place.path.is_empty() && self.search.is_none() => None,
                     _ => return,
                 };
                 let mut name = Field::new(old.as_deref().unwrap_or(self.place.name()));
@@ -679,8 +688,11 @@ impl Explorer {
                 self.children.extend(keys);
                 if let Some(Opened { place, values, mark }) = open {
                     self.open.extend(above(&place));
-                    let moved = place != self.place;
-                    self.place = place;
+                    if place != self.place {
+                        self.panel = None; // the key it was about is gone
+                    }
+                    let moved = place != self.shown;
+                    (self.shown, self.place) = (place.clone(), place);
                     (self.values, self.error) = match values {
                         Ok(values) => (values, None),
                         Err(e) => (Vec::new(), Some(e)),
@@ -1045,7 +1057,7 @@ impl Explorer {
             VK_F2 => self.command(cx, Command::Rename),
             VK_DELETE => self.command(cx, Command::Delete),
             VK_APPS if self.focus == Focus::Tree => self.key_menu(cx),
-            VK_APPS => self.value_menu(cx),
+            VK_APPS if self.search.is_none() => self.value_menu(cx),
             _ if self.focus == Focus::Tree => self.tree_key(cx, key),
             _ => self.list_key(cx, key),
         }
@@ -1078,7 +1090,6 @@ impl Explorer {
         };
         let place = self.nodes[to].place.clone();
         if place != self.place {
-            self.place = place.clone(); // at once: a held key must not wait for the reading
             self.read(cx, place, None);
             self.show_node();
         }
@@ -1178,8 +1189,7 @@ impl Explorer {
                 if let Some(place) = self.nodes.get(at).map(|n| n.place.clone()) {
                     self.focus = Focus::Tree;
                     if place != self.place {
-                        self.back.push(std::mem::replace(&mut self.place, place.clone()));
-                        self.read(cx, place, None);
+                        self.go(cx, place);
                     }
                     self.key_menu(cx);
                 }
@@ -1255,6 +1265,10 @@ impl App for Explorer {
             }
             Event::Down { button, x, y, double } => match button {
                 Button::Left => self.down(cx, x, y, double),
+                // nothing moves behind a panel: what it does would happen to another key
+                _ if self.panel.is_some() => {}
+                Button::Back if self.section.is_some() => self.press(cx, Hit::Close, false),
+                _ if self.section.is_some() => {}
                 Button::Back => self.history(cx, true),
                 Button::Forward => self.history(cx, false),
                 _ => {}

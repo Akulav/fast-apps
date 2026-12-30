@@ -76,6 +76,10 @@ impl Field {
         self.select(0, usize::MAX);
     }
 
+    pub fn has_selection(&self) -> bool {
+        self.caret != self.anchor
+    }
+
     fn selection(&self) -> (usize, usize) {
         (self.caret.min(self.anchor), self.caret.max(self.anchor))
     }

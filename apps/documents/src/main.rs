@@ -73,10 +73,11 @@ enum Hit {
 
 #[derive(Clone)]
 enum Command {
-    Open,
+    /// At this page.
+    Open(u32),
     Show,
     Copy,
-    CopyText,
+    CopyText(String),
     Edit(VIRTUAL_KEY),
 }
 
@@ -87,6 +88,8 @@ struct Found {
     results: Option<Results>,
     /// Which documents are shown.
     rows: Vec<u32>,
+    /// The one to choose.
+    row: usize,
     took: Duration,
 }
 
@@ -141,6 +144,8 @@ struct Documents {
     asked_places: usize,
     marked: usize,
     problems: bool,
+    /// Something else is searched for: its list begins at the top.
+    fresh: bool,
     worker: Option<Worker>,
     progress: Progress,
     checked: Instant,
@@ -246,6 +251,7 @@ impl Documents {
             asked_places: 0,
             marked: 0,
             problems: false,
+            fresh: true,
             worker: None,
             progress: Progress::default(),
             checked: Instant::now(),
@@ -291,7 +297,7 @@ impl Documents {
         self.opened += 1;
         self.serial.fetch_add(1, Relaxed);
         (self.index, self.found, self.worker, self.places) = (None, None, None, None);
-        (self.looked, self.problems, self.section) = (false, false, None);
+        (self.looked, self.problems, self.section, self.fresh) = (false, false, None, true);
         self.folders.close();
         self.open_index();
         self.look(cx);
@@ -325,7 +331,8 @@ impl Documents {
     fn search(&mut self, stay: bool) {
         let Some(index) = self.index.clone() else { return };
         let (words, problems) = (self.words.text(), self.problems);
-        let chosen = self.chosen().map(|d| d.path.clone()).filter(|_| stay);
+        self.fresh |= !stay;
+        let chosen = self.chosen().map(|d| d.path.clone()).filter(|_| !self.fresh);
         let (count, now) = (self.serial.clone(), self.serial.fetch_add(1, Relaxed) + 1);
         self.poster.run(move || {
             // something else is typed already
@@ -349,7 +356,7 @@ impl Documents {
             };
             let row =
                 chosen.and_then(|p| rows.iter().position(|r| index.list.docs[*r as usize].path == p)).unwrap_or(0);
-            let found = Found { index, results, rows, took };
+            let found = Found { index, results, rows, row, took };
             if count.load(Relaxed) != now {
                 return old();
             }
@@ -521,34 +528,33 @@ impl Documents {
             Some(Hit::Words) => self.show_menu(cx, self.words.menu(Command::Edit)),
             Some(Hit::Doc(row)) => {
                 self.mark(cx, row);
-                self.show_menu(cx, Self::doc_menu(false));
+                self.show_menu(cx, Self::doc_menu(None));
             }
-            Some(Hit::Place(_)) => self.show_menu(cx, Self::doc_menu(true)),
+            Some(Hit::Place(at)) => {
+                let line = self.places.as_ref().and_then(|p| p.lines.get(at));
+                self.show_menu(cx, Self::doc_menu(line));
+            }
             _ => {}
         }
     }
 
-    fn doc_menu(place: bool) -> Vec<Item<Command>> {
+    fn doc_menu(line: Option<&Snippet>) -> Vec<Item<Command>> {
         let mut items = vec![
-            Item::new("Open", Command::Open).symbol("\u{E8E5}"),
+            Item::new("Open", Command::Open(line.map_or(0, |l| l.part))).symbol("\u{E8E5}"),
             Item::new("Show in its folder", Command::Show).symbol("\u{E838}"),
             Item::line(),
             Item::new("Copy the path", Command::Copy).symbol("\u{E8C8}"),
         ];
-        if place {
-            items.push(Item::new("Copy this text", Command::CopyText).symbol("\u{E8C8}"));
+        if let Some(line) = line {
+            items.push(Item::new("Copy this text", Command::CopyText(line.text.clone())).symbol("\u{E8C8}"));
         }
         items
     }
 
     fn chose(&mut self, command: Command) {
-        let line = match self.hot {
-            Some(Hit::Place(at)) => self.places.as_ref().and_then(|p| p.lines.get(at)),
-            _ => None,
-        };
         match command {
-            Command::Open => self.open(line.map_or(0, |l| l.part)),
-            Command::CopyText => shell::copy_text(line.map_or("", |l| &l.text)),
+            Command::Open(page) => self.open(page),
+            Command::CopyText(text) => shell::copy_text(&text),
             Command::Show => {
                 if let Some(path) = self.path() {
                     std::thread::spawn(move || shell::show_in_folder(&path));
@@ -596,14 +602,11 @@ impl Documents {
                 }
             }
             Message::Found(serial, found, lines, places) if serial == self.serial.load(Relaxed) => {
-                // the document that was chosen, or the first
-                let row = places.as_ref().and_then(|p| found.rows.iter().position(|r| *r == p.doc)).unwrap_or(0);
-                let stays = row > 0;
+                (self.places, self.asked_places, self.marked) = (places, 0, found.row);
                 self.found = Some(found);
                 self.lines = lines.into_iter().collect();
                 self.asked = HashSet::from([0]);
-                (self.places, self.asked_places, self.marked) = (places, 0, row);
-                if !stays {
+                if std::mem::take(&mut self.fresh) {
                     (self.scroll, self.place_scroll) = (0, 0);
                 }
             }
@@ -746,6 +749,7 @@ impl App for Documents {
                 self.hot = None;
                 cx.redraw();
             }
+            Event::Down { button: Button::Back, .. } if self.section.is_some() => self.press(cx, Hit::Close, false),
             Event::Down { button: Button::Left, x, y, double } => {
                 let notice = self.notice.as_ref().is_some_and(|n| n.1) && inside(&self.notice_area, x, y);
                 self.down(cx, x, y, double, notice);

@@ -78,8 +78,16 @@ pub struct List {
     pub next: u32,
 }
 
-const PROBLEMS: [Problem; 6] =
-    [Problem::Password, Problem::NoText, Problem::Broken, Problem::Trouble, Problem::Cloud, Problem::TooLarge];
+/// New ones go at the end: they are kept by their number.
+const PROBLEMS: [Problem; 7] = [
+    Problem::Password,
+    Problem::NoText,
+    Problem::Broken,
+    Problem::Trouble,
+    Problem::Cloud,
+    Problem::TooLarge,
+    Problem::Locked,
+];
 
 fn check(data: &[u8]) -> [u8; 8] {
     let mut hash = rustc_hash::FxHasher::default();
@@ -233,7 +241,9 @@ pub fn compare(list: &List, seen: Vec<Seen>, closed: &[String]) -> (Vec<Doc>, Ve
             Some(doc)
                 if doc.size == one.size
                     && doc.modified == one.modified
-                    && (doc.problem == Some(Problem::Cloud)) <= one.cloud =>
+                    && (doc.problem == Some(Problem::Cloud)) <= one.cloud
+                    // only when it can be opened now, or it would be written down anew each time
+                    && (doc.problem != Some(Problem::Locked) || File::open(list.folder.join(&one.path)).is_err()) =>
             {
                 stay.push(doc.clone())
             }

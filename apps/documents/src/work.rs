@@ -323,7 +323,8 @@ fn lock(place: &Path) -> io::Result<Option<File>> {
 /// Returns false if another one is at it already.
 fn work(folder: &Path, place: &Path, careful: &[String], without: &[String]) -> io::Result<bool> {
     let Some(_lock) = lock(place)? else { return Ok(false) };
-    let mut list = List::load(place).filter(|l| l.docs.is_empty() || l.folder.as_os_str().eq_ignore_ascii_case(folder));
+    let mut list = List::load(place)
+        .filter(|l| l.docs.is_empty() || index::place_of(place, &l.folder) == index::place_of(place, folder));
     // a part that is missing or damaged: what was in it is read again
     if let Some(list) = &mut list {
         let whole = |p: &Part| {
@@ -524,6 +525,15 @@ mod tests {
         write("worst.txt", "crash");
         let index = go(&["worst.txt".into()]);
         assert!(finds(&index, "crash").is_empty() && finds(&index, "worst") == ["worst.txt"]);
+        // another program holds one for a while: it is read as soon as it can be
+        write("held.txt", "grapes");
+        let other = OpenOptions::new().read(true).share_mode(0).open(folder.join("held.txt")).unwrap();
+        assert!(finds(&go(&[]), "grapes").is_empty());
+        let before = index::stamp(&place);
+        go(&[]);
+        assert_eq!(index::stamp(&place), before, "still held: nothing is written");
+        drop(other);
+        assert_eq!(finds(&go(&[]), "grapes"), ["held.txt"]);
         // the lock is held while it works
         let held = lock(&place).unwrap();
         assert!(held.is_some() && !work(&folder, &place, &[], &[]).unwrap());
@@ -531,7 +541,7 @@ mod tests {
         // the drive is gone: nothing is forgotten
         std::fs::rename(&folder, top.join("away")).unwrap();
         assert!(work(&folder, &place, &[], &[]).is_err());
-        assert_eq!(Index::open(&place).unwrap().list.docs.len(), 17);
+        assert_eq!(Index::open(&place).unwrap().list.docs.len(), 18);
         std::fs::remove_dir_all(&top).unwrap();
     }
 }

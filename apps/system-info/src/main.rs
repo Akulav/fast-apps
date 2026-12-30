@@ -287,7 +287,7 @@ impl System {
                 self.chose(cx, Command::Value(row));
             }
             Hit::More => self.menu(cx, Self::everything()),
-            Hit::Theme(choice) => choice.save(),
+            Hit::Theme(choice) => cx.later(move |_| choice.save()),
             Hit::Author => shell::open(update::AUTHOR),
             Hit::Project => shell::open(update::PROJECT),
             Hit::Launcher => apps::open_launcher(),
@@ -352,7 +352,7 @@ impl System {
                 (Some(row), _) => self.chose(cx, Command::Value(row)),
                 _ => {}
             },
-            VK_C if key.ctrl && self.marked.is_some() && self.words.key(&key) != Edited::Text => {
+            VK_C if key.ctrl && self.marked.is_some() && !self.words.has_selection() => {
                 if let Some(row) = self.marked {
                     self.chose(cx, Command::Value(row));
                 }

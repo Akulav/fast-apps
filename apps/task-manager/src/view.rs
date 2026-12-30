@@ -155,10 +155,10 @@ impl Tasks {
     pub fn paint(&mut self, c: &Canvas) -> Result<()> {
         let tabs =
             TABS.map(|(tab, symbol, name)| TabItem { symbol, name, open: self.tab == tab, action: Hit::Tab(tab) });
-        let mut p = Page::new(c, "Task Manager", &tabs, self.hot.clone(), TITLE * c.dpi, Hit::Author)?;
+        let mut p = Page::new(c, "Task Manager", &tabs, self.hot.clone(), TITLE * c.dpi, None, Hit::Author)?;
         self.listed = false;
         match self.tab {
-            Tab::Settings => self.paint_settings(&mut p)?,
+            Tab::Settings => p.scrolled("settings", |p| self.paint_settings(p))?,
             Tab::About => p.about(
                 "Fast Task Manager",
                 "Sees everything, takes next to nothing",

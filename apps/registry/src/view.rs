@@ -427,8 +427,8 @@ impl Explorer {
         let tabs = [(Section::General, "\u{E713}", "General"), (Section::About, "\u{EB52}", "About")];
         let tabs = tabs.map(|(s, symbol, name)| TabItem { symbol, name, open: s == section, action: Hit::Section(s) });
         let top = TITLE * c.dpi;
-        let mut p = Page::new(c, "Settings", &tabs, self.hot.clone(), top, Hit::Author)?;
-        p.close(top, Hit::Close)?;
+        let mut p = Page::new(c, "Settings", &tabs, self.hot.clone(), top, Some(Hit::Close), Hit::Author)?;
+        p.scrolled(section as u32, |p| {
         match section {
             Section::General => {
                 p.title("General")?;
@@ -459,6 +459,8 @@ impl Explorer {
                 [Hit::Author, Hit::Project, Hit::Launcher],
             )?,
         }
+        Ok(())
+        })?;
         self.spots = p.spots;
         Ok(())
     }

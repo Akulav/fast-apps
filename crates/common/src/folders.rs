@@ -89,6 +89,8 @@ struct Chooser {
     wrong: String,
     /// An answer for a folder from before is too late.
     number: u64,
+    /// `number` when the mouse was pressed last.
+    pressed: u64,
     scroll: usize,
     fit: usize,
     wheel: Wheel,
@@ -210,6 +212,7 @@ impl<W> Folders<W> {
             marked: None,
             wrong: String::new(),
             number: self.number,
+            pressed: 0,
             scroll: 0,
             fit: 1,
             wheel: Wheel::default(),
@@ -315,7 +318,8 @@ impl Chooser {
             .collect();
         // those that begin with it first
         self.rows = fits.iter().filter(|f| f.1).chain(fits.iter().filter(|f| !f.1)).map(|f| f.0).collect();
-        self.marked = (!some.is_empty() && !self.rows.is_empty()).then_some(0);
+        // Enter goes into the first one, or makes it
+        self.marked = (!some.is_empty() && self.count() > 0).then_some(0);
         self.scroll = 0;
     }
 
@@ -413,7 +417,8 @@ impl Chooser {
                 }
                 match row {
                     Some(row) => self.enter(cx, row),
-                    None => return self.press(cx, Hit::Choose, false),
+                    None if text.is_empty() => return self.press(cx, Hit::Choose, false),
+                    None => {} // nothing is called like this: not the folder around it instead
                 }
             }
             VK_UP if key.alt => self.up(cx),
@@ -474,6 +479,12 @@ impl Chooser {
                     return None;
                 }
                 let hit = page::hit(&self.spots, x, y)?;
+                // the second half of a double click that has already gone into a folder
+                let late = double && self.pressed != self.number && matches!(hit, Hit::Row(_) | Hit::Into(_));
+                self.pressed = self.number;
+                if late {
+                    return None;
+                }
                 if hit == Hit::Field {
                     let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                     self.field.press(x, double, shift);
@@ -542,6 +553,7 @@ impl Chooser {
     fn draw(&mut self, c: &Canvas) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
         let around = rect(0.0, TITLE * d, c.width, c.height);
+        c.covered();
         c.fill(around, 0x000000, 0.45);
         let wide = (c.width - 32.0 * d).min(820.0 * d);
         let high = (c.height - TITLE * d - 28.0 * d).min(600.0 * d);
@@ -564,14 +576,15 @@ impl Chooser {
 
         // the button at the bottom says what it takes
         let foot = card.bottom - 48.0 * d;
-        let name = self.meant().map(name_of);
-        let words = match &name {
-            Some(name) => format!("{} “{}”", self.ask.button, shortened(name)),
-            None => self.ask.button.to_string(),
+        let new = self.marked.filter(|row| *row == self.rows.len()).and_then(|row| Some((row, self.new_name()?)));
+        let (words, hit) = match (new, self.meant().map(name_of)) {
+            (Some((row, name)), _) => (format!("Make “{}”", shortened(&name)), Some(Hit::Into(row))),
+            (_, Some(name)) => (format!("{} “{}”", self.ask.button, shortened(&name)), Some(Hit::Choose)),
+            _ => (self.ask.button.to_string(), None),
         };
         let width = p.button_width(&words)?;
-        if name.is_some() {
-            p.button_of(width, &words, p.right - width, foot, true, Hit::Choose)?;
+        if let Some(hit) = hit {
+            p.button_of(width, &words, p.right - width, foot, true, hit)?;
         } else {
             let area = rect(p.right - width, foot, p.right, foot + 34.0 * d);
             c.round_box(area, 10.0, t.raised, 1.0);

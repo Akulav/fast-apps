@@ -4,6 +4,29 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.8.2] - 2026-12-31
+
+### Changed
+
+- **Every page is left the same way**: with the arrow at the top left, the mouse's back button or `Esc`. In the steps for connecting and sharing, "Back" is on the left too.
+- Settings that don't fit into a small window can be scrolled, with the wheel, `Page Up` and `Page Down`, in every app. Before, the last ones were out of reach. In a very narrow window the tabs become symbols.
+- Fast Documents keeps the list and the chosen document in their place while it still reads others.
+- Choosing a folder: a name that isn't there can be made with `Enter`.
+- Fast Files: the folders of a NAS can be gone through with the wheel and `↑` `↓`.
+
+### Fixed
+
+- Fast Registry: with the mouse's back button the open key could be changed behind a panel, and what the panel did would then have happened to another key. Nothing moves behind a panel now, and `F2` during a search no longer renames a key that isn't shown.
+- Fast Registry: a change made while another was still being done was dropped without a word. It says so now.
+- Fast Task Manager: `Ctrl+C` copies the chosen service, and text that is selected in the search.
+- Fast Leftovers: "Never show this again" and the rest of the menu always mean the line that was clicked, even if the list changed meanwhile.
+- Fast Documents: "Copy this text" copied nothing. A document that another program holds open is read later, not given up.
+- Fast System Info: `Ctrl+C` copies text that is selected in the search.
+- Connecting to a PC that lets no guests in leads to the sign-in, not to an error. A folder can't be shared twice with the same user by accident: ending one would have locked out the other.
+- Fast Files, Fast Disk Space, Fast Video Viewer and Fast Photo Viewer: the mouse's back button did something behind the settings.
+- A long folder name on a card no longer runs into the line below it.
+- The launcher doesn't look for updates while it downloads or installs one.
+
 ## [2.8.1] - 2026-12-30
 
 ### Added

@@ -849,8 +849,8 @@ impl Viewer {
         ];
         let tabs = tabs.map(|(s, symbol, name)| TabItem { symbol, name, open: s == section, action: Hit::Section(s) });
         let top = TITLE * c.dpi;
-        let mut p = Page::new(c, "Settings", &tabs, self.hot, top, Hit::Author)?;
-        p.close(top, Hit::Close)?;
+        let mut p = Page::new(c, "Settings", &tabs, self.hot, top, Some(Hit::Close), Hit::Author)?;
+        p.scrolled(section as u32, |p| {
         match section {
             Section::General => {
                 p.title("General")?;
@@ -893,6 +893,8 @@ impl Viewer {
                 [Hit::Author, Hit::Project, Hit::Launcher],
             )?,
         }
+        Ok(())
+        })?;
         self.spots = p.spots;
         Ok(())
     }
@@ -1017,8 +1019,9 @@ impl App for Viewer {
                     }
                 }
             }
+            Event::Down { button: Button::Back, .. } if self.section.is_some() => self.show(cx, None),
             Event::Down { button: Button::Back, .. } => self.go(cx, -1),
-            Event::Down { button: Button::Forward, .. } => self.go(cx, 1),
+            Event::Down { button: Button::Forward, .. } if self.section.is_none() => self.go(cx, 1),
             Event::Up { button: Button::Left, x, y } => {
                 self.mouse = (x, y);
                 self.let_go(cx);

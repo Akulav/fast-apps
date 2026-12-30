@@ -83,7 +83,7 @@ enum Message {
     ServiceDone(std::result::Result<(), String>),
     Update(update::State),
     Chose(Command, Vec<String>),
-    Recycled(Vec<String>, bool),
+    Recycled(PathBuf, Vec<String>, bool),
 }
 
 type Context<'a> = &'a Cx<Message>;
@@ -303,7 +303,7 @@ impl DiskSpace {
                 let hwnd = cx.hwnd.0 as isize;
                 cx.poster.run(move || {
                     let gone = shell::recycle(HWND(hwnd as _), std::slice::from_ref(&path)) && !path.exists();
-                    Message::Recycled(steps, gone)
+                    Message::Recycled(path, steps, gone)
                 });
             }
         }
@@ -466,15 +466,17 @@ impl DiskSpace {
             }
             Message::Update(_) => {}
             Message::Chose(command, steps) => self.chose(cx, command, steps),
-            Message::Recycled(steps, true) => {
-                if let Some(node) = self.top.as_mut().and_then(|t| t.node.as_mut()) {
+            Message::Recycled(path, steps, true) => {
+                // another drive may be shown by now
+                let top = self.top.as_mut().filter(|t| t.path_of(&steps) == path);
+                if let Some(node) = top.and_then(|t| t.node.as_mut()) {
                     tree::remove(node, &steps);
                 }
                 (self.stale, self.hot_tile) = (true, None);
                 let name = steps.last().cloned().unwrap_or_default();
                 self.notify(cx, format!("{name} is in the recycle bin. Empty it to get the space."));
             }
-            Message::Recycled(_, false) => self.notify(cx, "It was not deleted, or only in part.".into()),
+            Message::Recycled(_, _, false) => self.notify(cx, "It was not deleted, or only in part.".into()),
         }
         cx.redraw();
     }
@@ -774,8 +776,8 @@ impl DiskSpace {
         ];
         let tabs = tabs.map(|(s, symbol, name)| TabItem { symbol, name, open: s == section, action: Hit::Section(s) });
         let top = TITLE * c.dpi;
-        let mut p = Page::new(c, "Settings", &tabs, self.hot.clone(), top, Hit::Author)?;
-        p.close(top, Hit::Close)?;
+        let mut p = Page::new(c, "Settings", &tabs, self.hot.clone(), top, Some(Hit::Close), Hit::Author)?;
+        p.scrolled(section as u32, |p| {
         match section {
             Section::General => {
                 p.title("General")?;
@@ -809,6 +811,8 @@ impl DiskSpace {
                 [Hit::Author, Hit::Project, Hit::Launcher],
             )?,
         }
+        Ok(())
+        })?;
         self.spots = p.spots;
         Ok(())
     }
@@ -879,6 +883,7 @@ impl App for DiskSpace {
                 self.mouse = (x, y);
                 self.point(cx);
                 match button {
+                    Button::Back if self.section.is_some() => self.show_section(cx, None),
                     Button::Back => self.up(cx),
                     Button::Left => {
                         if self.notice.as_ref().is_some_and(|n| n.1) && inside(&self.notice_area, x, y) {
@@ -900,7 +905,7 @@ impl App for DiskSpace {
                 }
             }
             Event::Up { button: Button::Right, .. } if self.section.is_none() => self.menu(cx),
-            Event::Wheel { by, .. } => {
+            Event::Wheel { by, .. } if self.section.is_none() => {
                 self.scroll = self.wheel.scroll(by, self.scroll, self.listed(), self.rows);
                 cx.redraw();
             }

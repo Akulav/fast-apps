@@ -136,7 +136,8 @@ impl App for Settings {
     fn draw(&mut self, c: &Canvas) -> Result<()> {
         let tab = |tab, symbol, name| TabItem { symbol, name, open: self.tab == tab, action: Hit::Tab(tab) };
         let tabs = [tab(Tab::Settings, "\u{E713}", "Settings"), tab(Tab::About, "\u{EB52}", "About")];
-        let mut p = Page::new(c, "Start", &tabs, self.hot.clone(), TITLE * c.dpi, Hit::Author)?;
+        let mut p = Page::new(c, "Start", &tabs, self.hot.clone(), TITLE * c.dpi, None, Hit::Author)?;
+        p.scrolled(self.tab as u32, |p| {
         match self.tab {
             Tab::Settings => {
                 p.title("Settings")?;
@@ -163,6 +164,8 @@ impl App for Settings {
                 [Hit::Author, Hit::Project, Hit::Launcher],
             )?,
         }
+        Ok(())
+        })?;
         self.spots = p.spots;
         Ok(())
     }

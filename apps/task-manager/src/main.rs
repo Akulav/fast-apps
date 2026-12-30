@@ -928,12 +928,13 @@ impl Tasks {
             VK_DOWN => self.step(1),
             VK_PRIOR => self.step(-page),
             VK_NEXT => self.step(page),
-            VK_C if key.ctrl && self.filter.is_empty() => {
+            // text that is selected goes first
+            VK_C if key.ctrl && self.tab == Tab::Processes && !self.filter.has_selection() => {
                 if let Some(details) = self.picked.and_then(|p| self.details(p)) {
                     shell::copy_text(&details);
                 }
             }
-            VK_C if key.ctrl && self.tab == Tab::Services && self.filter.is_empty() => {
+            VK_C if key.ctrl && self.tab == Tab::Services && !self.filter.has_selection() => {
                 let chosen = self.chosen.and_then(|at| self.shown_services().get(at).map(|s| (*s).clone()));
                 if let Some(s) = chosen {
                     self.with_service(cx, s, ForService::Copy, String::new());

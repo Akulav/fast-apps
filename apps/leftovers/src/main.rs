@@ -68,7 +68,7 @@ enum Message {
     Done(Done),
     Kept(Vec<PathBuf>),
     PutBack(std::result::Result<(), String>),
-    Chose(Command, usize),
+    Chose(Command, Box<Item>),
     Update(update::State),
 }
 
@@ -256,16 +256,15 @@ impl Leftovers {
             Entry::line(),
             Entry::new("Never show this again", Command::Ignore).symbol("\u{ED1A}"),
         ];
-        let poster = cx.poster.clone();
+        let (item, poster) = (Box::new(row.item.clone()), cx.poster.clone());
         cx.later(move |hwnd| {
             if let Some(command) = window::menu(hwnd, items) {
-                poster.post(Message::Chose(command, at));
+                poster.post(Message::Chose(command, item));
             }
         });
     }
 
-    fn chose(&mut self, cx: Context, command: Command, at: usize) {
-        let Some(item) = self.rows().get(at).map(|r| r.item.clone()) else { return };
+    fn chose(&mut self, cx: Context, command: Command, item: Item) {
         match (command, &item.what) {
             (Command::Show, What::Path(path)) => {
                 let path = path.clone();
@@ -281,7 +280,7 @@ impl Leftovers {
                 all.sort();
                 registry::write_text(KEY, IGNORED, &all.join("\n"));
                 if let Some(rows) = &mut self.rows {
-                    rows.remove(at);
+                    rows.retain(|r| r.item.what != item.what);
                 }
                 self.notify(cx, format!("{} is not shown any more. The settings bring it back.", item.name));
             }
@@ -318,7 +317,7 @@ impl Leftovers {
                 }
                 self.look(cx);
             }
-            Message::Chose(command, at) => self.chose(cx, command, at),
+            Message::Chose(command, item) => self.chose(cx, command, *item),
             Message::Update(update::State::Available(version)) => {
                 self.notify(cx, format!("Version {version} is available"));
                 self.notice.as_mut().unwrap().1 = true;
@@ -520,8 +519,7 @@ impl Leftovers {
         if self.kept.is_empty() {
             p.card("Registry", "Nothing was taken out of it yet. What is, will be listed here.", 0.0)?;
         }
-        let room = ((p.canvas.height - p.y) / (90.0 * p.canvas.dpi)) as usize;
-        for file in self.kept.iter().take(room.max(1)) {
+        for file in &self.kept {
             let name = file.file_stem().unwrap_or_default().to_string_lossy().replace('.', ":");
             let buttons =
                 [("Put back", true, Hit::PutBack(file.clone())), ("Delete the copy", false, Hit::Forget(file.clone()))];
@@ -573,11 +571,11 @@ impl App for Leftovers {
         ];
         let tabs =
             tabs.map(|(tab, symbol, name)| TabItem { symbol, name, open: tab == self.tab, action: Hit::Tab(tab) });
-        let mut p = Page::new(c, "Leftovers", &tabs, self.hot.clone(), TITLE * c.dpi, Hit::Author)?;
+        let mut p = Page::new(c, "Leftovers", &tabs, self.hot.clone(), TITLE * c.dpi, None, Hit::Author)?;
         match self.tab {
             Tab::Found => self.paint_found(c, &mut p)?,
-            Tab::Kept => self.paint_kept(&mut p)?,
-            Tab::Settings => self.paint_settings(&mut p)?,
+            Tab::Kept => p.scrolled("kept", |p| self.paint_kept(p))?,
+            Tab::Settings => p.scrolled("settings", |p| self.paint_settings(p))?,
             Tab::About => p.about(
                 "Fast Leftovers",
                 "What apps forgot to take with them",

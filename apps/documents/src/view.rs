@@ -23,6 +23,7 @@ fn why(problem: Problem) -> &'static str {
         Problem::Trouble => "It couldn’t be read to its end",
         Problem::Cloud => "Only in the cloud: open it once to download it",
         Problem::TooLarge => "Too large for a document",
+        Problem::Locked => "It couldn’t be opened. It is tried again",
     }
 }
 
@@ -337,8 +338,8 @@ impl Documents {
         ];
         let tabs = tabs.map(|(s, symbol, name)| TabItem { symbol, name, open: s == section, action: Hit::Section(s) });
         let top = TITLE * c.dpi;
-        let mut p = Page::new(c, "Settings", &tabs, self.hot.clone(), top, Hit::Author)?;
-        p.close(top, Hit::Close)?;
+        let mut p = Page::new(c, "Settings", &tabs, self.hot.clone(), top, Some(Hit::Close), Hit::Author)?;
+        p.scrolled(section as u32, |p| {
         match section {
             Section::General => {
                 p.title("General")?;
@@ -364,8 +365,7 @@ impl Documents {
                      single document. New and changed ones are read when you come back to this window.",
                     0.0,
                 )?;
-                let room = ((c.height - p.y) / (84.0 * c.dpi)) as usize;
-                for (folder, size) in self.known.iter().take(room.max(1)) {
+                for (folder, size) in &self.known {
                     let name = folder.to_string_lossy();
                     let buttons =
                         [("Open", true, Hit::Use(folder.clone())), ("Forget", false, Hit::Forget(folder.clone()))];
@@ -381,6 +381,8 @@ impl Documents {
                 [Hit::Author, Hit::Project, Hit::Launcher],
             )?,
         }
+        Ok(())
+        })?;
         self.spots = p.spots;
         Ok(())
     }

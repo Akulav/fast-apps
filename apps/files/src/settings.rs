@@ -186,9 +186,9 @@ pub struct State<'a> {
 pub fn draw(canvas: &Canvas, s: &State) -> Result<Vec<Spot<Action>>> {
     let tabs = TABS.map(|(tab, symbol, name)| TabItem { symbol, name, open: s.tab == tab, action: Action::Tab(tab) });
     let top = TITLE * canvas.dpi;
-    let mut p = Page::new(canvas, "Settings", &tabs, s.hot, top, Action::Author)?;
-    p.close(top, Action::Close)?;
+    let mut p = Page::new(canvas, "Settings", &tabs, s.hot, top, Some(Action::Close), Action::Author)?;
     let chosen = s.preferences;
+    p.scrolled(s.tab as u32, |p| {
     match s.tab {
         Tab::General => {
             p.title("General")?;
@@ -231,6 +231,8 @@ pub fn draw(canvas: &Canvas, s: &State) -> Result<Vec<Spot<Action>>> {
             [Action::Author, Action::Project, Action::Launcher],
         )?,
     }
+    Ok(())
+    })?;
     Ok(p.spots)
 }
 

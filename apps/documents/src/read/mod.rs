@@ -39,6 +39,8 @@ pub enum Problem {
     /// It would have to be downloaded first.
     Cloud,
     TooLarge,
+    /// Another program had it open, or Windows didn't let us.
+    Locked,
 }
 
 #[derive(Debug, Default)]
@@ -98,7 +100,7 @@ pub fn read(path: &Path) -> Text {
     let data = match load() {
         Ok(Some(data)) => data,
         Ok(None) => return Text::problem(Problem::TooLarge),
-        Err(_) => return Text::problem(Problem::Broken),
+        Err(_) => return Text::problem(Problem::Locked),
     };
     // what a file is says its beginning, not its name: many a ".doc" is something else
     let start = data.trim_ascii_start();
