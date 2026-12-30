@@ -4,6 +4,8 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-30
+
 ### Changed
 
 - Fast Search needs about half the memory, and is as fast as before or faster. New files no longer hold up a search for a moment.
