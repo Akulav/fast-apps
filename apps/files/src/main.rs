@@ -10,6 +10,7 @@ mod facts;
 mod find;
 mod icons;
 mod listing;
+mod network;
 mod ops;
 mod pack;
 mod progress;
@@ -66,6 +67,7 @@ fn symbol(command: Command) -> &'static str {
         Command::OpenWith => "\u{E7AC}",
         Command::Terminal => "\u{E756}",
         Command::DiskSpace => "\u{EB05}",
+        Command::Documents => "\u{F78B}",
         Command::Erase => "\u{ED60}",
         Command::Pin => "\u{E718}",
         Command::Admin => "\u{E7EF}",
@@ -78,6 +80,8 @@ fn symbol(command: Command) -> &'static str {
         Command::Redo => "\u{E7A6}",
         Command::Shortcut => "\u{E71B}",
         Command::Eject => "\u{F847}",
+        Command::Disconnect => "\u{E8CD}",
+        Command::Share => "\u{E8CE}",
         Command::Invert => "\u{E8B3}",
         Command::Pack => "\u{F012}",
         Command::PackAs | Command::PackIn(_) => "\u{F012}",
@@ -169,6 +173,9 @@ pub enum Hit {
     Choose,
     Cancel,
     WindowsDialog,
+    /// The window for connecting to other PCs and for sharing.
+    Network,
+    Share,
     /// Copying and the like: pause it or go on, and stop it.
     Pause(usize),
     Stop(usize),
@@ -268,6 +275,8 @@ enum Command {
     Descending(bool),
     Terminal,
     DiskSpace,
+    /// Searches in the documents of a folder.
+    Documents,
     Erase,
     Pin,
     ShowFolder,
@@ -279,6 +288,10 @@ enum Command {
     Redo,
     Shortcut,
     Eject,
+    /// Takes the letter of a folder in the network away.
+    Disconnect,
+    /// Lets others in the network open a folder.
+    Share,
     /// This folder is shown in its own way, or no longer.
     Own(bool),
 }
@@ -297,6 +310,9 @@ enum Message {
     Found(Answer),
     Icon(icons::Key, Option<Pixels>),
     Drives(Vec<Drive>),
+    /// Without those in the network, which take longer.
+    OwnDrives(Vec<Drive>),
+    Disconnected(Result<(), String>, Vec<Drive>),
     Service(service::State),
     ServiceDone(Result<(), String>),
     Update(update::State),
@@ -582,7 +598,11 @@ impl Files {
 
     /// The drives and the service, which can change behind our back.
     fn look_around(&self, cx: Context) {
-        cx.poster.run(|| Message::Drives(shell::drives()));
+        if self.drives.is_empty() {
+            // the disks don't wait for a NAS that sleeps
+            cx.poster.run(|| Message::OwnDrives(shell::own_drives()));
+        }
+        cx.poster.run(|| Message::Drives(network::connect::drives()));
         cx.poster.run(|| Message::Service(service::state()));
     }
 
@@ -1325,6 +1345,15 @@ impl Files {
                 let target = first.filter(|i| i.folder).map(|i| i.path()).or(folder);
                 apps::DISK_SPACE.start(target);
             }
+            Command::Documents => {
+                let target = first.filter(|i| i.folder).map(|i| i.path()).or(folder);
+                apps::DOCUMENTS.start(target);
+            }
+            Command::Share => {
+                if let Some(folder) = self.tab().chosen().next().filter(|f| f.folder) {
+                    network::open(network::Tab::Share, Some(folder.path()));
+                }
+            }
             Command::Erase => {
                 // only puts them on its list
                 let paths: Vec<_> = self.tab().chosen().map(|i| i.path()).collect();
@@ -1425,6 +1454,7 @@ impl Files {
             MenuItem::new(name, Command::Pin).symbol(symbol)
         };
         let disk_space = apps::DISK_SPACE.path().is_some();
+        let documents = apps::DOCUMENTS.path().is_some();
         let pinned = |path: &Path| self.preferences.pinned.iter().any(|p| Path::new(p) == path);
         let here = self.inside.as_ref();
         let inside = here.is_some() || chosen.first().is_some_and(|f| f.attributes & archive::INSIDE != 0);
@@ -1449,7 +1479,7 @@ impl Files {
             }
         } else if let Some(first) = chosen.first() {
             let archives = chosen.iter().all(|c| !c.folder && archive::opens(&c.name));
-            let documents = one && !archives && !first.folder && archive::kind(&first.name).is_some();
+            let is_archive = one && !archives && !first.folder && archive::kind(&first.name).is_some();
             let mut items = vec![i("Open\tEnter", Command::Open)];
             if first.folder {
                 items.push(i("Open in a new tab\tCtrl+Enter", Command::OpenTab));
@@ -1458,11 +1488,16 @@ impl Files {
                     if disk_space {
                         items.push(i("What fills it?", Command::DiskSpace).when(one));
                     }
+                    if documents {
+                        items.push(i("Search in its documents", Command::Documents).when(one));
+                    }
                     items.push(pin(pinned(&first.path())).when(one));
+                    let can = one && network::share::wrong_folder(&first.path()).is_none();
+                    items.push(i("Share in the network…", Command::Share).when(can));
                 }
             } else {
                 items.push(i("Open with…", Command::OpenWith).when(one));
-                if documents {
+                if is_archive {
                     items.push(i("Look inside", Command::LookInside));
                 }
                 if !inside && matches!(first.extension().as_str(), "exe" | "bat" | "cmd" | "msi") {
@@ -1527,6 +1562,7 @@ impl Files {
             if !inside {
                 items.push(i("Open terminal here", Command::Terminal));
                 items.push(i("What fills it?", Command::DiskSpace).when(disk_space));
+                items.push(i("Search in its documents", Command::Documents).when(documents));
                 items.push(pin(pinned(folder)));
             }
             items.extend([line(), i("Properties\tAlt+Enter", Command::Properties)]);
@@ -1556,12 +1592,20 @@ impl Files {
             items.extend([
                 item("Open terminal here", Command::Terminal),
                 item("What fills it?", Command::DiskSpace).when(apps::DISK_SPACE.path().is_some()),
+                item("Search in its documents", Command::Documents).when(apps::DOCUMENTS.path().is_some()),
                 item("Copy path", Command::CopyPath),
                 if pinned { pin.symbol(UNPIN) } else { pin },
                 MenuItem::line(),
             ]);
             if self.drives.iter().any(|d| d.removable && d.path == path) {
                 items.push(item("Eject", Command::Eject));
+            }
+            if self.drives.iter().any(|d| d.network && d.path == path) {
+                items.push(item("Disconnect", Command::Disconnect));
+            } else {
+                items.push(
+                    item("Share in the network…", Command::Share).when(network::share::wrong_folder(&path).is_none()),
+                );
             }
             items.extend([
                 item("Properties", Command::Properties),
@@ -1590,9 +1634,11 @@ impl Files {
         match command {
             Command::Terminal => ops::terminal(&place),
             Command::DiskSpace => drop_bool(apps::DISK_SPACE.start([place])),
+            Command::Documents => drop_bool(apps::DOCUMENTS.start([place])),
             Command::CopyPath => shell::copy_text(&place.to_string_lossy()),
             Command::Pin => self.pin(place),
-            Command::Eject => {
+            Command::Share => network::open(network::Tab::Share, Some(place)),
+            Command::Eject | Command::Disconnect => {
                 // it can't go while a tab looks into it
                 for at in 0..self.tabs.len() {
                     if self.tabs[at].place.folder().is_some_and(|f| f.starts_with(&place)) {
@@ -1602,12 +1648,20 @@ impl Files {
                     }
                 }
                 self.switched(cx);
+                if command == Command::Disconnect {
+                    let letter = place.to_string_lossy().chars().next().unwrap_or_default();
+                    cx.poster.run(move || {
+                        let result = network::connect::disconnect(letter);
+                        Message::Disconnected(result, network::connect::drives())
+                    });
+                    return;
+                }
                 let hwnd = cx.hwnd.0 as isize;
                 cx.poster.run(move || {
                     let _ = unsafe { OleInitialize(None) };
                     // Windows says it if a program still uses it
                     shell::verb(HWND(hwnd as _), &place, "eject");
-                    Message::Drives(shell::drives())
+                    Message::Drives(network::connect::drives())
                 });
             }
             Command::Properties => self.show_facts(cx, facts::item(&place).into_iter().collect()),
@@ -2007,6 +2061,8 @@ impl Files {
             Hit::Cancel => cx.close(),
             Hit::Filter => self.filter_menu(cx),
             Hit::WindowsDialog => self.give_back(cx),
+            Hit::Network => network::open(network::Tab::Connect, None),
+            Hit::Share => network::open(network::Tab::Share, None),
             Hit::ExtractAll(there) => {
                 self.command(cx, if there { Command::ExtractTo } else { Command::ExtractAll });
             }
@@ -2521,6 +2577,12 @@ impl Files {
             }
             Message::Icon(key, pixels) => self.pictures.push((key, pixels)), // needs the canvas
             Message::Drives(drives) => self.drives = drives,
+            Message::OwnDrives(drives) if self.drives.is_empty() => self.drives = drives,
+            Message::OwnDrives(_) => {}
+            Message::Disconnected(result, drives) => {
+                self.drives = drives;
+                self.notify(cx, result.map_or_else(|why| why, |()| "Disconnected. The files are still there".into()));
+            }
             Message::Service(state) => {
                 let running = |s: &service::State| matches!(s, service::State::Running(_));
                 if self.settings.is_some() {
@@ -2947,6 +3009,18 @@ fn main() {
     if arguments.first().is_some_and(|a| a == "--give-back") {
         resident::DIALOGS.quit();
         return explorer::give_back();
+    }
+    if arguments.first().is_some_and(|a| a == network::share::SWITCH) {
+        return network::share::help(&arguments.get(1).map(|a| a.to_string_lossy()).unwrap_or_default());
+    }
+    if arguments.first().is_some_and(|a| a == "--stop-sharing") {
+        // the launcher and the uninstaller ask for this
+        std::process::exit(network::share::stop_all().is_err().into());
+    }
+    for (switch, tab) in [(network::SWITCH, network::Tab::Connect), (network::SHARE, network::Tab::Share)] {
+        if arguments.first().is_some_and(|a| a == switch) {
+            network::run(tab, arguments.into_iter().skip(1));
+        }
     }
     if arguments.first().is_some_and(|a| a == "--dialogs") {
         let _ = dialogs::watch();

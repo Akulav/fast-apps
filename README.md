@@ -17,7 +17,7 @@ No bloat. No telemetry. No ads. No account.
 ![Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/license-source--available-5c6270?style=flat-square)
 
-[Download](#%EF%B8%8F-download) · [Fast Files](#fast-files) · [Fast Search](#fast-search) · [Fast Disk Space](#fast-disk-space) · [Fast File Recovery](#fast-file-recovery) · [Fast Disk Eraser](#fast-disk-eraser) · [Fast Task Manager](#fast-task-manager) · [Fast Start](#fast-start) · [Fast Taskbar](#fast-taskbar) · [Fast Leftovers](#fast-leftovers) · [Fast Registry](#fast-registry) · [Fast Photo Viewer](#fast-photo-viewer) · [Fast Video Viewer](#fast-video-viewer) · [Updates](#-updates-and-privacy) · [Build](#%EF%B8%8F-building-from-source) · [Docs](#-documentation)
+[Download](#%EF%B8%8F-download) · [Fast Files](#fast-files) · [Fast Search](#fast-search) · [Fast Documents](#fast-documents) · [Fast Disk Space](#fast-disk-space) · [Fast File Recovery](#fast-file-recovery) · [Fast Disk Eraser](#fast-disk-eraser) · [Fast Task Manager](#fast-task-manager) · [Fast System Info](#fast-system-info) · [Fast Start](#fast-start) · [Fast Taskbar](#fast-taskbar) · [Fast Leftovers](#fast-leftovers) · [Fast Registry](#fast-registry) · [Fast Photo Viewer](#fast-photo-viewer) · [Fast Video Viewer](#fast-video-viewer) · [Updates](#-updates-and-privacy) · [Build](#%EF%B8%8F-building-from-source) · [Docs](#-documentation)
 
 ### [⬇ Download the latest release](https://github.com/Akulav/fast-apps/releases/latest)
 
@@ -29,10 +29,12 @@ No bloat. No telemetry. No ads. No account.
 | :-: | --- | --- |
 | <img src="assets/icons/fast-files.png" width="40" alt=""> | [**Fast Files**](#fast-files) | A file explorer with tabs, folder sizes, instant search, and archives that open like folders |
 | <img src="assets/icons/fast-search.png" width="40" alt=""> | [**Fast Search**](#fast-search) | Finds any file while you type. A Windows service you can stop and remove with one click |
+| <img src="assets/icons/fast-documents.png" width="40" alt=""> | [**Fast Documents**](#fast-documents) | Finds words in thousands of PDFs, Word files and other documents while you type |
 | <img src="assets/icons/fast-disk-space.png" width="40" alt=""> | [**Fast Disk Space**](#fast-disk-space) | A map of what fills your disk |
 | <img src="assets/icons/fast-file-recovery.png" width="40" alt=""> | [**Fast File Recovery**](#fast-file-recovery) | Finds deleted files and brings them back |
 | <img src="assets/icons/fast-disk-eraser.png" width="40" alt=""> | [**Fast Disk Eraser**](#fast-disk-eraser) | Erases files, folders and free space, so that recovery programs find nothing |
 | <img src="assets/icons/fast-task-manager.png" width="40" alt=""> | [**Fast Task Manager**](#fast-task-manager) | What the PC is doing, how warm it gets and how worn its disks are |
+| <img src="assets/icons/fast-system-info.png" width="40" alt=""> | [**Fast System Info**](#fast-system-info) | Everything about the PC, with a search: BIOS version, network card, serial numbers |
 | <img src="assets/icons/fast-start.png" width="40" alt=""> | [**Fast Start**](#fast-start) | A Start menu like it used to be, with a search that knows your apps |
 | <img src="assets/icons/fast-taskbar.png" width="40" alt=""> | [**Fast Taskbar**](#fast-taskbar) | A clean taskbar: your windows, the time, and little else |
 | <img src="assets/icons/fast-leftovers.png" width="40" alt=""> | [**Fast Leftovers**](#fast-leftovers) | Finds what uninstalled apps left in folders and in the registry |
@@ -73,7 +75,18 @@ Every release also has `fast-apps-X.Y.Z-SHA256SUMS.txt`, so you can check your d
 | **Archives open like folders** | Double-click a ZIP, 7z, RAR or [any other](#archives): look around, search, sort, preview, open, drag files out. Passwords too. |
 | **Properties** | Size with everything inside, dates, what opens it, read-only and hidden. For one file, a folder or many at once, and in archives. The SHA-256 checksum too, compared with the one you copied. |
 | **A view for each folder** | Order, pictures or list: for all folders, or for one alone. |
+| **Network drives** | Connect to a folder of a NAS or another PC step by step, and it is a drive here. Share a folder of yours the same way, [with addresses to copy](#in-the-network) for iPhone, Mac, Windows, Android and Linux. |
 | **Rename like in Windows** | `F2`, or click the name of a selected file once more. |
+
+#### In the network
+
+**Home → Network** in Fast Files.
+
+- **Connect to a PC or NAS:** its name, who you are there, which folder, and it has a drive letter. Windows does the connecting and keeps the password, if you want the drive again after a restart.
+- **Share a folder:** choose it, say if others may only look or also change files, and pick a user name and a password. By default that name is an account made only for this: nobody can sign in to the PC with it, and it is gone when you stop sharing. Windows asks for an administrator once.
+- **Then connect from anything:** the last page has the steps, the address, the name and the password for iPhone and iPad, Mac, Windows, Android and Linux, each with a button to copy.
+
+Only networks you call your own are opened, never public ones, and Windows and program folders can't be shared. Removing Fast Files stops the sharing.
 
 #### Archives
 
@@ -125,6 +138,20 @@ An index of every file name, kept in memory by a small Windows service. It is **
 
 More, and how it works: [docs/SEARCH.md](docs/SEARCH.md)
 
+## Fast Documents
+
+Point it at a folder, type, and see which documents have the words, on which page and in which sentence.
+
+| | |
+| --- | --- |
+| **Fast** | 2,000 documents (71 MB) are read in about 1 second, once. After that a search takes less than half a millisecond, and opening the app again finds out in 17 ms that nothing is new. |
+| **Remembers** | What was read is kept on the PC. Next time only new and changed documents are read, by themselves. |
+| **Small** | About 50 MB with 2,000 documents open. Reading is done by a second process that ends when it is through, so a damaged file can't take the window along. |
+| **Reads** | PDF, DOCX, DOC, RTF, ODT, PPTX, XLSX, ODS, ODP, EPUB, HTML, Markdown, plain text and more. Those it can't read, such as scans without text or files with a password, are listed. |
+| **Finds** | All the words, `"words in a row"`, `-without`, beginnings of words, é with e, and the nearest word if you mistyped. |
+
+`Enter` opens the document, and a click on a place opens a PDF at that page if your PDF app can do that. It doesn't read text in pictures, so a scan is only found by its name.
+
 ## Fast Disk Space
 
 ![Fast Disk Space](docs/images/fast-disk-space.png)
@@ -169,6 +196,14 @@ SSDs and USB sticks decide themselves where they write, so an old copy can stay 
 | **Temperatures** | Of disks and graphics cards. That of the processor too, if HWiNFO or MSI Afterburner shares it: Windows keeps it for itself. |
 | **Wear of disks** | How much of an SSD's life is used, what was written in all, hours, errors and warnings. Some of it needs an administrator. |
 | **Startup apps, services** | Turn off what starts with Windows and see where it is. Start, stop and restart services, and choose when they start. |
+
+## Fast System Info
+
+- **Type what you want to know:** *bios version*, *network controller model*, *ram speed*, *resolution*. The answer is the first line, and `Enter` copies it.
+- Windows, the board and its BIOS, processor, each stick of memory, graphics and screens, disks, network cards with their addresses, and every device with its driver. Devices with a problem come first, in plain words.
+- All of it is there in less than a tenth of a second, without an administrator.
+- **To send to somebody:** copy or save everything, if you like without names, addresses and serial numbers.
+- In a terminal: `fast-system-info --text bios version`.
 
 ## Fast Start
 
@@ -323,7 +358,7 @@ Once a day the apps ask GitHub whether there is a newer version; that is their o
 
 **Only want some of them?** **Remove** next to an app in the launcher deletes it completely: program, shortcut, settings, "open with" entries, for Fast Search the service too. The others stay, updates don't bring it back, and **Get** does.
 
-**Kind to your SSD.** Idle, the apps write nothing. No logs, no caches, no database: the search index lives in memory only.
+**Kind to your SSD.** Idle, the apps write nothing. No logs, no caches: the index of Fast Search lives in memory only. Fast Documents is the one that keeps something, the text of the documents it read, and writes only when there are new ones.
 
 **Uninstall** in Windows' settings under **Apps → Fast Apps**. It takes the search service with it (Windows asks for permission) and leaves nothing behind.
 

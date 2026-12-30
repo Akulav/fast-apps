@@ -1,0 +1,38 @@
+[package]
+name = "fast-documents"
+description = "Fast Documents - finds words in PDFs and Word documents. Made by Akulav."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+build = "../../assets/build.rs"
+
+[dependencies]
+cfb.workspace = true
+fast-common.workspace = true
+hayro-interpret.workspace = true
+lz4_flex.workspace = true
+memchr.workspace = true
+rayon.workspace = true
+rustc-hash.workspace = true
+zip.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = [
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_Graphics_Direct2D_Common",
+  "Win32_Graphics_DirectWrite",
+  "Win32_Storage_FileSystem",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Threading",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+winresource.workspace = true

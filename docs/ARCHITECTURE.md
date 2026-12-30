@@ -1,10 +1,10 @@
 # How it works, and why
 
-One Rust workspace: a shared library, the recovery engine and thirteen programs. No UI framework, no web view, no runtime to install.
+One Rust workspace: a shared library, the recovery engine and fifteen programs. No UI framework, no web view, no runtime to install.
 
 This page explains each part twice: what it does, and why it does it that way. The *why* is what to read before changing something: most of what looks odd in the code is there because the obvious way was slower, or went wrong.
 
-**Contents:** [Decisions](#the-decisions-behind-it) · [What all apps share](#shared) · [Launcher](#the-launcher) · [Files](#fast-files) · [Disk Space](#fast-disk-space) · [File Recovery](#fast-file-recovery) · [Disk Eraser](#fast-disk-eraser) · [Task Manager](#fast-task-manager) · [Start](#fast-start) · [Taskbar](#fast-taskbar) · [Leftovers](#fast-leftovers) · [Registry](#fast-registry) · [Video Viewer](#fast-video-viewer) · [Photo Viewer](#fast-photo-viewer) · [Search](SEARCH.md) · [Checking a change](#checking-a-change)
+**Contents:** [Decisions](#the-decisions-behind-it) · [What all apps share](#shared) · [Launcher](#the-launcher) · [Files](#fast-files) · [Documents](#fast-documents) · [Disk Space](#fast-disk-space) · [File Recovery](#fast-file-recovery) · [Disk Eraser](#fast-disk-eraser) · [Task Manager](#fast-task-manager) · [System Info](#fast-system-info) · [Start](#fast-start) · [Taskbar](#fast-taskbar) · [Leftovers](#fast-leftovers) · [Registry](#fast-registry) · [Video Viewer](#fast-video-viewer) · [Photo Viewer](#fast-photo-viewer) · [Search](SEARCH.md) · [Checking a change](#checking-a-change)
 
 ## The decisions behind it
 
@@ -15,7 +15,7 @@ This page explains each part twice: what it does, and why it does it that way. T
 | One program per task, not one big one | You load only what you use, one that fails doesn't take the others along, and each can be left out | Some memory for each open window |
 | Windows does what can lose files: copying, deleting, the recycle bin | Its code has met every odd drive and permission, and its undo and questions are known | We can't be faster than it there |
 | Decoders in Rust | A photo or an archive from a stranger is the easiest way into a PC; safe Rust turns most such holes into an error message | Some formats need the codecs of Windows |
-| No logs, no caches, no database | It keeps SSDs healthy, and leaves nothing to clean up or to go stale | The search index is read again after each start of Windows, which takes some seconds |
+| No logs, no caches, no database | It keeps SSDs healthy, and leaves nothing to clean up or to go stale | The search index is read again after each start of Windows, which takes some seconds. The one exception is [Fast Documents](#fast-documents), which would be slow without |
 | No driver, no code in other programs | Both can bring Windows down, and are what malware does | Temperatures of the processor come from programs that have a driver |
 
 | Folder | Program | What it is |
@@ -25,11 +25,13 @@ This page explains each part twice: what it does, and why it does it that way. T
 | [`apps/photo-viewer`](../apps/photo-viewer/src) | `fast-photo-viewer.exe` | Fast Photo Viewer |
 | [`apps/video-viewer`](../apps/video-viewer/src) | `fast-video-viewer.exe` | Fast Video Viewer |
 | [`apps/files`](../apps/files/src) | `fast-files.exe` | Fast Files |
+| [`apps/documents`](../apps/documents/src) | `fast-documents.exe` | Fast Documents |
 | [`apps/disk-space`](../apps/disk-space/src) | `fast-disk-space.exe` | Fast Disk Space |
 | [`apps/recovery`](../apps/recovery/src) | `fast-file-recovery.exe` | Fast File Recovery |
 | [`crates/recovery`](../crates/recovery/src) | | Its engine: reading disks, finding files, copying them |
 | [`apps/eraser`](../apps/eraser/src) | `fast-disk-eraser.exe` | Fast Disk Eraser |
 | [`apps/task-manager`](../apps/task-manager/src) | `fast-task-manager.exe` | Fast Task Manager |
+| [`apps/system-info`](../apps/system-info/src) | `fast-system-info.exe` | Fast System Info |
 | [`apps/start`](../apps/start/src) | `fast-start.exe` | Fast Start |
 | [`apps/taskbar`](../apps/taskbar/src) | `fast-taskbar.exe` | Fast Taskbar |
 | [`apps/leftovers`](../apps/leftovers/src) | `fast-leftovers.exe` | Fast Leftovers |
@@ -94,7 +96,7 @@ An app implements `window::App`: `draw` puts everything on the canvas, `event` c
 
 ### Writing to the disk
 
-Idle, no app writes anything. Settings are a few values in the registry, written when one is changed or a window is closed. There are no logs, no caches and no databases: thumbnails come from Windows' own, the index lives in memory only. What is written is what you asked for: a copied file, an archive, a saved picture. The one exception are files opened from inside an archive: a program can only open what is on the disk, so they are taken out to `%TEMP%\Fast Files`, only the ones you open, and deleted a day later.
+Idle, no app writes anything. Settings are a few values in the registry, written when one is changed or a window is closed. There are no logs, no caches and no databases: thumbnails come from Windows' own, the index lives in memory only. What is written is what you asked for: a copied file, an archive, a saved picture. There are two exceptions. Fast Documents keeps the text of the documents it read, and writes only when one is new or changed. And files opened from inside an archive: a program can only open what is on the disk, so they are taken out to `%TEMP%\Fast Files`, only the ones you open, and deleted a day later.
 
 ### Themes
 
@@ -102,7 +104,7 @@ System, Light or Dark, one choice for all apps (`Theme` in the registry). A chan
 
 ### Settings
 
-In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Video Viewer`, `Fast Files`, `Fast Disk Space`, `Fast File Recovery`, `Fast Disk Eraser`, `Fast Task Manager`, `Fast Start`, `Fast Taskbar`, `Fast Leftovers`, `Fast Registry`. The uninstaller removes them, and what is kept in `%LOCALAPPDATA%\Akulav`: searches of Fast File Recovery, and copies of keys that Fast Leftovers and Fast Registry deleted.
+In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Video Viewer`, `Fast Files`, `Fast Disk Space`, `Fast File Recovery`, `Fast Disk Eraser`, `Fast Task Manager`, `Fast Start`, `Fast Taskbar`, `Fast Leftovers`, `Fast Registry`, `Fast Documents`, `Fast System Info`. The uninstaller removes them, and what is kept in `%LOCALAPPDATA%\Akulav`: what Fast Documents read, searches of Fast File Recovery, and copies of keys that Fast Leftovers and Fast Registry deleted.
 
 The simple ones stand in `settings.rs`, once: the app's own settings page and the launcher's show the same entry. A change made in the launcher is announced to all windows (`Event::Settings`); what has no window is started with `--follow`. The launcher needs no app to be open for it, and no app needs the launcher. This saves no memory, as a settings page isn't there before it is opened; it saves looking for it.
 
@@ -124,7 +126,7 @@ The simple ones stand in `settings.rs`, once: the app's own settings page and th
 | `remove.rs` | Taking one app off the PC |
 
 - **The tray icon** is `fast-apps.exe --tray`, started with Windows if you like. It opens no graphics device, asks the service how it is only every few seconds, and takes 2 to 3 MB.
-- **Remove** closes the app, deletes its program, its shortcut, its settings and what it told Windows about itself, and notes in the setup's own list that it is not wanted, so that an update doesn't bring it back. Fast Files gives Explorer its place back first, and other programs their Open and Save windows; Fast Start ends; Fast Taskbar shows Windows' own again; Fast Search takes the service along. **Get** brings an app back.
+- **Remove** closes the app, deletes its program, its shortcut, its settings and what it told Windows about itself, and notes in the setup's own list that it is not wanted, so that an update doesn't bring it back. Fast Files stops sharing folders and gives Explorer its place back first, and other programs their Open and Save windows; Fast Start ends; Fast Taskbar shows Windows' own again; Fast Search takes the service along. **Get** brings an app back.
 
 ## Fast Files
 
@@ -158,6 +160,40 @@ The simple ones stand in `settings.rs`, once: the app's own settings page and th
 - The right-click menu is the app's own and opens at once. **More from other programs…** (or `Shift`) builds Explorer's, with everything others added to it.
 - **Replace Explorer** (`crates/common/src/explorer.rs`) adds a verb for folders and drives and a command for `Win+E` under `HKEY_CURRENT_USER\Software\Classes`. What was set before is remembered and put back when it is turned off or the app is uninstalled. Programs that start `explorer.exe` themselves stay Windows'.
 - **Open and Save in other programs** puts nothing into other programs and changes nothing in Windows. `fast-files.exe --dialogs` sleeps in the background (2 MB) until Windows says that such a window opens. It makes that one invisible before it is ever seen and starts `fast-files.exe --pick`, which reads what is asked for, and in the end writes the choice into Windows' window and presses its button. So the program gets its answer from Windows, with all of Windows' own checks. Windows' window is simply made visible again if it holds something a program added, if Fast Files ends without an answer, or if the answer is not taken.
+
+### Folders in the network
+
+A window of its own, run by the same program (`--network`, `--share <folder>`), in `apps/files/src/network`.
+
+| File | What it does |
+| --- | --- |
+| `connect.rs` | Finding PCs, signing in, drive letters |
+| `share.rs` | Sharing a folder, and stopping it |
+| `mod.rs`, `view.rs` | The window, step by step |
+
+- **Windows does all of it.** We have no network code: signing in is `WNetAddConnection2`, the password goes into Windows' own safe (`CredWrite`) and nowhere else.
+- **Sharing needs an administrator**, so the program starts itself once more with those rights, does that one thing and ends. What to do, and the password, go through a pipe with a random name that only this process may use: every program can read a command line.
+- **That side trusts nothing.** It checks names and folders again, and never touches an account that it didn't make (`OURS`).
+- **A new account by default.** It is in no group and Windows is told not to let it sign in to the PC (`only_from_network`), so a password that gets known opens that one folder and nothing else. The share lets in only this account.
+- **What fails is undone**, and stopping undoes everything: the share, the right on the folder, the account, and Windows' service for sharing if it was off before.
+- The firewall is opened with Windows' own rule for it, and only for private networks. A public one becomes private only if the user says that it is theirs.
+
+## Fast Documents
+
+| File | What it does |
+| --- | --- |
+| `read/` | Gets the text out of each kind of file |
+| `words.rs` | Cuts text into words; é is e |
+| `segment.rs`, `index.rs` | What was read, on the disk: which word is in which document and where, and the text |
+| `work.rs` | Reads what is new, in a process of its own |
+| `search.rs` | Finds, orders, and picks the sentences to show |
+| `main.rs`, `view.rs` | The window |
+
+- **Why an index is faster than reading again.** A PDF must be unpacked and its letters put together before there is a word to compare: 2,000 documents take a second on 24 threads, for every search. The index has the answer ready: for each word the list of its places.
+- **It is mapped, not loaded.** Windows brings in the parts that are looked at and drops them when memory is needed. In memory are only the list of documents and every so many words.
+- **New parts are added, nothing is rewritten.** What is new becomes another part; more than six are merged. A part is written as a new file first, so a power cut leaves the old state.
+- **Reading happens in another process** (`--index`). Documents from anywhere crash and hang programs. If it ends or gets stuck, it is started again without the file it was at. Its memory is gone with it.
+- Everything read from the index is checked. A damaged one is made again.
 
 ## Fast Disk Space
 
@@ -231,6 +267,20 @@ The simple ones stand in `settings.rs`, once: the app's own settings page and th
 - A disk is asked for its health with a handle that can neither read nor write its contents. Windows gives some values only to administrators.
 - The list sorts itself while the mouse rests on it, so a row is lit by where the mouse is, not by which process it was on.
 - There is no driver. Windows gives nobody the processor's temperature without one, and such drivers have been a way in for malware; so that number is read from programs that already have one.
+
+## Fast System Info
+
+| File | What it does |
+| --- | --- |
+| `smbios.rs` | The table in which the firmware describes the PC. No `unsafe` |
+| `devices.rs` | Every device and its driver |
+| `gather.rs` | Everything else Windows knows |
+| `facts.rs` | The lines, and the search in them |
+| `main.rs`, `view.rs` | The window |
+
+- **Not through WMI**, which other tools ask: it starts services and takes seconds. The firmware's table, the registry and a few functions of Windows have the same in 70 ms.
+- **People ask in their own words.** Each line also has the other words for it ("motherboard", "gpu", "nic"), and words like "what's my" are left out.
+- It only looks. What says which PC this is, is marked (`private`), so that a copy for others can leave it out.
 
 ## Fast Start
 

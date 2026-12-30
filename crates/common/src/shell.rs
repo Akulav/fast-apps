@@ -411,13 +411,28 @@ pub struct Drive {
     pub total: u64,
     pub free: u64,
     pub removable: bool,
+    /// A folder of another PC.
+    pub network: bool,
 }
 
 /// The drives there are now. Asking a sleeping network drive can take seconds: not for a window's thread.
 pub fn drives() -> Vec<Drive> {
+    letters().iter().filter_map(|l| drive(l)).collect()
+}
+
+/// Those of this PC itself, which answer at once.
+pub fn own_drives() -> Vec<Drive> {
+    letters().iter().filter(|l| !is_remote(l)).filter_map(|l| drive(l)).collect()
+}
+
+fn letters() -> Vec<PathBuf> {
     let mask = unsafe { GetLogicalDrives() };
-    let letters = (0..26u8).filter(|i| mask >> i & 1 == 1).map(|i| format!("{}:\\", (b'A' + i) as char));
-    letters.filter_map(|l| drive(Path::new(&l))).collect()
+    (0..26u8).filter(|i| mask >> i & 1 == 1).map(|i| format!("{}:\\", (b'A' + i) as char).into()).collect()
+}
+
+fn is_remote(path: &Path) -> bool {
+    const REMOTE: u32 = 4;
+    unsafe { GetDriveTypeW(&HSTRING::from(path)) == REMOTE }
 }
 
 /// One drive, as in "C:\\".
@@ -432,7 +447,7 @@ pub fn drive(path: &Path) -> Option<Drive> {
         let label = String::from_utf16_lossy(&label).trim_end_matches('\0').to_string();
         let removable = GetDriveTypeW(&name) == REMOVABLE;
         let label = if label.is_empty() { "Drive".into() } else { label };
-        Some(Drive { path: path.into(), label, total, free, removable })
+        Some(Drive { path: path.into(), label, total, free, removable, network: is_remote(path) })
     }
 }
 

@@ -20,14 +20,16 @@ const SERVICE: usize = 1;
 const NOTICE: usize = 2;
 
 /// The apps with a window, and their component's name in the setup.
-const APPS: [(apps::App, &str, &[u8]); 11] = [
+const APPS: [(apps::App, &str, &[u8]); 13] = [
     (apps::PHOTOS, "photos", include_bytes!("../../../assets/icons/fast-photo-viewer.ico")),
     (apps::VIDEOS, "videos", include_bytes!("../../../assets/icons/fast-video-viewer.ico")),
     (apps::FILES, "files", include_bytes!("../../../assets/icons/fast-files.ico")),
+    (apps::DOCUMENTS, "documents", include_bytes!("../../../assets/icons/fast-documents.ico")),
     (apps::DISK_SPACE, "diskspace", include_bytes!("../../../assets/icons/fast-disk-space.ico")),
     (apps::RECOVERY, "recovery", include_bytes!("../../../assets/icons/fast-file-recovery.ico")),
     (apps::ERASER, "eraser", include_bytes!("../../../assets/icons/fast-disk-eraser.ico")),
     (apps::TASKS, "tasks", include_bytes!("../../../assets/icons/fast-task-manager.ico")),
+    (apps::SYSTEM, "systeminfo", include_bytes!("../../../assets/icons/fast-system-info.ico")),
     (apps::START, "start", include_bytes!("../../../assets/icons/fast-start.ico")),
     (apps::TASKBAR, "taskbar", include_bytes!("../../../assets/icons/fast-taskbar.ico")),
     (apps::LEFTOVERS, "leftovers", include_bytes!("../../../assets/icons/fast-leftovers.ico")),
@@ -377,7 +379,7 @@ impl Launcher {
         }
         let mut start = (area.right - 6.0 * d).round() - buttons.len() as f32 * (width + 10.0 * d);
         let mut line = rect(area.left + 88.0 * d, middle - 26.0 * d, start - 12.0 * d, middle - 4.0 * d);
-        if height < 48.0 * d {
+        if height < 46.0 * d {
             // only one line fits
             (line.top, line.bottom) = (area.top, area.bottom);
             let asked = what != app.what;
@@ -445,8 +447,9 @@ impl Launcher {
                     self.update_card(&mut p)?;
                 }
                 // all of them fit into the window
-                let room = (c.height - p.y - 12.0 * c.dpi) / (APPS.len() + 1) as f32 - 8.0 * c.dpi;
-                let height = room.clamp(34.0 * c.dpi, 88.0 * c.dpi).round();
+                let room = (c.height - p.y - 12.0 * c.dpi) / (APPS.len() + 1) as f32;
+                let gap = if room < 48.0 * c.dpi { 4.0 } else { 8.0 } * c.dpi;
+                let height = (room - gap).clamp(34.0 * c.dpi, 88.0 * c.dpi).floor();
                 for (i, (app, component, _)) in APPS.iter().enumerate() {
                     let button = if self.installed[i] {
                         ("Open", true, Action::Start(i))
@@ -454,6 +457,7 @@ impl Launcher {
                         ("Get", false, Action::Get(component))
                     };
                     self.app_card(&mut p, self.icons[i].as_ref(), (app, component, self.installed[i]), height, button)?;
+                    p.y += gap - 8.0 * c.dpi;
                 }
                 let button = if self.has_search {
                     let on = matches!(self.service, service::State::Running(_));
@@ -652,6 +656,6 @@ fn main() {
         Some("--search") => Tab::Search,
         _ => Tab::Apps,
     };
-    let options = Options { name: "Fast Apps", key: KEY, size: (900, 840), smallest: (760, 640), video: false };
+    let options = Options { name: "Fast Apps", key: KEY, size: (900, 900), smallest: (760, 640), video: false };
     window::run(options, |cx, canvas| Launcher::new(cx, canvas, tab))
 }

@@ -31,7 +31,7 @@ pub fn is_meant(text: &str) -> bool {
 }
 
 /// The user's number, as in "S-1-5-21-…".
-fn user() -> Option<String> {
+pub fn user() -> Option<String> {
     unsafe {
         let mut token = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;

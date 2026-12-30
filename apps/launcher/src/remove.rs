@@ -45,6 +45,15 @@ pub fn remove(component: &str) -> Result<(), String> {
         // what a power cut left behind while it filled the free space
         let _ = std::process::Command::new(&program).arg("--clean").status();
     }
+    if app.exe == apps::FILES.exe
+        && registry::read_text("Software\\Akulav\\Fast Files", "Shares").is_some_and(|s| !s.is_empty())
+    {
+        // folders it shared in the network, and the accounts it made for them
+        let done = std::process::Command::new(&program).arg("--stop-sharing").status();
+        if !done.is_ok_and(|s| s.success()) {
+            return Err("It still shares folders, and Windows needs your permission to stop that. Try again.".into());
+        }
+    }
     // the program first: if that fails, the app is still whole
     delete(&program).map_err(|e| format!("{} could not be deleted: {e}", app.exe))?;
     if app.exe == apps::FILES.exe {
@@ -65,6 +74,9 @@ pub fn remove(component: &str) -> Result<(), String> {
     if [apps::LEFTOVERS.exe, apps::REGISTRY.exe].contains(&app.exe) {
         delete_kept(app.name, &["reg"]); // copies of what it took out of the registry
     }
+    if app.exe == apps::DOCUMENTS.exe {
+        delete_index(app.name);
+    }
     forget(app, &program);
     remember_choice(component);
     Ok(())
@@ -82,6 +94,24 @@ fn delete_kept(app: &str, kinds: &[&str]) {
     for folder in [folder, ours] {
         let _ = std::fs::remove_dir(folder); // only when it is empty
     }
+}
+
+/// What Fast Documents kept of the documents it read: a folder for each one that was searched. The documents stay.
+fn delete_index(app: &str) {
+    let Some(ours) = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Akulav").join(app)) else {
+        return;
+    };
+    for place in std::fs::read_dir(&ours).into_iter().flatten().flatten() {
+        for file in std::fs::read_dir(place.path()).into_iter().flatten().flatten() {
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            if ["list", "lock"].contains(&&*name) || name.ends_with(".part") || name.ends_with(".new") {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+        let _ = std::fs::remove_dir(place.path()); // only when it is empty
+    }
+    delete_kept(app, &[]);
 }
 
 /// What the app and Windows wrote down about it.

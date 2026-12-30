@@ -140,7 +140,7 @@ pub fn is_gone(path: &Path, fixed: &[PathBuf]) -> bool {
 
 /// The disks that are always there.
 fn fixed_disks() -> Vec<PathBuf> {
-    shell::drives().into_iter().filter(|d| !d.removable && d.total > 0).map(|d| d.path).collect()
+    shell::drives().into_iter().filter(|d| !d.removable && !d.network && d.total > 0).map(|d| d.path).collect()
 }
 
 /// The letters and digits of a name in small letters: "7-Zip" is "7zip".

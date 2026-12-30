@@ -93,6 +93,17 @@ impl Layout {
     }
 }
 
+/// The symbol of a drive and its colour.
+fn drive_look(drive: &fast_common::shell::Drive) -> (&'static str, Tint) {
+    if drive.network {
+        ("\u{E8CE}", Tint::Green)
+    } else if drive.removable {
+        ("\u{E88E}", Tint::Orange)
+    } else {
+        ("\u{EDA2}", Tint::Sky)
+    }
+}
+
 impl Files {
     pub fn paint(&mut self, c: &Canvas) -> Result<()> {
         self.icons.frame += 1;
@@ -657,9 +668,8 @@ impl Files {
             places.push(("\u{E718}", name_of(&path), Place::Folder(path), None, Tint::Yellow));
         }
         for drive in &self.drives {
-            let symbol = if drive.removable { "\u{E88E}" } else { "\u{EDA2}" };
+            let (symbol, tint) = drive_look(drive);
             let name = format!("{} ({})", drive.label, name_of(&drive.path));
-            let tint = if drive.removable { Tint::Orange } else { Tint::Sky };
             places.push((symbol, name, Place::Folder(drive.path.clone()), Some(drive.clone()), tint));
         }
         let here = self.tab().place.clone();
@@ -689,7 +699,7 @@ impl Files {
                 c.light("side", (0.0, 0.0), area, 9.0);
             }
             if let Some(drive) = drive {
-                let used = 1.0 - drive.free as f32 / drive.total.max(1) as f32;
+                let used = if drive.total == 0 { 0.0 } else { 1.0 - drive.free as f32 / drive.total as f32 };
                 let bar = rect(area.left + 42.0 * d, area.top + 33.0 * d, area.right - 12.0 * d, area.top + 37.0 * d);
                 c.round_box(bar, 2.0, t.line, 1.0);
                 page.bar(bar, used, colours::used(&t, used));
@@ -747,18 +757,47 @@ impl Files {
             self.card(c, card, Hit::Go(Place::Folder(drive.path.clone())), &drive.path);
             let words = |from: f32, to: f32| rect(x + 16.0 * d, top + from * d, card.right - 16.0 * d, top + to * d);
             let name = format!("{} ({})", drive.label, name_of(&drive.path));
-            let (symbol, tint) = if drive.removable { ("\u{E88E}", Tint::Orange) } else { ("\u{EDA2}", Tint::Sky) };
+            let (symbol, tint) = drive_look(&drive);
             let mut line = words(10.0, 32.0);
             c.symbol(symbol, rect(line.left, line.top, line.left + 20.0 * d, line.bottom), 16.0, t.tint(tint))?;
             line.left += 30.0 * d;
             c.line_in(&name, line, 14.0, true, Align::Left, t.text)?;
-            let used = 1.0 - drive.free as f32 / drive.total.max(1) as f32;
+            let used = if drive.total == 0 { 0.0 } else { 1.0 - drive.free as f32 / drive.total as f32 };
             c.round_box(words(40.0, 48.0), 4.0, t.raised, 1.0);
             let bar = words(40.0, 48.0);
             let filled = rect(bar.left, bar.top, bar.left + (bar.right - bar.left) * used, bar.bottom);
             c.round_box(filled, 4.0, colours::used(&t, used), 1.0);
-            let free = format!("{} free of {}", text::size(drive.free), text::size(drive.total));
+            let free = if drive.total > 0 {
+                format!("{} free of {}", text::size(drive.free), text::size(drive.total))
+            } else {
+                "Not connected just now".into()
+            };
             c.line_in(&free, words(54.0, 76.0), 13.0, false, Align::Left, t.dim)?;
+        }
+        y += (self.drives.len() as f32 / across).ceil() * 98.0 * d + 12.0 * d;
+        if self.pick.is_some() {
+            return Ok(()); // a file is being chosen for another program
+        }
+        c.text("Network", area.left, y, room, 16.0, true, t.text)?;
+        y += 34.0 * d;
+        let ways = [
+            ("\u{E8CE}", "Connect to a PC or NAS", "Its folders as a drive here", Hit::Network),
+            ("\u{E72D}", "Share a folder", "With phones, Macs and other PCs", Hit::Share),
+        ];
+        for (i, (symbol, name, about, hit)) in ways.into_iter().enumerate() {
+            let (column, row) = (i as f32 % across, (i as f32 / across).floor());
+            let (x, top) = (area.left + column * (width + gap), y + row * 72.0 * d);
+            let card = rect(x, top, x + width, top + 60.0 * d);
+            c.round_box(card, 12.0, t.background, 1.0);
+            c.round_box(card, 12.0, t.raised, c.fade("network", card, self.hot.as_ref() == Some(&hit)));
+            let chip = rect(x + 12.0 * d, top + 12.0 * d, x + 48.0 * d, top + 48.0 * d);
+            let colour = t.tint(Tint::Green);
+            c.round_box(chip, 10.0, colour, 0.18);
+            c.symbol(symbol, chip, 17.0, colour)?;
+            let words = |from: f32, to: f32| rect(x + 60.0 * d, top + from * d, card.right - 8.0 * d, top + to * d);
+            c.line_in(name, words(10.0, 31.0), 14.0, true, Align::Left, t.text)?;
+            c.line_in(about, words(30.0, 50.0), 12.0, false, Align::Left, t.dim)?;
+            self.spots.push((card, hit));
         }
         Ok(())
     }

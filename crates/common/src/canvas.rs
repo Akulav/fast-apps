@@ -692,6 +692,37 @@ impl Canvas {
         Ok(metrics(&layout)?.height)
     }
 
+    /// Text in a box with some places in it marked, given as bytes from and to. Wrapped, or as one line that is moved so
+    /// that the first mark can be seen. What doesn't fit is cut off.
+    pub fn marked(&self, text: &str, marks: &[(usize, usize)], r: Rect, size: f32, wrap: bool, rgb: u32) -> Result<()> {
+        let layout = self.layout(text, size, false, if wrap { r.right - r.left } else { 100_000.0 })?;
+        let units = |to: usize| text.get(..to).map_or(0, |t| t.encode_utf16().count()) as u32;
+        let mut boxes = Vec::new();
+        for (from, to) in marks.iter().take(64) {
+            // one for each line it goes over
+            let (mut found, mut count) = ([DWRITE_HIT_TEST_METRICS::default(); 8], 0);
+            let (from, to) = (units(*from), units(*to));
+            unsafe { layout.HitTestTextRange(from, to - from.min(to), 0.0, 0.0, Some(&mut found), &mut count)? };
+            boxes.extend(found.into_iter().take(count as usize));
+        }
+        let room = r.right - r.left;
+        let first = boxes.first().map_or(0.0, |b| b.left + b.width);
+        let x = if wrap || first < room * 0.8 { r.left } else { r.left - (first - room * 0.5) }.round();
+        // no half lines
+        let lines = metrics(&layout)?;
+        let high = lines.height / lines.lineCount.max(1) as f32;
+        let r = rect(r.left, r.top, r.right, r.top + ((r.bottom - r.top) / high + 0.1).floor().max(1.0) * high);
+        self.clipped(r, || {
+            for b in &boxes {
+                let left = x + b.left;
+                let area = rect(left - self.dpi, r.top + b.top, left + b.width + self.dpi, r.top + b.top + b.height);
+                self.round_box(area, 3.0, self.theme.accent, 0.34);
+            }
+            self.draw_layout(&layout, x, r.top.round(), rgb);
+        });
+        Ok(())
+    }
+
     /// One line of text in the vertical middle of a box, cut off with "…" where it doesn't fit.
     pub fn line_in(&self, text: &str, r: Rect, size: f32, bold: bool, align: Align, rgb: u32) -> Result<()> {
         let width = r.right - r.left;

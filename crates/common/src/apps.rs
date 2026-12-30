@@ -54,6 +54,16 @@ pub const START: App = App {
     exe: "fast-start.exe",
     what: "A Start menu like it used to be, with a search that knows your apps.",
 };
+pub const DOCUMENTS: App = App {
+    name: "Fast Documents",
+    exe: "fast-documents.exe",
+    what: "Finds words in thousands of PDFs and Word documents at once.",
+};
+pub const SYSTEM: App = App {
+    name: "Fast System Info",
+    exe: "fast-system-info.exe",
+    what: "Everything about this PC, found as you type: BIOS, network card, serial numbers.",
+};
 pub const LEFTOVERS: App = App {
     name: "Fast Leftovers",
     exe: "fast-leftovers.exe",

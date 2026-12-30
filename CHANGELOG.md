@@ -4,6 +4,21 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-30
+
+### Added
+
+- **Fast Documents** finds words in all the PDFs, Word files and other documents of a folder while you type, and shows the page and the sentence. Each document is read once and remembered; later only new and changed ones are.
+- **Fast System Info**: everything about the PC, with a search. Type *bios version* or *network controller model*, press `Enter`, and it is copied.
+- Fast Files connects to folders of a NAS or another PC, step by step, as a drive with a letter.
+- Fast Files shares a folder in your network, with a user name and password only for that, and shows how to connect from iPhone, Mac, Windows, Android and Linux, with addresses to copy.
+- Fast Files: "Search in its documents" for folders.
+
+### Fixed
+
+- Fast Files waited with all drives until a network drive that sleeps had answered.
+- Fast Leftovers took network drives for disks that are always there, so what is on a server that is off could look like a leftover.
+
 ## [2.7.0] - 2026-12-30
 
 ### Added

@@ -11,7 +11,7 @@
 
 #ifndef AppVersion
   ; scripts\bump-version.ps1 keeps this in sync with Cargo.toml
-  #define AppVersion "2.7.0"
+  #define AppVersion "2.8.0"
 #endif
 #ifndef Built
   ; where cargo put the programs
@@ -81,10 +81,12 @@ Name: "launcher"; Description: "Fast Apps: starts and updates the others"; Types
 Name: "photos"; Description: "Fast Photo Viewer"; Types: all
 Name: "videos"; Description: "Fast Video Viewer"; Types: all
 Name: "files"; Description: "Fast Files: a file explorer"; Types: all
+Name: "documents"; Description: "Fast Documents: finds words in PDFs and Word files"; Types: all
 Name: "diskspace"; Description: "Fast Disk Space: what fills a disk"; Types: all
 Name: "recovery"; Description: "Fast File Recovery: brings deleted files back"; Types: all
 Name: "eraser"; Description: "Fast Disk Eraser: erases files for good"; Types: all
 Name: "tasks"; Description: "Fast Task Manager: what the PC is doing"; Types: all
+Name: "systeminfo"; Description: "Fast System Info: everything about this PC"; Types: all
 Name: "start"; Description: "Fast Start: a Start menu (you turn it on later)"; Types: all
 Name: "taskbar"; Description: "Fast Taskbar: a clean taskbar (you turn it on later)"; Types: all
 Name: "leftovers"; Description: "Fast Leftovers: what uninstalled apps left behind"; Types: all
@@ -102,6 +104,8 @@ Type: files; Name: "{app}\fast-video-viewer.exe"; Components: not videos
 Type: files; Name: "{autoprograms}\{#Video}.lnk"; Components: not videos
 Type: files; Name: "{app}\fast-files.exe"; Components: not files
 Type: files; Name: "{autoprograms}\Fast Files.lnk"; Components: not files
+Type: files; Name: "{app}\fast-documents.exe"; Components: not documents
+Type: files; Name: "{autoprograms}\Fast Documents.lnk"; Components: not documents
 Type: files; Name: "{app}\fast-disk-space.exe"; Components: not diskspace
 Type: files; Name: "{autoprograms}\Fast Disk Space.lnk"; Components: not diskspace
 Type: files; Name: "{app}\fast-file-recovery.exe"; Components: not recovery
@@ -110,6 +114,8 @@ Type: files; Name: "{app}\fast-disk-eraser.exe"; Components: not eraser
 Type: files; Name: "{autoprograms}\Fast Disk Eraser.lnk"; Components: not eraser
 Type: files; Name: "{app}\fast-task-manager.exe"; Components: not tasks
 Type: files; Name: "{autoprograms}\Fast Task Manager.lnk"; Components: not tasks
+Type: files; Name: "{app}\fast-system-info.exe"; Components: not systeminfo
+Type: files; Name: "{autoprograms}\Fast System Info.lnk"; Components: not systeminfo
 Type: files; Name: "{app}\fast-start.exe"; Components: not start
 Type: files; Name: "{autoprograms}\Fast Start.lnk"; Components: not start
 Type: files; Name: "{app}\fast-taskbar.exe"; Components: not taskbar
@@ -126,10 +132,12 @@ Source: "{#Built}\fast-apps.exe"; DestDir: "{app}"; Components: launcher; Flags:
 Source: "{#Built}\fast-photo-viewer.exe"; DestDir: "{app}"; Components: photos; Flags: ignoreversion
 Source: "{#Built}\fast-video-viewer.exe"; DestDir: "{app}"; Components: videos; Flags: ignoreversion
 Source: "{#Built}\fast-files.exe"; DestDir: "{app}"; Components: files; Flags: ignoreversion
+Source: "{#Built}\fast-documents.exe"; DestDir: "{app}"; Components: documents; Flags: ignoreversion
 Source: "{#Built}\fast-disk-space.exe"; DestDir: "{app}"; Components: diskspace; Flags: ignoreversion
 Source: "{#Built}\fast-file-recovery.exe"; DestDir: "{app}"; Components: recovery; Flags: ignoreversion
 Source: "{#Built}\fast-disk-eraser.exe"; DestDir: "{app}"; Components: eraser; Flags: ignoreversion
 Source: "{#Built}\fast-task-manager.exe"; DestDir: "{app}"; Components: tasks; Flags: ignoreversion
+Source: "{#Built}\fast-system-info.exe"; DestDir: "{app}"; Components: systeminfo; Flags: ignoreversion
 Source: "{#Built}\fast-start.exe"; DestDir: "{app}"; Components: start; Flags: ignoreversion
 Source: "{#Built}\fast-taskbar.exe"; DestDir: "{app}"; Components: taskbar; Flags: ignoreversion
 Source: "{#Built}\fast-leftovers.exe"; DestDir: "{app}"; Components: leftovers; Flags: ignoreversion
@@ -142,11 +150,13 @@ Name: "{autoprograms}\{#Name}"; Filename: "{app}\fast-apps.exe"
 Name: "{autoprograms}\{#Photo}"; Filename: "{app}\fast-photo-viewer.exe"; Components: photos
 Name: "{autoprograms}\{#Video}"; Filename: "{app}\fast-video-viewer.exe"; Components: videos
 Name: "{autoprograms}\Fast Files"; Filename: "{app}\fast-files.exe"; Components: files
+Name: "{autoprograms}\Fast Documents"; Filename: "{app}\fast-documents.exe"; Components: documents
 Name: "{autoprograms}\Fast Search"; Filename: "{app}\fast-files.exe"; Parameters: "--search"; IconFilename: "{app}\fast-search.exe"; Components: files and search
 Name: "{autoprograms}\Fast Disk Space"; Filename: "{app}\fast-disk-space.exe"; Components: diskspace
 Name: "{autoprograms}\Fast File Recovery"; Filename: "{app}\fast-file-recovery.exe"; Components: recovery
 Name: "{autoprograms}\Fast Disk Eraser"; Filename: "{app}\fast-disk-eraser.exe"; Components: eraser
 Name: "{autoprograms}\Fast Task Manager"; Filename: "{app}\fast-task-manager.exe"; Components: tasks
+Name: "{autoprograms}\Fast System Info"; Filename: "{app}\fast-system-info.exe"; Components: systeminfo
 Name: "{autoprograms}\Fast Start"; Filename: "{app}\fast-start.exe"; Components: start
 Name: "{autoprograms}\Fast Taskbar"; Filename: "{app}\fast-taskbar.exe"; Components: taskbar
 Name: "{autoprograms}\Fast Leftovers"; Filename: "{app}\fast-leftovers.exe"; Components: leftovers
@@ -156,9 +166,11 @@ Name: "{autodesktop}\{#Name}"; Filename: "{app}\fast-apps.exe"; Tasks: desktopic
 ; what a power cut left behind while Fast Disk Eraser filled the free space
 [UninstallRun]
 Filename: "{app}\fast-disk-eraser.exe"; Parameters: "--clean"; Components: eraser; Flags: runhidden skipifdoesntexist; RunOnceId: "CleanEraser"
+Filename: "{app}\fast-files.exe"; Parameters: "--stop-sharing"; Components: files; Flags: skipifdoesntexist; RunOnceId: "StopSharing"
 
-; searches that Fast File Recovery kept, copies of deleted registry keys, and setups that updates left behind
+; what Fast Documents keeps to search in, searches that Fast File Recovery kept, copies of deleted registry keys, and setups that updates left behind
 [UninstallDelete]
+Type: filesandordirs; Name: "{localappdata}\Akulav\Fast Documents"
 Type: files; Name: "{%TEMP}\fast-apps-*-windows-x64-setup.exe"
 Type: files; Name: "{localappdata}\Akulav\Fast File Recovery\*.ffrscan"
 Type: files; Name: "{localappdata}\Akulav\Fast File Recovery\*.ffrscan.tmp"
@@ -174,10 +186,12 @@ Type: dirifempty; Name: "{localappdata}\Akulav"
 Root: HKCU; Subkey: "Software\Akulav"; Flags: uninsdeletekeyifempty
 Root: HKCU; Subkey: "Software\Akulav\Fast Apps"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Files"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Akulav\Fast Documents"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Disk Space"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast File Recovery"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Disk Eraser"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Task Manager"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Akulav\Fast System Info"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Start"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Taskbar"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Leftovers"; Flags: uninsdeletekey

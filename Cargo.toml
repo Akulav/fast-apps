@@ -1,11 +1,11 @@
 # Fast Apps: small, fast programs for Windows that share one look, one setup and one version.
 [workspace]
 resolver = "3"
-members = ["crates/common", "crates/recovery", "apps/eraser", "apps/photo-viewer", "apps/files", "apps/search", "apps/disk-space", "apps/recovery", "apps/video-viewer", "apps/start", "apps/task-manager", "apps/taskbar", "apps/leftovers", "apps/registry", "apps/launcher"]
+members = ["crates/common", "crates/recovery", "apps/eraser", "apps/photo-viewer", "apps/files", "apps/search", "apps/disk-space", "apps/recovery", "apps/video-viewer", "apps/start", "apps/task-manager", "apps/taskbar", "apps/leftovers", "apps/registry", "apps/documents", "apps/system-info", "apps/launcher"]
 
 [workspace.package]
 # The version of every app. scripts/bump-version.ps1 keeps Cargo.lock, the setup script and CHANGELOG.md in sync.
-version = "2.7.0"
+version = "2.8.0"
 authors = ["Akulav"]
 edition = "2024"
 license-file = "LICENSE"
@@ -34,6 +34,11 @@ ruzstd = "0.9.1"
 sevenz-rust2 = { version = "0.30", default-features = false, features = ["aes256", "bzip2", "compress", "deflate", "lz4", "ppmd"] }
 tar = { version = "0.4.47", default-features = false }
 zip = { version = "9.10.1", default-features = false, features = ["aes-crypto", "bzip2", "deflate", "deflate64", "legacy-zip", "lzma", "ppmd", "xz"] }
+
+# documents
+cfb = "0.17"
+hayro-interpret = "0.10"
+rustc-hash = "2"
 
 [profile.release]
 opt-level = 3
