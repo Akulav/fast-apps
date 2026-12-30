@@ -62,7 +62,7 @@ impl Volume {
     fn follow_ntfs(&self) -> Result<(), String> {
         let since = Instant::now();
         let mut drive = ntfs::Drive::open(&self.name)?;
-        let mut index = Index::new(&self.name, ntfs::ROOT);
+        let mut index = Index::new(&self.name, ntfs::ROOT, drive.cluster());
         self.size.store(drive.size(), Ordering::Relaxed);
         self.done.store(0, Ordering::Relaxed);
         drive.files(&mut index, &self.done)?;
@@ -182,10 +182,17 @@ pub fn follow() -> Arc<Drives> {
         all.sort_by(|a, b| a.name.cmp(&b.name));
     };
     look();
+    let shared = drives.clone();
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_secs(5));
             look();
+            for volume in shared.all.read().unwrap().iter() {
+                // a drive on which nothing changes would keep them for ever
+                if let Ok(Some(index)) = volume.index.try_read().as_deref() {
+                    index.forget_totals();
+                }
+            }
         }
     });
     drives

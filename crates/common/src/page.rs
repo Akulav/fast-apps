@@ -308,7 +308,8 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
             _ if busy => ("One moment…".to_string(), vec![]),
             State::Missing => (
                 "Not installed. The service keeps the names, sizes and dates of all files in memory, so every search \
-                 answers while you type. Windows asks for your permission once."
+                 answers while you type. Windows’ own index is turned off meanwhile; Remove turns it on again. Windows asks \
+                 for your permission once."
                     .into(),
                 vec![b("Turn on", true, Job::Install)],
             ),

@@ -1,10 +1,14 @@
 //! All files of one drive in memory, made for looking through every name in a few milliseconds.
 //!
 //! The names are one long text, folded to small letters, and the entries are in the same order: a match's position leads
-//! to its entry. Which letters were capitals is one bit each. Entries are only ever added at the end; one that changed its name is marked as gone and added again.
-//! When a quarter is gone, everything is packed.
+//! to its entry. Which letters were capitals is one bit each. Entries are only ever added at the end; one that changed
+//! its name is marked as gone and added again. When a quarter is gone, everything is packed.
+//!
+//! It is in memory for as long as the PC runs, so every byte of an entry counts: with four million files each is 4 MB.
+//! What only few files have (several names, a size that needs more room) is kept beside the entries.
 
 use std::collections::{BinaryHeap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -38,10 +42,9 @@ pub struct Record {
     pub attributes: u32,
 }
 
-/// 32 bytes, two in a line of the processor's cache.
+/// 24 bytes.
 #[derive(Clone, Copy)]
 struct Entry {
-    size: u64,
     /// NONE: gone.
     id: u32,
     parent: u32,
@@ -49,9 +52,9 @@ struct Entry {
     name: u32,
     /// Seconds since 1970.
     modified: u32,
-    /// In units of 512 bytes, as drives count.
-    disk: u32,
-    /// The attributes, which need 24 bits, and FOLDER, AGAIN and LINKED.
+    /// Unless it is ODD.
+    size: u32,
+    /// The attributes, which need 24 bits, and those below.
     flags: u32,
 }
 
@@ -60,6 +63,42 @@ const FOLDER: u32 = 1 << 24;
 const AGAIN: u32 = 1 << 25;
 /// The same file has another name after this one, in `Index::next`.
 const LINKED: u32 = 1 << 26;
+/// So small that NTFS keeps it in its list of files: it takes no space of its own.
+const INSIDE: u32 = 1 << 27;
+/// It is larger than 4 GB, or takes another space on the disk than its size says, as compressed files do. Both numbers
+/// are in `Index::odd`.
+const ODD: u32 = 1 << 28;
+
+/// For numbers that nobody can choose to do harm with: much faster than Rust's own.
+#[derive(Default)]
+struct Spread(u64);
+
+impl Hasher for Spread {
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|b| self.write_u32(*b as u32));
+    }
+    fn write_u32(&mut self, number: u32) {
+        let spread = (self.0 ^ number as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = spread ^ spread >> 32;
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type Few<T> = HashMap<u32, T, BuildHasherDefault<Spread>>;
+
+/// Makes room at the end of a list that grows slowly. By itself a list doubles, which is quick while a drive is read, but
+/// later one new file would take as much memory as all others together.
+fn spare(length: usize) -> usize {
+    length / 32 + 1024
+}
+
+fn room<T>(list: &mut Vec<T>, more: usize) {
+    if list.capacity() - list.len() < more {
+        list.reserve_exact(more + spare(list.len()));
+    }
+}
 
 impl Entry {
     fn attributes(&self) -> u32 {
@@ -80,7 +119,7 @@ struct Names {
     /// A bit for each letter that was a capital one.
     capitals: Vec<u64>,
     /// Names that this doesn't bring back, like "Ärger", as they are.
-    odd: HashMap<u32, Box<str>>,
+    odd: Few<Box<str>>,
 }
 
 impl Names {
@@ -103,6 +142,22 @@ impl Names {
             self.odd.insert(start as u32, name.into());
         }
         start as u32
+    }
+
+    /// For so many more bytes.
+    fn room(&mut self, more: usize) {
+        if self.folded.capacity() - self.folded.len() < more {
+            self.folded.reserve_exact(more + spare(self.folded.len()));
+        }
+        let bits = (self.folded.len() + more).div_ceil(64);
+        let more = bits.saturating_sub(self.capitals.len());
+        room(&mut self.capitals, more);
+    }
+
+    fn shrink(&mut self) {
+        self.folded.shrink_to(self.folded.len() + spare(self.folded.len()));
+        self.capitals.shrink_to(self.capitals.len() + spare(self.capitals.len()));
+        self.odd.shrink_to_fit();
     }
 
     fn folded(&self, start: u32) -> &str {
@@ -138,23 +193,50 @@ impl Names {
     }
 }
 
-/// What is in each folder and below it, by the folder's number.
+/// What is in a folder and below it.
+#[derive(Clone, Copy, Default)]
+struct Total {
+    size: u64,
+    disk: u64,
+    files: u64,
+}
+
+impl Total {
+    fn add(&mut self, other: Total) {
+        self.size += other.size;
+        self.disk += other.disk;
+        self.files += other.files;
+    }
+}
+
+/// The folders' numbers in order, and what is in each. Only few numbers are folders.
 struct Totals {
-    size: Vec<u64>,
-    disk: Vec<u64>,
-    files: Vec<u32>,
+    folders: Vec<u32>,
+    totals: Vec<Total>,
+}
+
+impl Totals {
+    fn of(&self, folder: u32) -> Total {
+        self.folders.binary_search(&folder).map_or(Total::default(), |at| self.totals[at])
+    }
 }
 
 pub struct Index {
     /// "C:"
     pub drive: String,
     root: u32,
+    /// Files take space on the disk in pieces of this size.
+    cluster: u64,
+    /// It was read once. From now on it grows slowly.
+    settled: bool,
     entries: Vec<Entry>,
     names: Names,
     /// The first entry of each number.
     first: Vec<u32>,
     /// From an entry to the same file's next name. Few files have several.
-    next: HashMap<u32, u32>,
+    next: Few<u32>,
+    /// Size and space on the disk of the ODD ones, by the place of their name.
+    odd: Few<(u64, u64)>,
     gone: usize,
     pub files: u64,
     pub folders: u64,
@@ -173,14 +255,17 @@ pub struct Found {
 }
 
 impl Index {
-    pub fn new(drive: &str, root: u32) -> Self {
+    pub fn new(drive: &str, root: u32, cluster: u64) -> Self {
         Index {
             drive: drive.into(),
             root,
+            cluster,
+            settled: false,
             entries: Vec::new(),
             names: Names::default(),
             first: Vec::new(),
-            next: HashMap::new(),
+            next: Few::default(),
+            odd: Few::default(),
             gone: 0,
             files: 0,
             folders: 0,
@@ -202,6 +287,31 @@ impl Index {
         self.names.folded(e.name)
     }
 
+    fn size(&self, e: &Entry) -> u64 {
+        if e.flags & ODD == 0 { e.size as u64 } else { self.odd.get(&e.name).map_or(0, |o| o.0) }
+    }
+
+    /// The bytes it takes on the disk.
+    fn disk(&self, e: &Entry) -> u64 {
+        match e.flags & (ODD | INSIDE) {
+            0 => (e.size as u64).next_multiple_of(self.cluster),
+            INSIDE => 0,
+            _ => self.odd.get(&e.name).map_or(0, |o| o.1),
+        }
+    }
+
+    /// Notes both sizes, and says how: the size and the flags of the entry with this name.
+    fn note_sizes(&mut self, name: u32, size: u64, disk: u64) -> (u32, u32) {
+        match u32::try_from(size) {
+            Ok(small) if disk == 0 => (small, INSIDE),
+            Ok(small) if disk == size.next_multiple_of(self.cluster) => (small, 0),
+            _ => {
+                self.odd.insert(name, (size, disk));
+                (0, ODD)
+            }
+        }
+    }
+
     /// The entries of a number, one per name.
     fn links(&self, id: u32) -> impl Iterator<Item = u32> + '_ {
         let first = self.first.get(id as usize).copied().unwrap_or(NONE);
@@ -220,13 +330,16 @@ impl Index {
                 e.parent == *parent && e.folder() == record.folder && self.name(e) == *name
             });
         let modified = (record.modified / TICKS).saturating_sub(EPOCH).min(u32::MAX as u64) as u32;
-        let disk = record.disk.div_ceil(512).min(u32::MAX as u64) as u32;
         let flags = record.attributes & (FOLDER - 1) | if record.folder { FOLDER } else { 0 };
         if same {
             for at in known {
+                let Entry { name, flags: before, .. } = self.entries[at as usize];
+                if before & ODD != 0 {
+                    self.odd.remove(&name);
+                }
+                let (size, how) = self.note_sizes(name, record.size, record.disk);
                 let e = &mut self.entries[at as usize];
-                (e.size, e.disk, e.modified) = (record.size, disk, modified);
-                e.flags = flags | e.flags & (AGAIN | LINKED);
+                (e.size, e.modified, e.flags) = (size, modified, flags | how | before & (AGAIN | LINKED));
             }
             return;
         }
@@ -236,6 +349,13 @@ impl Index {
             return;
         }
         let id = record.id as usize;
+        if self.settled {
+            let more = (id + 1).saturating_sub(self.first.len());
+            room(&mut self.first, more);
+            room(&mut self.entries, record.names.len());
+            // small letters can be longer than capital ones, but not twice as long
+            self.names.room(record.names.iter().map(|n| n.1.len() * 2 + 1).sum());
+        }
         if self.first.len() <= id {
             self.first.resize(id + 1, NONE);
         }
@@ -247,14 +367,14 @@ impl Index {
             }
             let name = self.names.push(name);
             let again = if before != NONE { AGAIN } else { 0 };
+            let (size, how) = self.note_sizes(name, record.size, record.disk);
             self.entries.push(Entry {
-                size: record.size,
                 id: record.id,
                 parent: *parent,
                 name,
                 modified,
-                disk,
-                flags: flags | again,
+                size,
+                flags: flags | how | again,
             });
             self.link(record.id, before, at);
             before = at;
@@ -288,6 +408,7 @@ impl Index {
         }
         self.entries.extend(other.entries.into_iter().map(|e| Entry { name: e.name + by, ..e }));
         self.next.extend(other.next.into_iter().map(|(a, b)| (a + at, b + at)));
+        self.odd.extend(other.odd.into_iter().map(|(name, sizes)| (name + by, sizes)));
         self.gone += other.gone;
         self.files += other.files;
         self.folders += other.folders;
@@ -299,7 +420,12 @@ impl Index {
         let folder = self.entries[*first as usize].folder();
         *(if folder { &mut self.folders } else { &mut self.files }) -= 1;
         for at in &known {
-            self.entries[*at as usize].id = NONE;
+            let e = &mut self.entries[*at as usize];
+            e.id = NONE;
+            if e.flags & ODD != 0 {
+                self.odd.remove(&e.name);
+            }
+            self.names.odd.remove(&e.name);
             self.next.remove(at);
         }
         self.first[id as usize] = NONE;
@@ -312,15 +438,21 @@ impl Index {
             return;
         }
         if self.gone > 0 {
-            let old = std::mem::replace(self, Index::new(&self.drive, self.root));
-            self.entries.reserve_exact(old.entries.len() - old.gone);
-            self.first = vec![NONE; old.first.len()];
+            let old = std::mem::replace(self, Index::new(&self.drive, self.root, self.cluster));
+            let count = old.entries.len() - old.gone;
+            self.entries.reserve_exact(count + spare(count));
+            self.names.room(old.names.folded.len());
+            self.first.reserve_exact(old.first.len() + spare(old.first.len()));
+            self.first.resize(old.first.len(), NONE);
             for id in 0..old.first.len() as u32 {
                 let mut before = NONE;
                 for at in old.links(id) {
                     let e = old.entries[at as usize];
                     let new = self.entries.len() as u32;
                     let name = self.names.push(&old.name(&e));
+                    if let Some(sizes) = old.odd.get(&e.name) {
+                        self.odd.insert(name, *sizes);
+                    }
                     self.entries.push(Entry { name, flags: e.flags & !LINKED, ..e });
                     self.link(id, before, new);
                     before = new;
@@ -328,12 +460,12 @@ impl Index {
             }
             (self.files, self.folders) = (old.files, old.folders);
         }
-        self.entries.shrink_to_fit();
-        self.names.folded.shrink_to_fit();
-        self.names.capitals.shrink_to_fit();
-        self.names.odd.shrink_to_fit();
-        self.first.shrink_to_fit();
+        self.settled = true;
+        self.entries.shrink_to(self.entries.len() + spare(self.entries.len()));
+        self.first.shrink_to(self.first.len() + spare(self.first.len()));
+        self.names.shrink();
         self.next.shrink_to_fit();
+        self.odd.shrink_to_fit();
     }
 
     /// The whole path, its names written by `name`. None for what NTFS keeps for itself, outside of any folder.
@@ -423,7 +555,7 @@ impl Index {
                 match (last.1, e.folder()) {
                     (false, _) => {}
                     (_, true) => sum.1 += 1,
-                    _ => (sum.0, sum.2) = (sum.0 + 1, sum.2 + e.size),
+                    _ => (sum.0, sum.2) = (sum.0 + 1, sum.2 + self.size(e)),
                 }
             }
             sum
@@ -480,7 +612,8 @@ impl Index {
             }
             let name = self.folded(e);
             let modified = (e.modified as u64 + EPOCH) * TICKS;
-            let candidate = Candidate { name, folder: e.folder(), size: e.size, modified };
+            let size = self.size(e);
+            let candidate = Candidate { name, folder: e.folder(), size, modified };
             if !query.matches(&candidate, || self.folded_path(e)) {
                 return None;
             }
@@ -495,7 +628,7 @@ impl Index {
                     let quiet = if e.flags & HIDDEN_OR_SYSTEM != 0 { 5000 } else { 0 };
                     (query.rank(name) + quiet) as u64
                 }
-                Sort::Size => e.size,
+                Sort::Size => size,
                 Sort::Modified => e.modified as u64,
                 Sort::Name | Sort::Path => 0,
             };
@@ -552,7 +685,7 @@ impl Index {
         Some(Item {
             path: self.path(e)?,
             folder: e.folder(),
-            size: if e.folder() { 0 } else { e.size },
+            size: if e.folder() { 0 } else { self.size(e) },
             modified: (e.modified as u64 + EPOCH) * TICKS,
             attributes: e.attributes(),
         })
@@ -568,37 +701,36 @@ impl Index {
         {
             return totals.clone();
         }
-        let count = self.first.len();
-        let mut own = Totals { size: vec![0; count], disk: vec![0; count], files: vec![0; count] };
+        let is_folder = |e: &&Entry| e.id != NONE && e.folder() && !e.again();
+        let mut folders = Vec::with_capacity(self.folders as usize);
+        folders.extend(self.entries.iter().filter(is_folder).map(|e| e.id));
+        folders.sort_unstable();
+        // where each folder is in that list, plus one, by its number: only needed while adding up
+        let mut place = vec![0u32; self.first.len()];
+        for (at, id) in folders.iter().enumerate() {
+            place[*id as usize] = at as u32 + 1;
+        }
+        let at = |id: u32| place.get(id as usize).and_then(|p| (*p as usize).checked_sub(1));
+        let mut own = vec![Total::default(); folders.len()];
         for e in self.entries.iter().filter(|e| e.id != NONE && !e.folder() && !e.again()) {
-            if let Some(size) = own.size.get_mut(e.parent as usize) {
-                *size += e.size;
-                own.disk[e.parent as usize] += e.disk as u64 * 512;
-                own.files[e.parent as usize] += 1;
+            if let Some(at) = at(e.parent) {
+                own[at].add(Total { size: self.size(e), disk: self.disk(e), files: 1 });
             }
         }
-        let mut all = Totals { size: own.size.clone(), disk: own.disk.clone(), files: own.files.clone() };
-        for e in self.entries.iter().filter(|e| e.id != NONE && e.folder() && e.id != self.root) {
-            let id = e.id as usize;
-            if own.files[id] == 0 {
-                continue;
-            }
+        let mut totals = own.clone();
+        for e in self.entries.iter().filter(is_folder).filter(|e| e.id != self.root) {
+            let Some(own) = at(e.id).map(|at| own[at]).filter(|own| own.files > 0) else { continue };
             let mut parent = e.parent;
             for _ in 0..DEEPEST {
-                let p = parent as usize;
-                if p >= count {
-                    break;
-                }
-                all.size[p] += own.size[id];
-                all.disk[p] += own.disk[id];
-                all.files[p] += own.files[id];
+                let Some(at) = at(parent) else { break };
+                totals[at].add(own);
                 match self.entry(parent) {
                     Some(up) if parent != self.root => parent = up.parent,
                     _ => break,
                 }
             }
         }
-        let totals = Arc::new(all);
+        let totals = Arc::new(Totals { folders, totals });
         *kept = Some((Instant::now(), totals.clone()));
         totals
     }
@@ -615,7 +747,7 @@ impl Index {
     pub fn sizes(&self, folder: u32) -> Vec<(String, u64)> {
         let totals = self.totals();
         let inside = |e: &&Entry| e.id != NONE && e.folder() && e.parent == folder && e.id != self.root;
-        let named = |e: &Entry| (self.name(e), totals.size[e.id as usize]);
+        let named = |e: &Entry| (self.name(e), totals.of(e.id).size);
         self.entries.par_iter().with_min_len(CHUNK).filter(inside).map(named).collect()
     }
 
@@ -633,14 +765,15 @@ impl Index {
             .map(|(at, e)| (e.parent, at as u32))
             .collect();
         inside.par_sort_unstable();
-        let disk = |e: &Entry| if e.folder() { totals.disk[e.id as usize] } else { e.disk as u64 * 512 };
+        let disk = |e: &Entry| if e.folder() { totals.of(e.id).disk } else { self.disk(e) };
 
         let top = self.entry(folder)?;
         let path = self.path(top)?;
         // every node knows its parent's place in this list, so children come after their parents
         let mut nodes = vec![(0usize, 0usize, *top)];
-        let mut open = BinaryHeap::from([(totals.disk[folder as usize], 0usize)]);
-        let smallest = totals.disk[folder as usize] / 50_000;
+        let whole = totals.of(folder).disk;
+        let mut open = BinaryHeap::from([(whole, 0usize)]);
+        let smallest = whole / 50_000;
         while let Some((_, at)) = open.pop() {
             let (_, depth, e) = nodes[at];
             if nodes.len() >= limit || depth > 100 {
@@ -668,7 +801,7 @@ impl Index {
                 name: self.name(e),
                 folder: e.folder(),
                 size: disk(e),
-                files: if e.folder() { totals.files[e.id as usize] as u64 } else { 1 },
+                files: if e.folder() { totals.of(e.id).files } else { 1 },
                 children: Vec::new(),
             })
             .collect();
@@ -697,7 +830,7 @@ mod tests {
     }
 
     fn sample() -> Index {
-        let mut i = Index::new("C:", 5);
+        let mut i = Index::new("C:", 5, 4096);
         for r in [
             folder(5, 5, "."),
             folder(30, 5, "Users"),
@@ -768,7 +901,7 @@ mod tests {
     /// Read in parts, as a whole drive is.
     #[test]
     fn in_parts() {
-        let (mut whole, mut parts) = (Index::new("C:", 5), Index::new("C:", 5));
+        let (mut whole, mut parts) = (Index::new("C:", 5, 4096), Index::new("C:", 5, 4096));
         let mut records = vec![folder(5, 5, "."), folder(30, 5, "ÄRGER und Straße İ"), folder(31, 30, "DOCS")];
         records.extend(
             (0..300).map(|n| file(100 + n, 30 + n % 2, &format!("Bild {n} ÜBER Ab{}", "X".repeat(n as usize % 9)), 5)),
@@ -777,7 +910,7 @@ mod tests {
         records.push(Record { names: twins, ..file(90, 0, "", 7) });
         records.iter().for_each(|r| whole.put(r));
         for some in records.chunks(37) {
-            let mut part = Index::new("C:", 5);
+            let mut part = Index::new("C:", 5, 4096);
             some.iter().for_each(|r| part.put(r));
             parts.append(part);
         }
@@ -833,7 +966,7 @@ mod tests {
     /// Against looking at every name one by one, over enough files for many threads.
     #[test]
     fn finds_what_a_simple_search_finds() {
-        let mut i = Index::new("D:", 5);
+        let mut i = Index::new("D:", 5, 4096);
         i.put(&folder(5, 5, "."));
         let name = |n: u32| {
             format!("{:x}-Bild {}.{}", n.wrapping_mul(2_654_435_761), n, ["jpg", "txt", "Ärger"][n as usize % 3])
@@ -851,6 +984,53 @@ mod tests {
                 q.matches(&Candidate { name: &name, folder: false, size: *n as u64, modified }, || None)
             });
             assert_eq!(i.search(&q, None, Sort::Rank, false, 10).total, simple.count() as u64, "{query}");
+        }
+    }
+
+    /// Sizes that don't fit into an entry come through every change, and leave nothing behind.
+    #[test]
+    fn odd_sizes() {
+        let mut i = sample();
+        let sizes = [(40, 5 << 30, 5 << 30), (41, 100_000, 8192), (42, 300, 0), (43, 9, 4096), (44, 0, 0)];
+        let record = |(id, size, disk): (u32, u64, u64)| Record { disk, ..file(id, 35, &format!("n{id}"), size) };
+        sizes.iter().for_each(|s| i.put(&record(*s)));
+        let mut other = Index::new("C:", 5, 4096);
+        other.put(&record((50, 6 << 30, 512)));
+        i.append(other);
+        let look = |i: &Index| {
+            let of = |id| i.entry(id).map(|e| (id, i.size(e), i.disk(e))).unwrap();
+            assert_eq!(sizes.map(|s| of(s.0)), sizes);
+            assert_eq!(of(50), (50, 6 << 30, 512));
+            let total = i.totals().of(35);
+            assert_eq!((total.size, total.disk), ((11 << 30) + 100_309, (5 << 30) + 8192 + 4096 + 512));
+        };
+        look(&i);
+        i.remove(32);
+        i.pack(true);
+        assert_eq!(i.gone, 0);
+        look(&i);
+        assert_eq!(i.odd.len(), 3);
+        // it became an ordinary one, with the same name and with another one
+        i.put(&record((40, 10, 4096)));
+        i.remove(41);
+        i.put(&Record { names: vec![(5, "other".into())], ..record((50, 1, 4096)) });
+        assert!(i.odd.is_empty());
+    }
+
+    /// One more file must not take as much memory as all others together.
+    #[test]
+    fn grows_slowly() {
+        let mut i = Index::new("C:", 5, 4096);
+        (10..60_000).for_each(|n| i.put(&file(n, 5, &format!("Some file {n}.txt"), 1)));
+        i.pack(true);
+        (60_000..70_000).for_each(|n| i.put(&file(n, 5, &format!("Some file {n}.txt"), 1)));
+        for (len, room) in [
+            (i.entries.len(), i.entries.capacity()),
+            (i.first.len(), i.first.capacity()),
+            (i.names.folded.len(), i.names.folded.capacity()),
+            (i.names.capitals.len(), i.names.capitals.capacity()),
+        ] {
+            assert!(room < len + len / 16 + 3000, "{len} in {room}");
         }
     }
 }

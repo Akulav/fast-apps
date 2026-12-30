@@ -231,11 +231,13 @@ In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updat
 | `main.rs` | The settings window |
 | `hooks.rs` | Hears the Windows key and clicks on the Start button |
 | `menu.rs`, `power.rs` | The menu, shutting down |
+| `old.rs` | Ending Windows' own menu and search window while ours stands in for them |
 | `programs.rs`, `find.rs` | The apps, how often each is used, and which one is meant |
 
 - `fast-start.exe --menu` stays in the background with its window ready but hidden, which is why it opens so quickly. Hidden, it draws nothing and gives its graphics memory back.
 - The keyboard is heard on a thread that does nothing else, and only the Windows key matters: no key is kept, written down or sent anywhere. The mouse is only heard while nothing fills the screen.
 - Why that thread does nothing else: every key and every movement of the mouse waits for it, in all programs. One that is too slow is thrown out by Windows without a word.
+- Windows keeps its own Start menu and search window in memory even if nobody opens them. Explorer starts each again when it is ended, but lets it be after about six times, though it can come back hours later. So they are ended until they stay away, and looked for again when another window comes to the front, once a minute at most: a clock would cost something while nobody uses the PC. One that is in front is in use and left alone.
 - Nothing of Windows is replaced or changed, so ending the program is all it takes to have the old menu back.
 
 ## Fast Video Viewer

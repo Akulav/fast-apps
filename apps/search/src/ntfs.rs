@@ -417,7 +417,7 @@ impl Drive {
         }
         let readers = self.readers().min(pieces.len());
         let files: Vec<File> = (0..readers).map(|_| open(&self.name)).collect::<Res<_>>()?;
-        let (size, next, pieces) = (self.record, AtomicUsize::new(0), &pieces);
+        let (size, cluster, next, pieces) = (self.record, self.cluster, AtomicUsize::new(0), &pieces);
         std::thread::scope(|scope| {
             let (send, read) = sync_channel::<Res<(u64, Aligned)>>(readers + 2);
             for file in files {
@@ -445,7 +445,7 @@ impl Drive {
                     .par_chunks_mut(size * 256)
                     .enumerate()
                     .map(|(chunk, records)| {
-                        let mut part = Index::new("", ROOT);
+                        let mut part = Index::new("", ROOT, cluster);
                         let (mut parts, mut extra) = (Vec::new(), Vec::new());
                         for (i, record) in records.chunks_exact_mut(size).enumerate() {
                             let id = first + (chunk * 256 + i) as u32;
@@ -479,6 +479,10 @@ impl Drive {
             parts.values().for_each(|r| index.put(r));
             Ok(())
         })
+    }
+
+    pub fn cluster(&self) -> u64 {
+        self.cluster
     }
 
     /// The bytes `files` reads.

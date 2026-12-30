@@ -30,7 +30,7 @@ use windows::core::{GUID, Result, w};
 use crate::hooks::{self, Heard};
 use crate::power::{self, Power};
 use crate::programs::{self, Document, Program};
-use crate::{KEY, find};
+use crate::{KEY, find, old};
 
 /// The room around the panel for its shadow, and how far the picture of the user stands out above it, at 96 dpi.
 const SHADOW: f32 = 18.0;
@@ -335,6 +335,10 @@ impl Menu {
     fn new(cx: Context, mode: Mode) -> Self {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         hooks::TASKS.store(crate::wants_tasks(), Relaxed);
+        if mode == Mode::Stay && crate::replaces() {
+            old::REPLACED.store(true, Relaxed);
+            aside(old::end);
+        }
         let poster = cx.poster.clone();
         if mode == Mode::Stay {
             hooks::listen(move |heard| {

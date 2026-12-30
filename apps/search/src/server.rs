@@ -227,11 +227,13 @@ fn status(volumes: &[Arc<Volume>]) -> Status {
     s
 }
 
+/// What this program keeps for itself, whether it is in the RAM at the moment or not. The part that is in the RAM (the
+/// "working set") says less: it leaves out what was asked for but not touched yet, and what Windows moved elsewhere.
 fn memory() -> u64 {
     let mut counters = PROCESS_MEMORY_COUNTERS::default();
     let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
     let read = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) };
-    if read.is_ok() { counters.WorkingSetSize as u64 } else { 0 }
+    if read.is_ok() { counters.PagefileUsage as u64 } else { 0 }
 }
 
 /// The processor time used so far, in milliseconds.

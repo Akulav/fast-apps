@@ -171,7 +171,7 @@ SSDs and USB sticks decide themselves where they write, so an old copy can stay 
 A Start menu in two columns: your apps on the left, your folders and Windows' places on the right. It is **off until you turn it on**, and nothing in Windows is changed for it: turn it off and everything is as before.
 
 - **Just type.** Apps come first, the ones you use most on top, and small typos don't matter. Then settings, then files, with Fast Search.
-- **Opens in a few milliseconds** with the Windows key or a click on the Start button. `Shift` with either, or `Ctrl+Esc`, still opens Windows' own.
+- **Opens in a few milliseconds** with the Windows key or a click on the Start button. Windows' own menu and search window are ended meanwhile, so they take no memory; a switch in the settings keeps them, and then `Shift` with either, or `Ctrl+Esc`, opens Windows' own menu.
 - **Pin** apps with a right click. The arrow behind an app shows what you opened with it.
 - `Ctrl+Shift+Enter` starts an app as administrator. `Ctrl+Shift+Esc` can open Fast Task Manager.
 

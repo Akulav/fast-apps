@@ -13,7 +13,7 @@ use windows::Win32::Security::DACL_SECURITY_INFORMATION;
 use windows::Win32::System::Services::*;
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
-use crate::{drives, server};
+use crate::{drives, indexer, server};
 
 type Res<T> = Result<T, String>;
 
@@ -21,7 +21,7 @@ fn said(what: &str) -> impl Fn(windows::core::Error) -> String + '_ {
     move |e| format!("{what}: {}", e.message())
 }
 
-struct Handle(SC_HANDLE);
+pub struct Handle(pub SC_HANDLE);
 
 impl Drop for Handle {
     fn drop(&mut self) {
@@ -52,7 +52,7 @@ fn existing(manager: &Handle) -> Res<Option<Handle>> {
     }
 }
 
-fn stop(service: &Handle) -> Res<()> {
+pub fn stop(service: &Handle) -> Res<()> {
     let mut status = SERVICE_STATUS::default();
     let _ = unsafe { ControlService(service.0, SERVICE_CONTROL_STOP, &mut status) }; // fails if it doesn't run
     for _ in 0..100 {
@@ -105,7 +105,12 @@ pub fn install() -> Res<()> {
         }
     };
     configure(&service).map_err(said("The service can’t be set up"))?;
-    unsafe { StartServiceW(service.0, None) }.map_err(said("The service doesn’t start"))
+    unsafe { StartServiceW(service.0, None) }.map_err(said("The service doesn’t start"))?;
+    // ours works without that too
+    if let Err(why) = indexer::turn_off(&manager) {
+        println!("Windows’ own index is still on: {why}");
+    }
+    Ok(())
 }
 
 fn configure(service: &Handle) -> windows::core::Result<()> {
@@ -134,6 +139,9 @@ fn configure(service: &Handle) -> windows::core::Result<()> {
 /// Stops the service and removes it and its program. Nothing of it stays.
 pub fn remove() -> Res<()> {
     let manager = manager()?;
+    if let Err(why) = indexer::turn_on(&manager) {
+        println!("Windows’ own index is still off: {why}");
+    }
     if let Some(service) = existing(&manager)? {
         stop(&service)?;
         unsafe { DeleteService(service.0) }.map_err(said("The service can’t be removed"))?;

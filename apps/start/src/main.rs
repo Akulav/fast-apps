@@ -5,6 +5,7 @@
 mod find;
 mod hooks;
 mod menu;
+mod old;
 mod power;
 mod programs;
 
@@ -29,6 +30,11 @@ pub fn wants_tasks() -> bool {
 
 pub fn wants_files() -> bool {
     registry::read_flag(KEY, "Files", true)
+}
+
+/// Should Windows' own menu and search be ended, and ours open in its place however Start is opened?
+pub fn replaces() -> bool {
+    registry::read_flag(KEY, "Replace", true)
 }
 
 fn is_on() -> bool {
@@ -61,6 +67,7 @@ enum Tab {
 enum Hit {
     Tab(Tab),
     On,
+    Replace,
     Files,
     Tasks,
     Theme(Choice),
@@ -84,6 +91,12 @@ impl Settings {
                 let on = !is_on();
                 registry::write_number(KEY, "On", on as u32); // shows it at once
                 cx.poster.run(|| follow(false));
+            }
+            Hit::Replace => {
+                registry::write_number(KEY, "Replace", !replaces() as u32);
+                if is_on() {
+                    cx.poster.run(|| follow(true));
+                }
             }
             Hit::Files => registry::write_number(KEY, "Files", !wants_files() as u32),
             Hit::Tasks => {
@@ -129,10 +142,16 @@ impl App for Settings {
                 p.title("Settings")?;
                 p.switch(
                     "The Windows key opens Fast Start",
-                    "And so does the Start button. Nothing in Windows is changed: turn this off and everything is as before. \
-                     Shift with either of them, or Ctrl+Esc, still opens Windows’ own menu.",
+                    "And so does the Start button. Nothing in Windows is changed: turn this off and everything is as before.",
                     is_on(),
                     Hit::On,
+                )?;
+                p.switch(
+                    "Do without Windows’ own Start menu and search",
+                    "Ends both, so that they take no memory, and Fast Start opens with Ctrl, Shift and Ctrl+Esc too. When \
+                     this is off, Shift with the key or the button, or Ctrl+Esc, opens Windows’ own menu.",
+                    replaces(),
+                    Hit::Replace,
                 )?;
                 p.switch(
                     "Files in the search",

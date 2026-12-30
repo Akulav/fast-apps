@@ -3,6 +3,7 @@
 
 mod drives;
 mod index;
+mod indexer;
 mod ntfs;
 mod server;
 mod service;

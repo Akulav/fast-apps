@@ -67,7 +67,7 @@ pub struct Status {
     pub version: String,
     pub files: u64,
     pub folders: u64,
-    /// The service's memory, in bytes.
+    /// The memory the service keeps for itself, in bytes.
     pub memory: u64,
     /// The drives that can be searched, and those still being read.
     pub ready: Vec<String>,

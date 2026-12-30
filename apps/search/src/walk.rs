@@ -10,6 +10,8 @@ use crate::index::{Index, Record};
 
 const FOLDER: u32 = 0x10;
 const LINK: u32 = 0x400;
+/// What files take on most drives: listing them doesn't tell.
+const CLUSTER: u64 = 4096;
 
 /// Name, size, time and attributes.
 type Found = (String, u64, u64, u32);
@@ -27,7 +29,7 @@ fn list(folder: &Path) -> Vec<Found> {
 
 /// Reads everything below `top`. `drive` is how paths begin.
 pub fn read(drive: &str, top: &str) -> Index {
-    let mut index = Index::new(drive, 0);
+    let mut index = Index::new(drive, 0, CLUSTER);
     let root = Record { id: 0, folder: true, names: vec![(0, ".".into())], attributes: 0x10, ..Default::default() };
     index.put(&root);
     // one level of folders after the other, each level on all cores
@@ -49,7 +51,7 @@ pub fn read(drive: &str, top: &str) -> Index {
                         folder: is_folder,
                         names: vec![(*parent, name)],
                         size,
-                        disk: size.next_multiple_of(4096),
+                        disk: size.next_multiple_of(CLUSTER),
                         modified,
                         attributes,
                     });

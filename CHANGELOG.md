@@ -4,6 +4,17 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+### Changed
+
+- Fast Search needs about half the memory, and is as fast as before or faster. New files no longer hold up a search for a moment.
+- Fast Start ends Windows' own Start menu and search window, which wait in memory even when nobody opens them. A switch in the settings keeps them.
+- Fast Search turns off Windows' own search index while it is installed: both did the same work, and Windows' writes to the disk for it. **Remove** turns it on again. An installed service does this with **Update**.
+
+### Fixed
+
+- The memory shown for Fast Search left out a large part of it.
+- Ctrl or Shift with the Windows key or the Start button, and Ctrl+Esc, open Fast Start instead of Windows' own menu.
+
 ## [2.5.4] - 2026-12-29
 
 A clean-up: all apps were gone through line by line. Nothing was taken away.

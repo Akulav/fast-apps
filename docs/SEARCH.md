@@ -24,7 +24,9 @@ Uninstalling Fast Apps removes the service too. The same from a terminal (in the
 .\fast-search.exe remove     # as administrator
 ```
 
-Without any of our programs, in a terminal as administrator: `sc.exe stop AkulavFastSearch`, then `sc.exe delete AkulavFastSearch`. The service is also in Windows' own list (`services.msc`) as "Fast Search".
+**Windows' own index** (the service "Windows Search", `WSearch`) is stopped and turned off when ours is installed or updated, as it would do the same work again and write to the disk for it. **Remove** and the uninstaller turn it on again the way it was before; one that was off already stays off. Without it Windows' own search still works, more slowly, and so does the search inside of files and in Outlook. How it was is noted under `HKEY_LOCAL_MACHINE\SOFTWARE\Akulav\Fast Search`.
+
+Without any of our programs, in a terminal as administrator: `sc.exe stop AkulavFastSearch`, then `sc.exe delete AkulavFastSearch`, and for Windows' own index `sc.exe config WSearch start= delayed-auto`. The service is also in Windows' own list (`services.msc`) as "Fast Search".
 
 ## What can be typed
 
@@ -59,11 +61,13 @@ From a terminal: `fast-search find holiday ext:jpg`, or `find -n 500 …` for mo
 
 Why one long text: the processor reads memory that lies in a row many times faster than memory it has to jump to, so going through all names costs a few milliseconds, and no clever index has to be kept up to date with every change. A match is only a position in that text; the files are in the same order as their names, so the right one is found by stepping ahead from the last match, in larger and larger steps. With common letters, where nearly every name matches, that is four to five times as fast as looking through the whole block of files each time.
 
+**Memory.** A file takes 24 bytes and its name; what only few files have, such as several names or a size over 4 GB, is kept beside that. The lists grow in small steps: by themselves they would double, and one new file would take as much memory as all others together. Folder sizes are let go of ten seconds after the last question. The number the apps show is all the memory the service keeps for itself, whether it is in the RAM at that moment or not.
+
 **A drive can change its nature.** If a drive letter comes back as something else, such as an exFAT drive in the place of an NTFS one, it is followed in the way that fits it now.
 
 **Folder sizes** are added up from the index when they are asked for, and again after something changed. They are the space on the disk: compressed and sparse files count for what they take, hard links once.
 
-Code: `ntfs.rs` (reading the drive), `index.rs` (the names, searching, adding up), `walk.rs` (other drives), `drives.rs` (which drives there are, following changes), `server.rs` (answering), `service.rs` (installing, removing). The messages are in `crates/common/src/search.rs`, the query in `query.rs`.
+Code: `ntfs.rs` (reading the drive), `index.rs` (the names, searching, adding up), `walk.rs` (other drives), `drives.rs` (which drives there are, following changes), `server.rs` (answering), `service.rs` (installing, removing), `indexer.rs` (turning Windows' own index off and on again). The messages are in `crates/common/src/search.rs`, the query in `query.rs`.
 
 ## Privacy and security
 

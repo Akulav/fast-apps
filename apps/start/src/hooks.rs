@@ -14,6 +14,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
+use crate::old::{self, REPLACED};
+
 /// Marks what we send ourselves.
 const OURS: usize = 0xFA57_57A7;
 /// A key that no keyboard has. Pressed together with the Windows key, it makes Windows think of a shortcut.
@@ -23,7 +25,7 @@ const REPEATS: Duration = Duration::from_millis(1300);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Heard {
-    /// The Windows key, alone.
+    /// The Windows key, alone, or Ctrl+Esc.
     Key,
     /// A click on a Start button, which is there.
     Button(RECT),
@@ -93,7 +95,7 @@ thread_local! {
     static TELL: RefCell<Option<Tell>> = const { RefCell::new(None) };
     /// The button that was pressed on Start went to us, so letting it go does too.
     static TAKEN: Cell<bool> = const { Cell::new(false) };
-    /// Esc is held since it opened Fast Task Manager.
+    /// Esc is held since it opened Fast Task Manager or the menu.
     static ESCAPE: Cell<bool> = const { Cell::new(false) };
     static KEYBOARD: Cell<(HHOOK, Option<Instant>)> = const { Cell::new((HHOOK(std::ptr::null_mut()), None)) };
     static MOUSE: Cell<Option<HHOOK>> = const { Cell::new(None) };
@@ -109,6 +111,23 @@ fn tell(what: Heard) {
 
 fn held(key: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(key.0 as i32) < 0 }
+}
+
+/// Do these keys make something else of the Windows key? Windows opens its own menu with one or two of them just the
+/// same, so if ours stands in for it, only all three count: that is the Office key of some keyboards.
+fn another_shortcut(replaced: bool, held: [bool; 3]) -> bool {
+    if replaced { held.iter().all(|h| *h) } else { held.contains(&true) }
+}
+
+fn is_modifier(code: u32) -> bool {
+    let keys = [VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU];
+    keys.iter().any(|k| k.0 as u32 == code)
+}
+
+/// Windows lets the program with the last key or click come to the front, and what we keep for us goes nowhere.
+fn press_nothing() {
+    let inputs = [press(NOTHING, false), press(NOTHING, true)];
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
 }
 
 fn press(key: u16, up: bool) -> INPUT {
@@ -129,6 +148,7 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         return pass();
     }
     let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+    let replaced = REPLACED.load(Relaxed);
     if key.vkCode == VK_ESCAPE.0 as u32 {
         if !down {
             ESCAPE.set(false);
@@ -138,10 +158,18 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             ESCAPE.set(true);
             tell(Heard::Tasks);
             return LRESULT(1);
+        } else if replaced && held(VK_CONTROL) && !held(VK_SHIFT) && !held(VK_MENU) {
+            ESCAPE.set(true);
+            press_nothing();
+            tell(Heard::Key);
+            return LRESULT(1);
         }
     }
+    if replaced && is_modifier(key.vkCode) {
+        return pass(); // Windows doesn't mind them either
+    }
     let windows = key.vkCode == VK_LWIN.0 as u32 || key.vkCode == VK_RWIN.0 as u32;
-    let other = windows && (held(VK_SHIFT) || held(VK_CONTROL) || held(VK_MENU));
+    let other = windows && another_shortcut(replaced, [VK_SHIFT, VK_CONTROL, VK_MENU].map(held));
     if KEYS.with_borrow_mut(|k| k.key(key.vkCode, down, other, Instant::now())) == Next::Open {
         let which = key.vkCode as u16;
         let inputs = [press(NOTHING, false), press(NOTHING, true), press(which, true)];
@@ -214,15 +242,12 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             WM_LBUTTONDOWN => {
                 KEYS.with_borrow_mut(Keys::disturb);
                 let at = unsafe { (*(l.0 as *const MSLLHOOKSTRUCT)).pt };
-                // with a key it is something else: Shift opens Windows' own menu
-                if !held(VK_SHIFT)
-                    && !held(VK_CONTROL)
+                // with a key it opens Windows' own menu, unless there is only ours
+                if (REPLACED.load(Relaxed) || !held(VK_SHIFT) && !held(VK_CONTROL))
                     && let Some(area) = over_start(at)
                 {
                     TAKEN.set(true);
-                    // Windows lets the program with the last key or click come to the front, and this click goes nowhere
-                    let inputs = [press(NOTHING, false), press(NOTHING, true)];
-                    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+                    press_nothing();
                     tell(Heard::Button(area));
                     return LRESULT(1);
                 }
@@ -287,6 +312,7 @@ unsafe extern "system" fn other_window(_: HWINEVENTHOOK, _: u32, window: HWND, _
         tell(Heard::Other);
     }
     renew();
+    old::look_again();
     // some programs fill the screen only a moment after they came to the front
     unsafe { SetTimer(None, 0, 1500, Some(look_again)) };
 }
@@ -318,6 +344,14 @@ pub fn listen(told: impl Fn(Heard) + Send + 'static) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_other_keys() {
+        let (none, ctrl, all) = ([false; 3], [false, true, false], [true; 3]);
+        assert_eq!([none, ctrl, all].map(|h| another_shortcut(false, h)), [false, true, true]);
+        assert_eq!([none, ctrl, all].map(|h| another_shortcut(true, h)), [false, false, true]);
+        assert!(is_modifier(VK_LCONTROL.0 as u32) && !is_modifier(VK_ESCAPE.0 as u32));
+    }
 
     #[test]
     fn only_alone() {
