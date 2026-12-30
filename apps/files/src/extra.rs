@@ -197,7 +197,9 @@ mod tests {
         assert_eq!(folders(&top, "", 2).len(), 2);
         assert_eq!(shortcuts(&[file.clone(), top.join("beta")]).unwrap(), ["alpha.lnk", "beta.lnk"]);
         assert_eq!(shortcuts(std::slice::from_ref(&file)).unwrap(), ["alpha (2).lnk"]);
-        assert_eq!(crate::ops::linked_folder(&top.join("beta.lnk")), Some(top.join("beta")));
+        // Windows may write the path with long names where ours has short ones
+        let linked = crate::ops::linked_folder(&top.join("beta.lnk")).unwrap();
+        assert_eq!(linked.canonicalize().unwrap(), top.join("beta").canonicalize().unwrap());
         std::fs::remove_dir_all(&top).unwrap();
     }
 

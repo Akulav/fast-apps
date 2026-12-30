@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use fast_common::shell;
 use windows::Win32::Foundation::*;
-use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, MOVE_FILE_FLAGS, MoveFileExW};
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, GetLongPathNameW, MOVE_FILE_FLAGS, MoveFileExW};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::{GetClipboardSequenceNumber, RegisterClipboardFormatW};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
@@ -211,14 +211,24 @@ pub fn undo(owner: HWND, undo: &Undo, shown: &Arc<Transfer>) -> std::result::Res
     }
 }
 
+/// A folder by its long names: `C:\Users\Someone` for `C:\Users\SOMEON~1`.
+fn long_name(folder: &Path) -> PathBuf {
+    let mut long = vec![0u16; 32768];
+    let length = unsafe { GetLongPathNameW(&HSTRING::from(folder), Some(&mut long)) } as usize;
+    // 0: it isn't there anymore
+    long.get(..length).filter(|l| !l.is_empty()).map_or_else(|| folder.into(), |l| String::from_utf16_lossy(l).into())
+}
+
 /// Files from the recycle bin to where they were. The same path may have been deleted more than once: the last one is
 /// meant.
 fn restore(owner: HWND, files: &[PathBuf]) -> std::result::Result<Option<Undo>, (String, Undo)> {
     let (mut why, mut left, mut back) = (None, Vec::new(), Vec::new());
     let deleted = crate::bin::list();
     for file in files {
+        // the bin notes long names, whatever the folder was opened by
+        let long = file.parent().zip(file.file_name()).map_or_else(|| file.clone(), |(p, n)| long_name(p).join(n));
         let was =
-            |i: &&crate::listing::Item| i.folder_path.join(&i.name).as_os_str().eq_ignore_ascii_case(file.as_os_str());
+            |i: &&crate::listing::Item| i.folder_path.join(&i.name).as_os_str().eq_ignore_ascii_case(long.as_os_str());
         match deleted.iter().filter(was).max_by_key(|i| i.modified) {
             _ if file.exists() => {
                 why.get_or_insert(format!("{} exists again, so nothing was put over it.", file.display()));
@@ -786,6 +796,7 @@ pub fn full_menu(hwnd: HWND, files: &[PathBuf]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Storage::FileSystem::GetShortPathNameW;
 
     #[test]
     fn lending_from_an_archive() {
@@ -923,6 +934,14 @@ mod tests {
         std::fs::remove_file(folder.join("c.md")).unwrap();
         assert_eq!(undo(&gone).unwrap(), Some(Undo::Restored(vec![folder.join("c.md")])));
         assert_eq!(std::fs::read_to_string(folder.join("c.md")).unwrap(), "c");
+        // the same in a folder that was opened by its short name, if this drive has those
+        let mut short = vec![0u16; 1024];
+        let length = unsafe { GetShortPathNameW(&HSTRING::from(folder.as_path()), Some(&mut short)) } as usize;
+        let short = PathBuf::from(String::from_utf16_lossy(&short[..length]));
+        assert!(long_name(&short).ends_with("New folder"));
+        let gone = go(Op::Delete { files: vec![short.join("c.md")], forever: false }).unwrap();
+        undo(&gone).unwrap();
+        assert!(folder.join("c.md").exists());
         go(Op::NewFile { inside: top.clone(), name: "n.txt".into() });
         assert!(run(HWND::default(), &Op::NewFile { inside: top.clone(), name: "n.txt".into() }, None).is_err());
         go(Op::Delete { files: vec![], forever: false });
