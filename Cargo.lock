@@ -714,7 +714,7 @@ dependencies = [
 
 [[package]]
 name = "fast-documents"
-version = "2.8.1"
+version = "2.8.2"
 dependencies = [
  "cfb",
  "fast-common",
@@ -763,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "fast-leftovers"
-version = "2.8.1"
+version = "2.8.2"
 dependencies = [
  "fast-common",
  "windows",
@@ -810,7 +810,7 @@ dependencies = [
 
 [[package]]
 name = "fast-registry"
-version = "2.8.1"
+version = "2.8.2"
 dependencies = [
  "fast-common",
  "windows",
@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "fast-system-info"
-version = "2.8.1"
+version = "2.8.2"
 dependencies = [
  "fast-common",
  "windows",
@@ -858,7 +858,7 @@ dependencies = [
 
 [[package]]
 name = "fast-taskbar"
-version = "2.8.1"
+version = "2.8.2"
 dependencies = [
  "fast-common",
  "windows",
