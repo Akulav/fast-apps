@@ -16,7 +16,9 @@ use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::InvalidateRect;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VIRTUAL_KEY, VK_NEXT, VK_PRIOR, VK_TAB};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, VIRTUAL_KEY, VK_DOWN, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_TAB, VK_UP,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, DestroyIcon, GetCaretBlinkTime, LR_DEFAULTCOLOR, SPI_GETCLIENTAREAANIMATION, SetTimer,
     SystemParametersInfoW,
@@ -698,7 +700,7 @@ impl Canvas {
         match key {
             VK_PRIOR => self.scroll(-far),
             VK_NEXT => self.scroll(far),
-            VK_TAB => {
+            VK_TAB | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => {
                 self.long.set(Long { follow: true, ..self.long.get() });
                 false
             }

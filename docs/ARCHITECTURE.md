@@ -4,7 +4,7 @@ One Rust workspace: a shared library, the recovery engine and fifteen programs. 
 
 This page explains each part twice: what it does, and why it does it that way. The *why* is what to read before changing something: most of what looks odd in the code is there because the obvious way was slower, or went wrong.
 
-**Contents:** [Decisions](#the-decisions-behind-it) · [What all apps share](#shared) · [Launcher](#the-launcher) · [Files](#fast-files) · [Documents](#fast-documents) · [Disk Space](#fast-disk-space) · [File Recovery](#fast-file-recovery) · [Disk Eraser](#fast-disk-eraser) · [Task Manager](#fast-task-manager) · [System Info](#fast-system-info) · [Start](#fast-start) · [Taskbar](#fast-taskbar) · [Leftovers](#fast-leftovers) · [Registry](#fast-registry) · [Video Viewer](#fast-video-viewer) · [Photo Viewer](#fast-photo-viewer) · [Search](SEARCH.md) · [Checking a change](#checking-a-change)
+**Contents:** [Decisions](#the-decisions-behind-it) · [What all apps share](#shared) · [Launcher](#the-launcher) · [Files](#fast-files) · [Documents](#fast-documents) · [Disk Space](#fast-disk-space) · [File Recovery](#fast-file-recovery) · [Disk Eraser](#fast-disk-eraser) · [Task Manager](#fast-task-manager) · [Settings](#fast-settings) · [Start](#fast-start) · [Taskbar](#fast-taskbar) · [Debloat](#fast-debloat) · [Registry](#fast-registry) · [Video Viewer](#fast-video-viewer) · [Photo Viewer](#fast-photo-viewer) · [Search](SEARCH.md) · [Checking a change](#checking-a-change)
 
 ## The decisions behind it
 
@@ -31,10 +31,10 @@ This page explains each part twice: what it does, and why it does it that way. T
 | [`crates/recovery`](../crates/recovery/src) | | Its engine: reading disks, finding files, copying them |
 | [`apps/eraser`](../apps/eraser/src) | `fast-disk-eraser.exe` | Fast Disk Eraser |
 | [`apps/task-manager`](../apps/task-manager/src) | `fast-task-manager.exe` | Fast Task Manager |
-| [`apps/system-info`](../apps/system-info/src) | `fast-system-info.exe` | Fast System Info |
+| [`apps/settings`](../apps/settings/src) | `fast-settings.exe` | Fast Settings |
 | [`apps/start`](../apps/start/src) | `fast-start.exe` | Fast Start |
 | [`apps/taskbar`](../apps/taskbar/src) | `fast-taskbar.exe` | Fast Taskbar |
-| [`apps/leftovers`](../apps/leftovers/src) | `fast-leftovers.exe` | Fast Leftovers |
+| [`apps/debloat`](../apps/debloat/src) | `fast-debloat.exe` | Fast Debloat |
 | [`apps/registry`](../apps/registry/src) | `fast-registry.exe` | Fast Registry |
 | [`apps/search`](../apps/search/src) | `fast-search.exe` | The index, its service and a command line: [SEARCH.md](SEARCH.md) |
 
@@ -105,7 +105,7 @@ System, Light or Dark, one choice for all apps (`Theme` in the registry). A chan
 
 ### Settings
 
-In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Video Viewer`, `Fast Files`, `Fast Disk Space`, `Fast File Recovery`, `Fast Disk Eraser`, `Fast Task Manager`, `Fast Start`, `Fast Taskbar`, `Fast Leftovers`, `Fast Registry`, `Fast Documents`, `Fast System Info`. The uninstaller removes them, and what is kept in `%LOCALAPPDATA%\Akulav`: what Fast Documents read, searches of Fast File Recovery, and copies of keys that Fast Leftovers and Fast Registry deleted.
+In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Video Viewer`, `Fast Files`, `Fast Disk Space`, `Fast File Recovery`, `Fast Disk Eraser`, `Fast Task Manager`, `Fast Start`, `Fast Taskbar`, `Fast Debloat` (also what was there before each change), `Fast Registry`, `Fast Documents`, `Fast Settings`. The uninstaller removes them, and what is kept in `%LOCALAPPDATA%\Akulav`: what Fast Documents read, searches of Fast File Recovery, and copies of keys that Fast Debloat and Fast Registry deleted, and the names of Windows' settings. Two apps had other names until 2.8 (Fast System Info, Fast Leftovers): `apps::renamed` takes over what they kept, and the setup still calls their components `systeminfo` and `leftovers`, so that an update gives the new ones to whoever had the old.
 
 The simple ones stand in `settings.rs`, once: the app's own settings page and the launcher's show the same entry. A change made in the launcher is announced to all windows (`Event::Settings`); what has no window is started with `--follow`. The launcher needs no app to be open for it, and no app needs the launcher. This saves no memory, as a settings page isn't there before it is opened; it saves looking for it.
 
@@ -270,19 +270,25 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 - The list sorts itself while the mouse rests on it, so a row is lit by where the mouse is, not by which process it was on.
 - There is no driver. Windows gives nobody the processor's temperature without one, and such drivers have been a way in for malware; so that number is read from programs that already have one.
 
-## Fast System Info
+## Fast Settings
 
 | File | What it does |
 | --- | --- |
+| `own.rs` | The settings that are changed right here: a list, and how Windows is asked and told |
+| `catalog.rs` | Where all the others are, and opening them |
+| `find.rs` | The search in all of it |
 | `smbios.rs` | The table in which the firmware describes the PC. No `unsafe` |
-| `devices.rs` | Every device and its driver |
-| `gather.rs` | Everything else Windows knows |
-| `facts.rs` | The lines, and the search in them |
+| `devices.rs`, `gather.rs` | Every device and its driver; everything else Windows knows about the PC |
+| `facts.rs` | The lines about the PC |
 | `main.rs`, `view.rs` | The window |
 
-- **Not through WMI**, which other tools ask: it starts services and takes seconds. The firmware's table, the registry and a few functions of Windows have the same in 70 ms.
-- **People ask in their own words.** Each line also has the other words for it ("motherboard", "gpu", "nic"), and words like "what's my" are left out.
-- It only looks. What says which PC this is, is marked (`private`), so that a copy for others can leave it out.
+- **Windows' own lists say what there is**, so nothing has to be kept up to date here: the one its settings app is searched with (`ImmersiveControlPanel\Settings\AllSystemSettings_*.xml`, with other words people use for each), the folder with all tasks of the Control Panel, and the Control Panel itself. Only the tools are a list of ours, and those that aren't on the PC are left out.
+- **The names are kept in a file.** Windows opens a file for each of 3,000 names, which takes seconds. They are looked up once after each update of Windows, or with another language. What is read back is checked: only plain names of pages are handed to Windows.
+- **A setting is opened where it is** (`page=…&target=…`), the way Windows' own search does it. That is not documented: if it fails, the window says so.
+- **What is changed here is never guessed.** The list reads from Windows whenever it is drawn, and after a change it is read again: if it is not as wanted, the window says so. Only documented functions and values that Windows' own settings write. What is for the whole PC goes through a second process (`--set`) that takes only names and values from the list.
+- **About the PC, not through WMI**, which other tools ask: it starts services and takes seconds. The firmware's table, the registry and a few functions of Windows have the same in 70 ms.
+- **People ask in their own words.** Each line also has the other words for it ("motherboard", "gpu", "nic"), and words like "what's my" are left out. One wrong letter, or a word that is nowhere, counts only if nothing else is found.
+- What says which PC this is, is marked (`private`), so that a copy for others can leave it out.
 
 ## Fast Start
 
@@ -309,21 +315,37 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 | `watch.rs` | A thread that knows the windows, and where Windows' own taskbars are |
 | `bar.rs` | The bar, one for each screen |
 | `own.rs` | Hiding Windows' own taskbars and showing them again |
+| `tray.rs` | The icons of other programs next to the clock |
+| `end.rs` | Ending a program that hangs |
 | `pins.rs`, `status.rs`, `tip.rs` | Pinned apps; volume, network, battery, language; the names above the icons |
 
-- **Windows' own are hidden, not removed.** Explorer keeps the room for them, so other windows end where they did, and the icons next to the clock go on working: the arrow shows the real ones.
+- **Windows' own are hidden, not removed.** Explorer keeps the room for them, so other windows end where they did, and the icons next to the clock go on working.
+- **Those icons** belong to Windows' taskbar, and nothing else can have them. For the arrow's menu, Windows' taskbar is shown *behind* ours, its buttons are read as a screen reader does it (UI Automation), and the chosen one is pressed there. If none can be read, Windows' own taskbar is shown for a moment instead.
+- **End task** never ends Explorer or what Windows can't run without, and looks again that the process is still the same program.
 - **They must come back whatever happens.** A second process (`--guard`) sleeps until the first ends, and shows them. That works even when the first is killed.
 - It lies exactly on Windows' own, so it needs no agreement with Windows about the edge of the screen, which would be left over after a crash.
 - It saves no memory: Explorer's taskbar stays loaded. It is there for looks and calm.
 - It tells Fast Start where its button is with a property on its window (`FastStartButton`).
 
-## Fast Leftovers
+## Fast Debloat
 
 | File | What it does |
 | --- | --- |
-| `scan.rs` | Finds what is left. It only looks |
-| `clean.rs` | Takes away what was ticked, and puts it back |
+| `tweaks.rs` | What can be turned off in Windows, and what that costs: a list |
+| `engine.rs` | Turns these off, and puts them back |
+| `store.rs` | The apps from the store |
+| `scan.rs` | Finds what uninstalled apps left. It only looks |
+| `clean.rs` | Takes away what was ticked there, and puts it back |
 | `main.rs` | The window |
+
+- **Written down first.** What was there before is saved (`Before` in the app's key) and read again before anything changes; if that fails, nothing changes. Turning something off twice keeps the first state.
+- **Putting back looks first.** What something else has changed meanwhile is not ours any more and stays.
+- **An administrator's process does only what the list has** (`--change`): names from `tweaks.rs`, numbers, and "was not there". A whole run asks for permission once. Everything for this user stays in the process without those rights, as an administrator's may belong to somebody else.
+- **The result is read, not assumed.** What didn't change is named.
+- **Nothing that protects the PC is in the list**, and a test looks for that. Nor are tricks that only promise speed.
+- Apps are removed for this user only. Parts that others need (`NEEDED`), frameworks and what belongs to Windows are not shown. When an app last wrote something down tells if it is used.
+
+Leftovers:
 
 - **No list of known apps.** It would be old the day it is made. What is found either names a program that isn't there (*sure*), or belongs to no installed app and hasn't been touched for 90 days (*maybe*).
 - **Nothing is ticked**, and there is no "clean everything": a cleaner that is wrong once has cost more than it ever saved.

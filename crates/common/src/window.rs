@@ -891,8 +891,41 @@ pub fn run_popup<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Ca
     run(options, new)
 }
 
+/// Where a window opens that is only looked at in a test: there it stays, and never takes the keyboard from the program
+/// in front. `FAST_APPS_ASIDE` is its left and top on the screen, as in `-2500,60`.
+fn aside() -> Option<(i32, i32)> {
+    let place = std::env::var("FAST_APPS_ASIDE").ok()?;
+    let (x, y) = place.split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
+/// Shows a window for the first time.
+pub fn show_first(hwnd: HWND, how: SHOW_WINDOW_CMD) {
+    unsafe {
+        let how = match aside() {
+            Some((x, y)) => {
+                let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+                let _ = SetWindowPos(hwnd, None, x, y, 0, 0, flags);
+                SW_SHOWNOACTIVATE
+            }
+            None => how,
+        };
+        let _ = ShowWindow(hwnd, how);
+    }
+}
+
+/// Gives a window of ours the keyboard, as Windows allows it to a program that was just started.
+pub fn activate(hwnd: HWND) {
+    if aside().is_none() {
+        let _ = unsafe { SetForegroundWindow(hwnd) };
+    }
+}
+
 /// Brings a window of ours to the front, also when another program is there and Windows would only blink in the taskbar.
 pub fn to_front(hwnd: HWND) {
+    if aside().is_some() {
+        return;
+    }
     unsafe {
         let _ = SetForegroundWindow(hwnd);
         if GetForegroundWindow() != hwnd {
@@ -1020,7 +1053,7 @@ fn open<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) -> 
             // The graphics card takes longest. Meanwhile Windows opens the window, which nobody sees before it is drawn.
             cloak(hwnd, true);
             let maximized = place.as_ref().is_some_and(was_maximized);
-            let _ = ShowWindow(hwnd, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL });
+            show_first(hwnd, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL });
         }
         let _fonts = crate::canvas::load_fonts();
 
@@ -1051,7 +1084,7 @@ fn open<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) -> 
             }
             with(|r| r.paint());
             cloak(hwnd, false);
-            let _ = SetForegroundWindow(hwnd);
+            activate(hwnd);
         }
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {

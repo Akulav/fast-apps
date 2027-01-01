@@ -71,8 +71,11 @@ pub fn remove(component: &str) -> Result<(), String> {
     if app.exe == apps::RECOVERY.exe {
         delete_kept(app.name, &["ffrscan", "tmp"]); // its searches (`work::notes` there)
     }
-    if [apps::LEFTOVERS.exe, apps::REGISTRY.exe].contains(&app.exe) {
+    if [apps::DEBLOAT.exe, apps::REGISTRY.exe].contains(&app.exe) {
         delete_kept(app.name, &["reg"]); // copies of what it took out of the registry
+    }
+    if app.exe == apps::SETTINGS.exe {
+        delete_kept(app.name, &["txt"]); // the names of Windows' settings
     }
     if app.exe == apps::DOCUMENTS.exe {
         delete_index(app.name);

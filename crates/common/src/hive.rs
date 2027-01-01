@@ -1,5 +1,5 @@
 //! The registry as a tree: reading, changing, and writing down a part of it first, so that everything can be undone.
-//! For Fast Registry and Fast Leftovers. The apps' own settings are in `registry.rs`.
+//! For Fast Registry and Fast Debloat. The apps' own settings are in `registry.rs`.
 //!
 //! What can't be read completely, or leads somewhere else, is an error: it must not be deleted.
 

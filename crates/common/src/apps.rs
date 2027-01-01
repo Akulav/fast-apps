@@ -59,15 +59,15 @@ pub const DOCUMENTS: App = App {
     exe: "fast-documents.exe",
     what: "Finds words in thousands of PDFs and Word documents at once.",
 };
-pub const SYSTEM: App = App {
-    name: "Fast System Info",
-    exe: "fast-system-info.exe",
-    what: "Everything about this PC, found as you type: BIOS, network card, serial numbers.",
+pub const SETTINGS: App = App {
+    name: "Fast Settings",
+    exe: "fast-settings.exe",
+    what: "Every setting of Windows, old and new, found as you type. And everything about this PC.",
 };
-pub const LEFTOVERS: App = App {
-    name: "Fast Leftovers",
-    exe: "fast-leftovers.exe",
-    what: "Finds what uninstalled apps left behind, in folders and in the registry.",
+pub const DEBLOAT: App = App {
+    name: "Fast Debloat",
+    exe: "fast-debloat.exe",
+    what: "Turns off ads and tracking in Windows, and removes apps and what they left behind.",
 };
 pub const REGISTRY: App = App {
     name: "Fast Registry",
@@ -97,5 +97,50 @@ impl App {
 pub fn open_launcher() {
     if !LAUNCHER.start(["--updates"]) {
         crate::shell::open(crate::update::PROJECT);
+    }
+}
+
+/// An app has another name by now: what it kept under the old one goes on under the new one.
+pub fn renamed(old: &str, new: &str) {
+    use crate::hive::{self, Place, USER};
+    let key = |name: &str| Place::new(USER, &format!("Software\\Akulav\\{name}"));
+    // the setup makes the new key, with nothing in it
+    if hive::exists(&key(old)) && hive::read(&key(new)).is_ok_and(|(keys, values)| keys.is_empty() && values.is_empty())
+    {
+        let _ = hive::delete_key(&key(new));
+    }
+    if hive::exists(&key(old)) && !hive::exists(&key(new)) {
+        let _ = hive::rename_key(&key(old), new);
+    }
+    if let Some(ours) = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Akulav"))
+        && ours.join(old).is_dir()
+        && !ours.join(new).exists()
+    {
+        let _ = std::fs::rename(ours.join(old), ours.join(new));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry;
+
+    /// With names no app has.
+    #[test]
+    fn another_name() {
+        let (old, new) = (format!("Test old {}", std::process::id()), format!("Test new {}", std::process::id()));
+        let key = |name: &str| format!("Software\\Akulav\\{name}");
+        registry::write_number(&key(&old), "x", 7);
+        // the setup has made the new one already
+        registry::write_number(&key(&new), "y", 1);
+        registry::delete_value(&key(&new), "y");
+        renamed(&old, &new);
+        assert_eq!((registry::read_number(&key(&new), "x"), registry::read_number(&key(&old), "x")), (Some(7), None));
+        // one that is used already stays as it is
+        registry::write_number(&key(&old), "x", 8);
+        renamed(&old, &new);
+        assert_eq!(registry::read_number(&key(&new), "x"), Some(7));
+        registry::delete_key(&key(&old));
+        registry::delete_key(&key(&new));
     }
 }

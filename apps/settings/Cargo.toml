@@ -1,6 +1,6 @@
 [package]
-name = "fast-system-info"
-description = "Fast System Info - everything about a PC, found as you type. Made by Akulav."
+name = "fast-settings"
+description = "Fast Settings - every setting of Windows, found as you type, and everything about this PC. Made by Akulav."
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
@@ -27,13 +27,20 @@ features = [
   "Win32_Networking_WinSock",
   "Win32_Security",
   "Win32_Storage_FileSystem",
+  "Win32_System_Com",
   "Win32_System_IO",
   "Win32_System_Ioctl",
+  "Win32_System_Ole",
   "Win32_System_Power",
   "Win32_System_Registry",
   "Win32_System_SystemInformation",
   "Win32_System_TpmBaseServices",
+  "Win32_UI_Accessibility",
   "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_Shell_PropertiesSystem",
+  "Win32_UI_WindowsAndMessaging",
 ]
 
 [build-dependencies]

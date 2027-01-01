@@ -17,7 +17,7 @@ No bloat. No telemetry. No ads. No account.
 ![Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/license-source--available-5c6270?style=flat-square)
 
-[Download](#%EF%B8%8F-download) · [Fast Files](#fast-files) · [Fast Search](#fast-search) · [Fast Documents](#fast-documents) · [Fast Disk Space](#fast-disk-space) · [Fast File Recovery](#fast-file-recovery) · [Fast Disk Eraser](#fast-disk-eraser) · [Fast Task Manager](#fast-task-manager) · [Fast System Info](#fast-system-info) · [Fast Start](#fast-start) · [Fast Taskbar](#fast-taskbar) · [Fast Leftovers](#fast-leftovers) · [Fast Registry](#fast-registry) · [Fast Photo Viewer](#fast-photo-viewer) · [Fast Video Viewer](#fast-video-viewer) · [Updates](#-updates-and-privacy) · [Build](#%EF%B8%8F-building-from-source) · [Docs](#-documentation)
+[Download](#%EF%B8%8F-download) · [Fast Files](#fast-files) · [Fast Search](#fast-search) · [Fast Documents](#fast-documents) · [Fast Disk Space](#fast-disk-space) · [Fast File Recovery](#fast-file-recovery) · [Fast Disk Eraser](#fast-disk-eraser) · [Fast Task Manager](#fast-task-manager) · [Fast Settings](#fast-settings) · [Fast Start](#fast-start) · [Fast Taskbar](#fast-taskbar) · [Fast Debloat](#fast-debloat) · [Fast Registry](#fast-registry) · [Fast Photo Viewer](#fast-photo-viewer) · [Fast Video Viewer](#fast-video-viewer) · [Updates](#-updates-and-privacy) · [Build](#%EF%B8%8F-building-from-source) · [Docs](#-documentation)
 
 ### [⬇ Download the latest release](https://github.com/Akulav/fast-apps/releases/latest)
 
@@ -34,10 +34,10 @@ No bloat. No telemetry. No ads. No account.
 | <img src="assets/icons/fast-file-recovery.png" width="40" alt=""> | [**Fast File Recovery**](#fast-file-recovery) | Finds deleted files and brings them back |
 | <img src="assets/icons/fast-disk-eraser.png" width="40" alt=""> | [**Fast Disk Eraser**](#fast-disk-eraser) | Erases files, folders and free space, so that recovery programs find nothing |
 | <img src="assets/icons/fast-task-manager.png" width="40" alt=""> | [**Fast Task Manager**](#fast-task-manager) | What the PC is doing, how warm it gets and how worn its disks are |
-| <img src="assets/icons/fast-system-info.png" width="40" alt=""> | [**Fast System Info**](#fast-system-info) | Everything about the PC, with a search: BIOS version, network card, serial numbers |
+| <img src="assets/icons/fast-settings.png" width="40" alt=""> | [**Fast Settings**](#fast-settings) | Every setting of Windows, old and new, found as you type. And everything about the PC |
 | <img src="assets/icons/fast-start.png" width="40" alt=""> | [**Fast Start**](#fast-start) | A Start menu like it used to be, with a search that knows your apps |
 | <img src="assets/icons/fast-taskbar.png" width="40" alt=""> | [**Fast Taskbar**](#fast-taskbar) | A clean taskbar: your windows, the time, and little else |
-| <img src="assets/icons/fast-leftovers.png" width="40" alt=""> | [**Fast Leftovers**](#fast-leftovers) | Finds what uninstalled apps left in folders and in the registry |
+| <img src="assets/icons/fast-debloat.png" width="40" alt=""> | [**Fast Debloat**](#fast-debloat) | Turns off ads and tracking in Windows, removes unwanted apps and what uninstalled ones left |
 | <img src="assets/icons/fast-registry.png" width="40" alt=""> | [**Fast Registry**](#fast-registry) | A registry explorer with search and undo |
 | <img src="assets/icons/fast-photo-viewer.png" width="40" alt=""> | [**Fast Photo Viewer**](#fast-photo-viewer) | Open a photo and see it. HDR, camera RAW, forty more formats |
 | <img src="assets/icons/fast-video-viewer.png" width="40" alt=""> | [**Fast Video Viewer**](#fast-video-viewer) | Plays videos on the graphics card. HEVC and Dolby Digital built in |
@@ -197,13 +197,16 @@ SSDs and USB sticks decide themselves where they write, so an old copy can stay 
 | **Wear of disks** | How much of an SSD's life is used, what was written in all, hours, errors and warnings. Some of it needs an administrator. |
 | **Startup apps, services** | Turn off what starts with Windows and see where it is. Start, stop and restart services, and choose when they start. |
 
-## Fast System Info
+## Fast Settings
 
-- **Type what you want to know:** *bios version*, *network controller model*, *ram speed*, *resolution*. The answer is the first line, and `Enter` copies it.
-- Windows, the board and its BIOS, processor, each stick of memory, graphics and screens, disks, network cards with their addresses, and every device with its driver. Devices with a problem come first, in plain words.
-- All of it is there in less than a tenth of a second, without an administrator.
-- **To send to somebody:** copy or save everything, if you like without names, addresses and serial numbers.
-- In a terminal: `fast-system-info --text bios version`.
+- **Type what you want to change:** *dark mode*, *mouse speed*, *proxy*, *environment variables*. Around 1,400 settings are searched with every letter, in about a millisecond: those of Windows' settings app, of the old Control Panel, and of tools that neither of them mentions. A letter wrong is fine.
+- **About sixty are changed right here**, without opening anything: the look, the taskbar, Explorer, mouse, keyboard, snapping, power and games. What is shown is always what Windows says at that moment.
+- **The others open exactly where they are** in Windows. Windows lets no other program change them safely.
+- **This PC:** Windows, the board and its BIOS, processor, each stick of memory, graphics and screens, disks, network cards, and every device with its driver. The same search finds it: *bios version*, *ram speed*. `Enter` copies the answer.
+- **To send to somebody:** copy or save everything about the PC, if you like without names, addresses and serial numbers.
+- In a terminal: `fast-settings --text bios version`.
+
+The first start after an update of Windows takes some seconds until all of Windows' settings are in the list.
 
 ## Fast Start
 
@@ -223,19 +226,19 @@ While a program that runs as administrator is in front, Windows keeps the key fo
 Start, your pinned apps, the open windows, and on the right the network, the volume and the clock. On every screen. It is **off until you turn it on**.
 
 - Windows' own taskbar is only hidden, not changed. Turn this off, end it or let it crash, and Windows' own is back.
-- A click opens, brings to front or minimizes. A right click pins and closes. The mouse wheel over the volume changes it.
-- **The arrow** shows Windows' own taskbar for a moment, for the icons next to the clock.
+- A click opens, brings to front or minimizes. A right click pins, closes, and ends a program that hangs (**End task**). The mouse wheel over the volume changes it.
+- **The arrow** lists the icons that other programs have next to the clock. A click or a right click on one does what it does in Windows' own taskbar.
 - What it doesn't have: numbers and progress on the icons, previews of windows, and the lists of recent files behind them. It doesn't save memory either, as Explorer keeps its own taskbar loaded.
 
-## Fast Leftovers
+## Fast Debloat
 
-Finds what apps left behind when they were uninstalled: entries in the list of apps, shortcuts and startup entries that lead nowhere, folders nobody has used for months, and keys in the registry.
+- **Windows:** ads and suggestions, what Windows sends and remembers, Copilot and AI, and what runs in the background for nobody. Each says in plain words what you lose, and what is off already is shown as such.
+- **Apps** from the store that you didn't ask for. One that was used in the last month is never recommended.
+- **Leftovers** of uninstalled apps: entries in the list of apps, shortcuts and startup entries that lead nowhere, folders nobody has used for months, and keys in the registry. *Sure* is what names a program that isn't there any more, *maybe* is what only looks forgotten. Folders that may hold saved games say so.
+- **It only suggests.** Nothing is ticked before you do it. One button ticks what nobody misses.
+- **Put back** undoes it: every switch to what it was before, not to what Windows comes with. Removed apps come back from Windows or the store, without what they had kept. Files are in the recycle bin, and registry keys are saved first.
 
-- **It only suggests.** *Sure* is what names a program that isn't there any more, *maybe* is what only looks forgotten. Nothing is ticked before you do it.
-- **Everything can come back.** Folders and shortcuts go to the recycle bin. Keys are saved as a file first, and **Put back** reads it again.
-- Folders that may hold saved games say so.
-
-Don't expect a faster PC from it: leftovers cost space and order, hardly any speed.
+It leaves alone what protects the PC: Defender, updates, the firewall and Windows' questions for permission. And it has none of the tricks that only promise speed. Expect a calmer Windows with less in the background, not a faster processor.
 
 ## Fast Registry
 

@@ -3,10 +3,12 @@
 #![windows_subsystem = "windows"]
 
 mod bar;
+mod end;
 mod own;
 mod pins;
 mod status;
 mod tip;
+mod tray;
 mod watch;
 
 use fast_common::canvas::{Canvas, Image};
@@ -139,8 +141,8 @@ impl App for Settings {
                 p.card(
                     "Good to know",
                     "Right-click an app to pin it, or to close its windows. A click with the middle button opens another \
-                     one. The wheel over the loudspeaker changes the volume. The small arrow shows Windows’ own taskbar for a \
-                     moment, with the icons that other programs have there.",
+                     one. The wheel over the loudspeaker changes the volume. The small arrow lists the icons \
+                     that other programs have next to the clock: click one, or right-click it for its own menu.",
                     0.0,
                 )?;
             }

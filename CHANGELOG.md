@@ -4,6 +4,20 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.9.0] - 2027-01-01
+
+### Added
+
+- **Fast Settings**: every setting of Windows in one window, found as you type: those of Windows' settings app, of the old Control Panel, and of tools that neither of them mentions. About sixty are changed right there, the others open exactly where they are. Fast System Info is a part of it now, with everything it could do.
+- **Fast Debloat**: turns off ads, suggestions, tracking, AI and what runs in the background for nobody, and removes unwanted apps from the store. It says what you lose, recommends only what nobody misses, and puts everything back as it was. Fast Leftovers is a part of it now, with everything it could do.
+- Fast Taskbar: **End task** in the right-click menu of an app.
+
+### Changed
+
+- The launcher shows the apps as a grid of icons, like a phone.
+- Fast Taskbar: the arrow opens a list of other programs' icons next to the clock, instead of showing Windows' own taskbar for a moment. A click and a right click on them work as they do there.
+- Fast System Info and Fast Leftovers are no longer apps of their own. An update puts the new ones in their place and takes over their settings.
+
 ## [2.8.2] - 2026-12-31
 
 ### Changed

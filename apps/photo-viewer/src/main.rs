@@ -1551,7 +1551,7 @@ fn start() -> windows::core::Result<()> {
         if preferences.full_screen && path.is_some() && !report_time && !browse {
             toggle_fullscreen(hwnd);
         }
-        let _ = ShowWindow(
+        window::show_first(
             hwnd,
             if window::is_full_screen() {
                 SW_SHOW
@@ -1561,7 +1561,7 @@ fn start() -> windows::core::Result<()> {
                 SW_SHOWNORMAL
             },
         );
-        let _ = SetForegroundWindow(hwnd);
+        window::activate(hwnd);
         let _ = UpdateWindow(hwnd);
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {

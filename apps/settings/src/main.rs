@@ -1,10 +1,15 @@
-//! Fast System Info: everything about the PC, found as you type. `gather.rs`, `devices.rs` and `smbios.rs` find it out,
-//! `facts.rs` searches in it. This file and `view.rs` are the window. It only looks, and changes nothing.
+//! Fast Settings: every setting of Windows and everything about the PC, found as you type. `own.rs` has the settings that
+//! are changed right here, `catalog.rs` knows where all others are, and opens them. `gather.rs`, `devices.rs` and
+//! `smbios.rs` find out about the PC, which only looks, and `facts.rs` is what they found. `find.rs` is the search in all
+//! of it. This file and `view.rs` are the window.
 #![windows_subsystem = "windows"]
 
+mod catalog;
 mod devices;
 mod facts;
+mod find;
 mod gather;
+mod own;
 mod smbios;
 mod view;
 
@@ -20,19 +25,46 @@ use fast_common::{apps, dialog, shell, update};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::Result;
 
+use catalog::{Entry, Opens};
 use facts::{Fact, Section};
+use find::{Care, Question};
+use own::Kind;
 
-const KEY: &str = "Software\\Akulav\\Fast System Info";
+const KEY: &str = "Software\\Akulav\\Fast Settings";
 const NOTICE: usize = 1;
 
 /// What is shown in the middle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Page {
-    /// What is asked for most.
+    /// What is changed right here.
+    Own,
+    /// The pages of Windows' settings app.
+    Windows,
+    /// One of them, by its number in `System::pages`.
+    Group(usize),
+    Panel,
+    Tools,
+    /// About the PC: what is asked for most.
     Top,
     Section(Section),
     Settings,
     About,
+}
+
+impl Page {
+    /// The pages about the PC have a side bar of their own.
+    fn about_pc(self) -> bool {
+        matches!(self, Page::Top | Page::Section(_))
+    }
+
+    /// Where the arrow leads, if there is one.
+    fn back(self) -> Option<Page> {
+        match self {
+            Page::Group(_) => Some(Page::Windows),
+            Page::Top | Page::Section(_) => Some(Page::Own),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,15 +91,29 @@ enum Command {
     All(bool),
     Save(bool),
     Again,
+    /// Sets one of `own::ALL` to a value.
+    Set(usize, u32),
     Edit(VIRTUAL_KEY),
 }
 
 enum Message {
     Facts(Vec<Fact>),
+    Entries(Vec<Entry>, Source),
+    /// One of `own::ALL` was changed: its number, and if it is as wanted.
+    Changed(usize, bool),
     Chose(Command),
     Told(String),
     SaveTo(PathBuf, bool),
     Update(update::State),
+}
+
+/// Where settings come from. Each is looked for by itself, and is there as soon as it is found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Source {
+    Own,
+    Tools,
+    Panel,
+    Windows,
 }
 
 /// A line of the list.
@@ -75,12 +121,20 @@ enum Message {
 enum Row {
     Head(String),
     Fact(usize),
+    /// The source, and its number there.
+    Entry(Source, usize),
+    /// A page of Windows' settings app.
+    Page(usize),
 }
 
 type Context<'a> = &'a Cx<Message>;
 
 struct System {
     facts: Vec<Fact>,
+    /// For each source; None while it is looked for.
+    entries: [Option<Vec<Entry>>; 4],
+    /// The pages of Windows' settings app and how many settings are on them.
+    pages: Vec<(String, usize)>,
     words: Field,
     page: Page,
     rows: Vec<Row>,
@@ -101,11 +155,16 @@ struct System {
 impl System {
     fn new(cx: Context, canvas: &Canvas, words: String) -> Self {
         cx.poster.run(|| Message::Facts(gather::all()));
+        cx.poster.run(|| Message::Entries(catalog::panel(), Source::Panel));
+        cx.poster.run(|| Message::Entries(catalog::windows(), Source::Windows));
         cx.poster.run(|| Message::Update(update::soon()));
-        System {
+        let mut new = System {
             facts: Vec::new(),
+            // these two are known at once
+            entries: [Some(catalog::own()), Some(catalog::tools()), None, None],
+            pages: Vec::new(),
             words: Field::new(&words),
-            page: Page::Top,
+            page: Page::Own,
             rows: Vec::new(),
             marked: None,
             scroll: 0,
@@ -115,10 +174,16 @@ impl System {
             line: Line::default(),
             spots: Vec::new(),
             hot: None,
-            icon: canvas.icon(include_bytes!("../../../assets/icons/fast-system-info.ico")),
+            icon: canvas.icon(include_bytes!("../../../assets/icons/fast-settings.ico")),
             notice: None,
             notice_area: Rect::default(),
-        }
+        };
+        new.fill();
+        new
+    }
+
+    fn list(&self, source: Source) -> &[Entry] {
+        self.entries[source as usize].as_deref().unwrap_or_default()
     }
 
     fn searching(&self) -> bool {
@@ -130,7 +195,7 @@ impl System {
         (self.marked, self.scroll) = (None, 0);
         self.rows.clear();
         if self.searching() {
-            self.rows.extend(facts::find(&self.facts, &self.words.text()).into_iter().map(Row::Fact));
+            self.rows = self.search();
             self.marked = (!self.rows.is_empty()).then_some(0);
             return;
         }
@@ -148,25 +213,122 @@ impl System {
                     self.rows.push(Row::Fact(i));
                 }
             }
+            Page::Own => self.fill_by_place(Source::Own),
+            Page::Panel => self.fill_by_place(Source::Panel),
+            Page::Tools => self.fill_by_place(Source::Tools),
+            Page::Windows => self.rows.extend((0..self.pages.len()).map(Row::Page)),
+            Page::Group(page) => {
+                let Some((name, _)) = self.pages.get(page).cloned() else { return };
+                let all = self.list(Source::Windows).iter().enumerate();
+                let rows = all.filter(|e| e.1.place == name).map(|e| Row::Entry(Source::Windows, e.0));
+                let rows: Vec<Row> = [Row::Head(name.clone())].into_iter().chain(rows).collect();
+                self.rows = rows;
+            }
             Page::Settings | Page::About => {}
+        }
+    }
+
+    fn fill_by_place(&mut self, source: Source) {
+        let (mut rows, mut last) = (Vec::new(), None);
+        for (at, entry) in self.list(source).iter().enumerate() {
+            if last != Some(&entry.place) {
+                rows.push(Row::Head(entry.place.clone()));
+                last = Some(&entry.place);
+            }
+            rows.push(Row::Entry(source, at));
+        }
+        self.rows = rows;
+    }
+
+    /// Everything that fits what was typed, the best first. Words with a letter wrong, or only some of the words, count
+    /// when there is nothing else.
+    fn search(&self) -> Vec<Row> {
+        for care in [Care::Exact, Care::Typos, Care::Some] {
+            let Some(question) = Question::new(&self.words.text(), care) else { break };
+            let mut found: Vec<(u32, usize, Row)> = Vec::new();
+            for source in [Source::Own, Source::Tools, Source::Panel, Source::Windows] {
+                let list = self.list(source).iter().enumerate();
+                found.extend(
+                    list.filter_map(|(at, e)| Some((e.score(&question)?, e.name.len(), Row::Entry(source, at)))),
+                );
+            }
+            found.extend(facts::scored(&self.facts, &question).map(|(score, at)| (score, 0, Row::Fact(at))));
+            if !found.is_empty() {
+                // the Control Panel names some windows two or three times, and a tool may be the same
+                let mut names = std::collections::HashSet::new();
+                found.retain(|(.., row)| match row {
+                    Row::Entry(source @ (Source::Panel | Source::Tools), at) => {
+                        names.insert(self.list(*source)[*at].name.to_lowercase())
+                    }
+                    _ => true,
+                });
+                // of two that fit as well, the one with the shorter name says it better
+                found.sort_by_key(|(score, long, _)| (std::cmp::Reverse(*score), *long));
+                return found.into_iter().map(|f| f.2).collect();
+            }
+        }
+        Vec::new()
+    }
+
+    fn entry(&self, row: usize) -> Option<&Entry> {
+        match self.rows.get(row)? {
+            Row::Entry(source, at) => self.list(*source).get(*at),
+            _ => None,
+        }
+    }
+
+    /// Can this line be marked?
+    fn is_head(&self, row: usize) -> bool {
+        matches!(self.rows.get(row), None | Some(Row::Head(_)))
+    }
+
+    /// What a click on a line does.
+    fn act(&mut self, cx: Context, row: usize) {
+        self.marked = Some(row);
+        if let Some(Row::Page(page)) = self.rows.get(row) {
+            return self.press(cx, Hit::Page(Page::Group(*page)));
+        }
+        if self.fact(row).is_some() {
+            return;
+        }
+        let Some(entry) = self.entry(row) else { return };
+        let (Opens::Own(at), Some(own)) = (&entry.opens, entry.own()) else {
+            let (opens, name) = (entry.opens.clone(), entry.name.clone());
+            return cx.poster.run(move || {
+                Message::Told(match catalog::open(&opens) {
+                    true => format!("Opened in Windows: {name}"),
+                    false => format!("Windows could not open this: {name}"),
+                })
+            });
+        };
+        let (at, now) = (*at, own.read());
+        match own.kind {
+            Kind::Switch(on, off) => self.chose(cx, Command::Set(at, if now == Some(on) { off } else { on })),
+            Kind::Pick(all) => {
+                let item = |(value, words): &(u32, &str)| {
+                    let item = Item::new(*words, Command::Set(at, *value));
+                    if now == Some(*value) { item.symbol("\u{E73E}") } else { item }
+                };
+                self.menu(cx, all.iter().map(item).collect());
+            }
         }
     }
 
     fn fact(&self, row: usize) -> Option<&Fact> {
         match self.rows.get(row)? {
             Row::Fact(i) => self.facts.get(*i),
-            Row::Head(_) => None,
+            _ => None,
         }
     }
 
-    /// Marks the next line in a direction that has something to copy.
+    /// Marks the next line in a direction that is no heading.
     fn step(&mut self, by: isize) {
         let mut at = self.marked.map_or(if by > 0 { -1 } else { self.rows.len() as isize }, |m| m as isize);
         let end = self.rows.len() as isize;
         let mut left = by.abs();
         while left > 0 {
             let mut next = at + by.signum();
-            while (0..end).contains(&next) && self.fact(next as usize).is_none() {
+            while (0..end).contains(&next) && self.is_head(next as usize) {
                 next += by.signum();
             }
             if !(0..end).contains(&next) {
@@ -180,7 +342,7 @@ impl System {
         let at = at as usize;
         self.marked = Some(at);
         // the head of the group stays in sight
-        let top = if at > 0 && self.fact(at - 1).is_none() { at - 1 } else { at };
+        let top = if at > 0 && self.is_head(at - 1) { at - 1 } else { at };
         self.scroll = self.scroll.min(top).max((at + 1).saturating_sub(self.fit));
     }
 
@@ -221,6 +383,7 @@ impl System {
                 });
             }
             Command::Again => cx.poster.run(|| Message::Facts(gather::all())),
+            Command::Set(at, value) => cx.poster.run(move || Message::Changed(at, own::ALL[at].write(value))),
             Command::Edit(code) => {
                 if self.words.edit(code) == Edited::Text {
                     self.fill();
@@ -253,7 +416,7 @@ impl System {
     fn right_click(&mut self, cx: Context) {
         match self.hot {
             Some(Hit::Words) => self.menu(cx, self.words.menu(Command::Edit)),
-            Some(Hit::Row(row) | Hit::Copy(row)) => {
+            Some(Hit::Row(row) | Hit::Copy(row)) if self.fact(row).is_some() => {
                 self.marked = Some(row);
                 let mut items = vec![
                     Item::new("Copy\tEnter", Command::Value(row)),
@@ -281,7 +444,7 @@ impl System {
                 self.words = Field::default();
                 self.fill();
             }
-            Hit::Row(row) => self.marked = Some(row),
+            Hit::Row(row) => self.act(cx, row),
             Hit::Copy(row) => {
                 self.marked = Some(row);
                 self.chose(cx, Command::Value(row));
@@ -309,8 +472,35 @@ impl System {
                 self.facts = facts;
                 self.fill();
                 if again {
-                    (self.marked, self.scroll) = (marked.filter(|m| self.fact(*m).is_some()), scroll);
+                    (self.marked, self.scroll) = (marked.filter(|m| !self.is_head(*m)), scroll);
                 }
+            }
+            Message::Entries(entries, source) => {
+                if source == Source::Windows {
+                    self.pages.clear();
+                    for entry in &entries {
+                        match self.pages.last_mut().filter(|p| p.0 == entry.place) {
+                            Some(page) => page.1 += 1,
+                            None => self.pages.push((entry.place.clone(), 1)),
+                        }
+                    }
+                }
+                self.entries[source as usize] = Some(entries);
+                let scroll = self.scroll;
+                self.fill();
+                self.scroll = scroll;
+            }
+            Message::Changed(at, done) => {
+                let own = &own::ALL[at];
+                let now = own.read().map(|v| own.words_for(v)).unwrap_or_default();
+                let note = if own.note.is_empty() { String::new() } else { format!(" ({})", own.note) };
+                self.notify(
+                    cx,
+                    match done {
+                        true => format!("{}: {now}{note}", own.name),
+                        false => format!("Windows did not change it. {}: {now}", own.name),
+                    },
+                );
             }
             Message::Chose(command) => self.chose(cx, command),
             Message::Told(words) => self.notify(cx, words),
@@ -335,7 +525,8 @@ impl System {
     fn key(&mut self, cx: Context, key: Key) {
         match key.code {
             VK_ESCAPE if self.searching() => self.press(cx, Hit::Clear),
-            VK_ESCAPE if self.page != Page::Top => self.press(cx, Hit::Page(Page::Top)),
+            VK_ESCAPE if self.page.back().is_some() => self.back(cx),
+            VK_ESCAPE if self.page != Page::Own => self.press(cx, Hit::Page(Page::Own)),
             VK_ESCAPE => cx.close(),
             VK_F5 => self.chose(cx, Command::Again),
             VK_F | VK_L if key.ctrl => self.words.select_all(),
@@ -349,10 +540,11 @@ impl System {
                 (_, Some(hit @ (Hit::Page(_) | Hit::Theme(_) | Hit::More | Hit::Launcher | Hit::Project))) => {
                     self.press(cx, hit)
                 }
-                (Some(row), _) => self.chose(cx, Command::Value(row)),
+                (Some(row), _) if self.fact(row).is_some() => self.chose(cx, Command::Value(row)),
+                (Some(row), _) => self.act(cx, row),
                 _ => {}
             },
-            VK_C if key.ctrl && self.marked.is_some() && !self.words.has_selection() => {
+            VK_C if key.ctrl && self.marked.is_some_and(|m| self.fact(m).is_some()) && !self.words.has_selection() => {
                 if let Some(row) = self.marked {
                     self.chose(cx, Command::Value(row));
                 }
@@ -364,6 +556,18 @@ impl System {
             }
         }
         cx.redraw();
+    }
+
+    fn back(&mut self, cx: Context) {
+        if let Some(page) = self.page.back() {
+            let from = self.page;
+            self.press(cx, Hit::Page(page));
+            if let Page::Group(at) = from {
+                // the page one comes from is in sight again
+                self.marked = Some(at);
+                self.scroll = at.saturating_sub(self.fit / 2);
+            }
+        }
     }
 
     fn dragged(&mut self, cx: Context, x: f32, y: f32) -> bool {
@@ -431,7 +635,9 @@ impl App for System {
                     cx.capture();
                 }
                 self.press(cx, hit);
-                if let (Hit::Row(row), true) = (hit, double) {
+                if let (Hit::Row(row), true) = (hit, double)
+                    && self.fact(row).is_some()
+                {
                     self.chose(cx, Command::Value(row));
                 }
             }
@@ -445,6 +651,15 @@ impl App for System {
                 self.line.let_go();
                 self.words.let_go();
             }
+            Event::Down { button: Button::Back, .. } => {
+                if self.searching() {
+                    self.press(cx, Hit::Clear);
+                } else {
+                    self.back(cx);
+                }
+            }
+            // something else may have changed what is shown
+            Event::Active(true) => cx.redraw(),
             Event::Up { button: Button::Right, x, y } => {
                 self.hot = page::hit(&self.spots, x, y);
                 self.right_click(cx);
@@ -470,21 +685,37 @@ impl App for System {
 
 fn main() {
     let words: Vec<String> = std::env::args().skip(1).collect();
+    if let [switch, id, value] = &words[..]
+        && switch == "--set"
+    {
+        std::process::exit(own::obey(id, value));
+    }
     if let [switch, question @ ..] = &words[..]
         && switch == "--text"
     {
-        // for a terminal: everything, or what fits the words
+        // for a terminal: everything about the PC, or whatever fits the words, and how long that took
         let begun = std::time::Instant::now();
-        let all = gather::all();
-        let took = begun.elapsed();
+        let facts = gather::all();
         if question.is_empty() {
-            println!("{}\nin {took:.1?}", facts::as_text(all.iter(), true));
+            println!("{}\nin {:.1?}", facts::as_text(facts.iter(), true), begun.elapsed());
+            return;
         }
-        for at in facts::find(&all, &question.join(" ")) {
-            println!("{} › {}: {}", all[at].group, all[at].name, all[at].value);
-        }
+        let entries = [catalog::own(), catalog::tools(), catalog::panel(), catalog::windows()].concat();
+        let (read, begun) = (begun.elapsed(), std::time::Instant::now());
+        let Some(question) = Question::new(&question.join(" "), Care::Exact) else { return };
+        let mut found: Vec<(u32, String)> = Vec::new();
+        found.extend(entries.iter().filter_map(|e| Some((e.score(&question)?, format!("{} › {}", e.place, e.name)))));
+        found.extend(
+            facts::scored(&facts, &question)
+                .map(|(score, at)| (score, format!("{} › {}: {}", facts[at].group, facts[at].name, facts[at].value))),
+        );
+        let took = begun.elapsed();
+        found.sort_by_key(|f| std::cmp::Reverse(f.0));
+        found.iter().for_each(|(score, line)| println!("{score:4} {line}"));
+        println!("{} settings and {} facts, read in {read:.1?}, searched in {took:.1?}", entries.len(), facts.len());
         return;
     }
-    let options = Options { name: "Fast System Info", key: KEY, size: (1040, 740), smallest: (760, 540), video: false };
+    apps::renamed("Fast System Info", "Fast Settings");
+    let options = Options { name: "Fast Settings", key: KEY, size: (1040, 740), smallest: (760, 540), video: false };
     window::run(options, |cx, canvas| System::new(cx, canvas, words.join(" ")))
 }

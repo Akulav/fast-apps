@@ -10,8 +10,8 @@ use fast_common::canvas::{Align, Canvas, Image, rect};
 use fast_common::page::{self, Page, Spot, TabItem};
 use fast_common::theme::Choice;
 use fast_common::update::{self, State};
-use fast_common::window::{self, App, Button, Cx, Event, Key, Options, TITLE};
-use fast_common::{VERSION, apps, explorer, service, settings, shell};
+use fast_common::window::{self, App, Button, Cx, Event, Item, Key, Options, TITLE};
+use fast_common::{VERSION, apps, explorer, menu, service, settings, shell};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::Result;
 
@@ -29,10 +29,10 @@ const APPS: [(apps::App, &str, &[u8]); 13] = [
     (apps::RECOVERY, "recovery", include_bytes!("../../../assets/icons/fast-file-recovery.ico")),
     (apps::ERASER, "eraser", include_bytes!("../../../assets/icons/fast-disk-eraser.ico")),
     (apps::TASKS, "tasks", include_bytes!("../../../assets/icons/fast-task-manager.ico")),
-    (apps::SYSTEM, "systeminfo", include_bytes!("../../../assets/icons/fast-system-info.ico")),
+    (apps::SETTINGS, "systeminfo", include_bytes!("../../../assets/icons/fast-settings.ico")),
     (apps::START, "start", include_bytes!("../../../assets/icons/fast-start.ico")),
     (apps::TASKBAR, "taskbar", include_bytes!("../../../assets/icons/fast-taskbar.ico")),
-    (apps::LEFTOVERS, "leftovers", include_bytes!("../../../assets/icons/fast-leftovers.ico")),
+    (apps::DEBLOAT, "leftovers", include_bytes!("../../../assets/icons/fast-debloat.ico")),
     (apps::REGISTRY, "registry", include_bytes!("../../../assets/icons/fast-registry.ico")),
 ];
 /// Where Fast Files stands in that list.
@@ -61,6 +61,10 @@ const TABS: [(Tab, &str, &str); 5] = [
 enum Action {
     Tab(Tab),
     Start(usize),
+    /// Searches files, or shows how to set that up.
+    OpenSearch,
+    /// The page with an app's settings.
+    AppSettings(usize),
     /// Install a part that is missing.
     Get(&'static str),
     /// Asks before `Remove`.
@@ -73,7 +77,6 @@ enum Action {
     Automatic,
     PhotoSettings,
     ReplaceExplorer,
-    FindFiles,
     TrayIcon,
     Theme(Choice),
     /// Shows the settings of an app, or those for all of them.
@@ -86,7 +89,23 @@ enum Action {
     Launcher,
 }
 
+/// An app on the first page.
+struct Tile<'a> {
+    app: &'static apps::App,
+    component: &'static str,
+    here: bool,
+    icon: Option<&'a Image>,
+    action: Action,
+}
+
+/// They are all fast: only what tells them apart.
+fn short(app: &apps::App) -> &'static str {
+    app.name.strip_prefix("Fast ").unwrap_or(app.name)
+}
+
 enum Message {
+    /// From a menu.
+    Chose(Action),
     Service(service::State),
     Removed(&'static str, std::result::Result<(), String>),
     ServiceDone(std::result::Result<(), String>),
@@ -119,6 +138,8 @@ struct Launcher {
     /// The part to install with the download that is running.
     adding: Option<&'static str>,
     notice: Option<String>,
+    /// How many icons stand next to each other.
+    columns: usize,
 }
 
 type Context<'a> = &'a Cx<Message>;
@@ -151,6 +172,7 @@ impl Launcher {
             update: State::Checking,
             adding: None,
             notice: None,
+            columns: 1,
         };
         app.look();
         // on the page about updates the answer should be a fresh one
@@ -212,6 +234,13 @@ impl Launcher {
                     self.notify(cx, format!("{} did not start.", APPS[app].0.name));
                 }
             }
+            Action::OpenSearch => {
+                let on = matches!(self.service, service::State::Running(_));
+                if !(on && self.installed[FILES] && apps::FILES.start(["--search"])) {
+                    (self.tab, self.hot) = (Tab::Search, None);
+                }
+            }
+            Action::AppSettings(app) => (self.tab, self.settings, self.hot) = (Tab::Settings, Some(app), None),
             Action::Get(component) => {
                 // with an update waiting, both at once
                 let version = match &self.update {
@@ -258,7 +287,6 @@ impl Launcher {
                 let on = self.tray;
                 std::thread::spawn(move || tray::set_wanted(on));
             }
-            Action::FindFiles => drop(apps::FILES.start(["--search"])),
             Action::Theme(choice) => cx.later(move |_| choice.save()),
             Action::Service(job) => {
                 if !std::mem::replace(&mut self.service_busy, true) {
@@ -289,6 +317,12 @@ impl Launcher {
                     self.press(cx, action);
                 }
             }
+            VK_RIGHT | VK_LEFT | VK_UP | VK_DOWN
+                if self.tab == Tab::Apps
+                    && (self.neighbour(key.code).is_some() || matches!(key.code, VK_LEFT | VK_RIGHT)) =>
+            {
+                self.hot = self.neighbour(key.code).or(self.hot);
+            }
             VK_DOWN => self.press(cx, Action::Tab(TABS[(at + 1) % TABS.len()].0)),
             VK_UP => self.press(cx, Action::Tab(TABS[(at + TABS.len() - 1) % TABS.len()].0)),
             VK_F5 => self.press(cx, Action::Check),
@@ -313,6 +347,7 @@ impl Launcher {
 
     fn receive(&mut self, cx: Context, message: Message) {
         match message {
+            Message::Chose(action) => self.press(cx, action),
             Message::Service(state) => {
                 if self.service == state {
                     return;
@@ -357,69 +392,107 @@ impl Launcher {
 
     // ---- drawing ----
 
-    /// An app: its icon, what it does, a button, and one to take it off this PC.
-    fn app_card(
-        &self,
-        p: &mut Page<Action>,
-        icon: Option<&Image>,
-        (app, component, here): (&apps::App, &'static str, bool),
-        height: f32,
-        button: (&str, bool, Action),
-    ) -> Result<()> {
-        let (c, t) = (p.canvas, p.canvas.theme);
-        let d = c.dpi;
-        let area = rect(p.left, p.y, p.right, p.y + height);
-        let middle = (area.top + area.bottom) / 2.0;
-        c.round_box(area, 14.0, t.surface, 1.0);
-        if let Some(icon) = icon {
-            // smaller where the cards are low
-            let half = (height / 2.0 - 6.0 * d).min(28.0 * d).round();
-            let x = area.left + 44.0 * d;
-            c.draw_image(icon, rect(x - half, middle - half, x + half, middle + half), 1.0);
+    /// All apps in the order they are shown, with what a click on them does.
+    fn tiles(&self) -> Vec<Tile<'_>> {
+        let app = |(i, (app, component, _)): (usize, &'static (apps::App, &'static str, &[u8]))| {
+            let here = self.installed[i];
+            let action = if here { Action::Start(i) } else { Action::Get(component) };
+            Tile { app, component, here, icon: self.icons[i].as_ref(), action }
+        };
+        let action = if self.has_search { Action::OpenSearch } else { Action::Get(SEARCH_COMPONENT) };
+        let (here, icon) = (self.has_search, self.search_icon.as_ref());
+        let search = Tile { app: &apps::SEARCH, component: SEARCH_COMPONENT, here, icon, action };
+        APPS.iter().enumerate().map(app).chain([search]).collect()
+    }
+
+    /// The apps as icons with their names, like on a phone. What the one under the mouse does stands below them.
+    fn paint_apps(&mut self, p: &mut Page<Action>) -> Result<()> {
+        let (c, d, t) = (p.canvas, p.canvas.dpi, p.canvas.theme);
+        if let Some((component, going)) = self.removing {
+            let tiles = self.tiles();
+            let name = tiles.iter().find(|i| i.component == component).map_or("", |i| i.app.name);
+            let buttons = [("Remove", true, Action::Remove(component)), ("Keep", false, Action::Keep)];
+            let (title, buttons) = if going {
+                (format!("Removing {name}…"), &[][..])
+            } else {
+                (format!("Remove {name}?"), &buttons[..])
+            };
+            p.card_buttons(&title, "With its settings and shortcuts. Your own files stay.", buttons)?;
         }
-        let (mut buttons, mut what) = (vec![button], app.what);
-        match self.removing {
-            Some((asked, going)) if asked == component => {
-                buttons = vec![("Remove", true, Action::Remove(component)), ("Keep", false, Action::Keep)];
-                what = "Take it off this PC, with its settings and shortcuts? Your own files stay.";
-                if going {
-                    (buttons, what) = (Vec::new(), "Removing…");
-                }
+        let tiles = self.tiles();
+        let words = match tiles.iter().find(|i| p.is_hot(&i.action)) {
+            Some(tile) if tile.here => tile.app.what.to_string(),
+            Some(tile) => format!("Not on this PC. Click to get it: {}", tile.app.what),
+            None => "Click an app to open it. Right-click it for more.".into(),
+        };
+        let line = rect(p.left + 4.0 * d, p.y, p.right, p.y + 22.0 * d);
+        c.line_in(&words, line, 13.0, false, Align::Left, t.dim)?;
+        p.y = line.bottom + 8.0 * d;
+        let wide = p.right - p.left;
+        let columns = ((wide / (120.0 * d)) as usize).clamp(3, 7);
+        let (width, height) = ((wide / columns as f32).floor(), 128.0 * d);
+        let top = p.y;
+        for (i, tile) in tiles.iter().enumerate() {
+            let (x, y) = (p.left + (i % columns) as f32 * width, top + (i / columns) as f32 * height);
+            let area = rect(x + 4.0 * d, y + 2.0 * d, x + width - 4.0 * d, y + height - 6.0 * d);
+            c.round_box(area, 16.0, t.surface, c.fade(("tile", i), area, p.is_hot(&tile.action)));
+            p.ring(area, 16.0, &tile.action);
+            let (middle, half) = (((area.left + area.right) / 2.0).round(), (32.0 * d).round());
+            let icon = area.top + 12.0 * d;
+            let place = rect(middle - half, icon.round(), middle + half, icon.round() + 2.0 * half);
+            if let Some(image) = tile.icon {
+                c.draw_image(image, place, if tile.here { 1.0 } else { 0.3 });
             }
-            _ if here && self.removable => buttons.insert(0, ("Remove", false, Action::AskRemove(component))),
-            _ => {}
-        }
-        // all as wide as the widest, so that they stand in columns
-        let mut width = 0.0f32;
-        for name in ["Remove", "Open", "Search", "Set up", "Keep", "Get"] {
-            width = width.max(p.button_width(name)?).round();
-        }
-        let mut start = (area.right - 6.0 * d).round() - buttons.len() as f32 * (width + 10.0 * d);
-        let mut line = rect(area.left + 88.0 * d, middle - 26.0 * d, start - 12.0 * d, middle - 4.0 * d);
-        if height < 46.0 * d {
-            // only one line fits
-            (line.top, line.bottom) = (area.top, area.bottom);
-            let asked = what != app.what;
-            let words = if asked { "Remove it, with its settings? Your own files stay." } else { app.name };
-            c.line_in(words, line, 14.0, true, Align::Left, t.text)?;
-            if !asked {
-                line.left += c.measure(app.name, 14.0, true)?.max(150.0 * d) + 12.0 * d;
-                c.line_in(what, line, 12.0, false, Align::Left, t.dim)?;
+            if !tile.here {
+                c.symbol("\u{E896}", place, 22.0, t.text)?;
             }
-        } else if height < 70.0 * d && what == app.what {
-            c.line_in(app.name, line, 16.0, true, Align::Left, t.text)?;
-            // no room for a second line
-            let below = rect(line.left, line.bottom + 1.0 * d, line.right, line.bottom + 21.0 * d);
-            c.line_in(what, below, 13.0, false, Align::Left, t.dim)?;
-        } else {
-            c.line_in(app.name, line, 16.0, true, Align::Left, t.text)?;
-            c.text(what, line.left, line.bottom + 2.0 * d, line.right - line.left, 13.0, false, t.dim)?;
+            let name = rect(area.left + 2.0 * d, place.bottom + 8.0 * d, area.right - 2.0 * d, place.bottom + 30.0 * d);
+            let ink = if tile.here { t.text } else { t.dim };
+            c.line_in(short(tile.app), name, 13.5, tile.here, Align::Centre, ink)?;
+            p.spots.push((area, tile.action));
         }
-        for (name, accent, action) in buttons {
-            start = p.button_of(width, name, start, middle - 17.0 * d, accent, action)?;
-        }
-        p.y = area.bottom + 8.0 * d;
+        p.y = top + tiles.len().div_ceil(columns) as f32 * height;
+        self.columns = columns;
         Ok(())
+    }
+
+    /// The next icon in this direction. None at the edge.
+    fn neighbour(&self, key: VIRTUAL_KEY) -> Option<Action> {
+        let tiles = self.tiles();
+        let Some(at) = tiles.iter().position(|t| Some(t.action) == self.hot) else {
+            return matches!(key, VK_LEFT | VK_RIGHT).then(|| tiles[0].action);
+        };
+        let to = match key {
+            VK_LEFT => at.checked_sub(1),
+            VK_RIGHT => Some(at + 1),
+            VK_UP => at.checked_sub(self.columns),
+            _ => Some(at + self.columns),
+        };
+        Some(tiles.get(to?)?.action)
+    }
+
+    fn app_menu(&self, cx: Context, action: Action) {
+        let tiles = self.tiles();
+        let Some(tile) = tiles.iter().find(|t| t.action == action) else { return };
+        let mut items = vec![Item::info(tile.app.name), Item::line()];
+        if tile.here {
+            items.push(Item::new("Open", tile.action).symbol("\u{E8A7}"));
+            if let Some(at) = settings::ALL.iter().position(|a| a.0.exe == tile.app.exe) {
+                items.push(Item::new("Settings", Action::AppSettings(at)).symbol("\u{E713}"));
+            }
+            if self.removable {
+                let remove = Item::new("Remove…", Action::AskRemove(tile.component)).symbol("\u{E74D}");
+                items.extend([Item::line(), remove]);
+            }
+        } else {
+            items.push(Item::new("Get", tile.action).symbol("\u{E896}"));
+        }
+        let poster = cx.poster.clone();
+        cx.later(move |hwnd| {
+            if let Some(action) = menu::menu(hwnd, items) {
+                poster.post(Message::Chose(action));
+            }
+        });
     }
 
     fn update_card(&self, p: &mut Page<Action>) -> Result<()> {
@@ -512,31 +585,7 @@ impl Launcher {
                 ) {
                     self.update_card(&mut p)?;
                 }
-                // all of them fit into the window
-                let room = (c.height - p.y - 12.0 * c.dpi) / (APPS.len() + 1) as f32;
-                let gap = if room < 48.0 * c.dpi { 4.0 } else { 8.0 } * c.dpi;
-                let height = (room - gap).clamp(34.0 * c.dpi, 88.0 * c.dpi).floor();
-                for (i, (app, component, _)) in APPS.iter().enumerate() {
-                    let button = if self.installed[i] {
-                        ("Open", true, Action::Start(i))
-                    } else {
-                        ("Get", false, Action::Get(component))
-                    };
-                    self.app_card(&mut p, self.icons[i].as_ref(), (app, component, self.installed[i]), height, button)?;
-                    p.y += gap - 8.0 * c.dpi;
-                }
-                let button = if self.has_search {
-                    let on = matches!(self.service, service::State::Running(_));
-                    if on && self.installed[FILES] {
-                        ("Search", true, Action::FindFiles)
-                    } else {
-                        (if on { "On" } else { "Set up" }, !on, Action::Tab(Tab::Search))
-                    }
-                } else {
-                    ("Get", false, Action::Get(SEARCH_COMPONENT))
-                };
-                let search = (&apps::SEARCH, SEARCH_COMPONENT, self.has_search);
-                self.app_card(&mut p, self.search_icon.as_ref(), search, height, button)?;
+                p.scrolled("apps", |p| self.paint_apps(p))?;
             }
             Tab::Search => {
                 p.title("Instant search")?;
@@ -641,6 +690,11 @@ impl App for Launcher {
                     self.press(cx, action);
                 }
             }
+            Event::Up { button: Button::Right, x, y } if self.tab == Tab::Apps => {
+                if let Some(action) = page::hit(&self.spots, x, y) {
+                    self.app_menu(cx, action);
+                }
+            }
             Event::Timer(NOTICE) => {
                 cx.stop_timer(NOTICE);
                 self.notice = None;
@@ -674,6 +728,6 @@ fn main() {
         Some("--search") => Tab::Search,
         _ => Tab::Apps,
     };
-    let options = Options { name: "Fast Apps", key: KEY, size: (900, 900), smallest: (760, 640), video: false };
+    let options = Options { name: "Fast Apps", key: KEY, size: (900, 760), smallest: (760, 560), video: false };
     window::run(options, |cx, canvas| Launcher::new(cx, canvas, tab))
 }

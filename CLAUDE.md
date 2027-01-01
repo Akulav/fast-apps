@@ -4,7 +4,7 @@ Notes for AI coding assistants working on Fast Apps (made by Akulav).
 
 ## What this is
 
-Small, fast apps for Windows x64: Rust, Win32, Direct3D 11 / Direct2D, no UI framework. A workspace with one shared library (`crates/common`), the recovery engine (`crates/recovery`) and fifteen programs (`apps/`): the launcher (with the tray icon), Fast Photo Viewer, Fast Video Viewer, Fast Files, Fast Documents, Fast Disk Space, Fast File Recovery, Fast Disk Eraser, Fast Task Manager, Fast System Info, Fast Start, Fast Taskbar, Fast Leftovers, Fast Registry and Fast Search (index, Windows service, command line). See `docs/ARCHITECTURE.md` and `docs/SEARCH.md`.
+Small, fast apps for Windows x64: Rust, Win32, Direct3D 11 / Direct2D, no UI framework. A workspace with one shared library (`crates/common`), the recovery engine (`crates/recovery`) and fifteen programs (`apps/`): the launcher (with the tray icon), Fast Photo Viewer, Fast Video Viewer, Fast Files, Fast Documents, Fast Disk Space, Fast File Recovery, Fast Disk Eraser, Fast Task Manager, Fast Settings, Fast Start, Fast Taskbar, Fast Debloat, Fast Registry and Fast Search (index, Windows service, command line). See `docs/ARCHITECTURE.md` and `docs/SEARCH.md`.
 
 ## Rules
 
@@ -18,7 +18,8 @@ Small, fast apps for Windows x64: Rust, Win32, Direct3D 11 / Direct2D, no UI fra
 - **Fast Taskbar** only hides Windows' own taskbars. The guard process (`own.rs`) must bring them back however the bar ends, killed included.
 - **Sharing folders** (`share.rs`): the side with an administrator's rights checks everything again, touches only accounts it made itself, and undoes what fails. The password never goes on a command line, into the registry or into a log. Never share a folder or make an account in tests or by hand without the user's yes.
 - **Fast Documents** opens documents only to read them, in a process that may crash. What it keeps on the disk is checked when read, and written only when a document is new or changed.
-- **Fast Leftovers** only suggests: nothing ticked by itself, files to the recycle bin, keys saved to a file before they go. Never run a removal in tests on anything but what the test made.
+- **Fast Debloat** only suggests: nothing ticked by itself. What was there is written down before a change and can be put back; files go to the recycle bin, keys are saved to a file before they go. Nothing that protects the PC goes into `tweaks.rs`, nor tricks that do nothing. Never turn anything off or remove anything in tests or by hand but what the test made.
+- **Fast Settings** changes only what is in `own.rs`, reads it again afterwards, and opens Windows' own page for everything else. In tests and by hand only values of the test's own are changed.
 - **The registry** (`hive.rs`, Fast Registry): every change has an opposite (`change.rs`) and looks first if things are as they were. A key is read whole and saved before it is deleted; links are never followed.
 - **Settings** that are a switch or a choice go into `crates/common/src/settings.rs`: the app and the launcher both show them from there.
 - **`unsafe` only to call Windows**, and as little of it as possible. Sizes and pointers from outside (files, other programs) are checked first. What reads disks in `crates/recovery` forbids it.

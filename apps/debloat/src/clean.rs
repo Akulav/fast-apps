@@ -16,7 +16,7 @@ pub struct Done {
 }
 
 pub fn folder() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Akulav").join("Fast Leftovers"))
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Akulav").join("Fast Debloat"))
 }
 
 /// What was taken from the registry before: the files, the newest first.

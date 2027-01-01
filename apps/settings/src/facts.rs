@@ -1,5 +1,7 @@
 //! What is known about the PC, line by line, and the search in it.
 
+use crate::find::Question;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Section {
     Windows,
@@ -112,60 +114,38 @@ pub fn group<'a>(to: &'a mut Vec<Fact>, section: Section, name: impl Into<String
     Group { to, section, name: name.into() }
 }
 
-/// Words of a question that say nothing.
-const EMPTY: [&str; 22] = [
-    "a", "an", "the", "my", "is", "are", "of", "for", "what", "whats", "what's", "which", "do", "does", "i", "have",
-    "in", "this", "how", "much", "many", "current",
-];
-
-fn plain(text: &str) -> String {
-    text.chars().filter(|c| c.is_alphanumeric()).collect()
-}
-
-/// How well a word fits into some words: whole, or only as the beginning of one.
-fn fits(words: &str, word: &str) -> u32 {
-    let one = |w: &str| {
-        let w = plain(w);
-        if w == word { 3 } else { 2 * u32::from(w.starts_with(word)) }
-    };
-    let parts = |c: char| c.is_whitespace() || matches!(c, '/' | '(' | ')' | ',');
-    words.split(parts).map(one).max().unwrap_or(0)
-}
-
-/// Numbers of the lines that have all the words, the best first.
-pub fn find(facts: &[Fact], typed: &str) -> Vec<usize> {
-    let typed = typed.to_lowercase();
-    let all: Vec<(&str, String)> = typed.split_whitespace().map(|w| (w, plain(w))).collect();
-    let said: Vec<_> = all.iter().filter(|w| !EMPTY.contains(&w.0)).cloned().collect();
-    // somebody may look for just such a word
-    let words = if said.is_empty() { all } else { said };
-    if words.is_empty() {
-        return Vec::new();
-    }
-    let score = |fact: &Fact| -> Option<u32> {
+/// Numbers of the lines that have all the words, and how well they fit.
+pub fn scored<'a>(facts: &'a [Fact], question: &'a Question) -> impl Iterator<Item = (u32, usize)> + 'a {
+    let score = move |fact: &Fact| -> Option<u32> {
         let (name, group, value) = (fact.name.to_lowercase(), fact.group.to_lowercase(), fact.value.to_lowercase());
         let top = fact.top.unwrap_or_default().to_lowercase();
         let section = fact.section.look().0.to_lowercase();
-        let mut sum = u32::from(fact.top.is_some());
-        for (raw, word) in &words {
-            let inside = |text: &str| u32::from(text.contains(raw) || !word.is_empty() && plain(text).contains(word));
+        let sum = question.score(|word| {
             let ways = [
-                10 * fits(&name, word),
-                10 * fits(&top, word),
-                8 * fits(&fact.words, word),
-                6 * fits(&group, word),
-                5 * fits(&section, word).max(fits(fact.section.words(), word)),
-                6 * fits(&value, word),
-                4 * inside(&value),
-                4 * inside(&group),
-                3 * inside(&name),
+                10 * word.fits(&name),
+                10 * word.fits(&top),
+                8 * word.fits(&fact.words),
+                6 * word.fits(&group),
+                5 * word.fits(&section).max(word.fits(fact.section.words())),
+                6 * word.fits(&value),
+                4 * word.inside(&value),
+                4 * word.inside(&group),
+                3 * word.inside(&name),
             ];
-            sum += ways.into_iter().max().filter(|s| *s > 0)?;
-        }
+            ways.into_iter().max().unwrap_or(0)
+        })?;
+        let sum = sum + u32::from(fact.top.is_some());
         // lists of everything come after what was picked out
         Some(if fact.section == Section::Devices { sum / 2 } else { sum })
     };
-    let mut found: Vec<(u32, usize)> = facts.iter().enumerate().filter_map(|(i, f)| Some((score(f)?, i))).collect();
+    facts.iter().enumerate().filter_map(move |(i, f)| Some((score(f)?, i)))
+}
+
+/// Numbers of the lines that have all the words, the best first.
+#[cfg(test)]
+pub fn find(facts: &[Fact], typed: &str) -> Vec<usize> {
+    let Some(question) = Question::new(typed, crate::find::Care::Exact) else { return Vec::new() };
+    let mut found: Vec<(u32, usize)> = scored(facts, &question).collect();
     found.sort_by_key(|(score, at)| (std::cmp::Reverse(*score), *at));
     found.into_iter().map(|f| f.1).collect()
 }

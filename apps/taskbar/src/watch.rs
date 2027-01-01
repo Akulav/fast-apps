@@ -192,7 +192,8 @@ impl Watch {
             let peeked = if state.peek { 1 } else { 0 };
             let (first, others) = state.own.split_at(peeked);
             own::show(first, true);
-            own::show(others, false);
+            // or it lies behind ours just now, for its icons
+            own::show(if peeked == 0 && crate::tray::is_needed() { &others[1..] } else { others }, false);
         }
         state.status = self.last.status.clone();
         self.tell(state);

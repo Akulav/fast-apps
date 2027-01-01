@@ -59,7 +59,8 @@ pub fn with_hook<R>(hook: Hook, show: impl FnOnce() -> R) -> R {
 
 /// For the window procedure: messages that belong to the open menu.
 pub fn message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
-    if !matches!(message, WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR | WM_ENTERIDLE) {
+    let known = [WM_INITMENUPOPUP, WM_DRAWITEM, WM_MEASUREITEM, WM_MENUCHAR, WM_ENTERIDLE, WM_MENURBUTTONUP];
+    if !known.contains(&message) {
         return None;
     }
     HOOK.with_borrow(|h| h.as_ref()?(message, w, l))
@@ -502,6 +503,15 @@ pub fn menu<T>(hwnd: HWND, items: Vec<Item<T>>) -> Option<T> {
 
 /// The same at another place on the screen.
 pub fn menu_at<T>(hwnd: HWND, items: Vec<Item<T>>, at: POINT) -> Option<T> {
+    open(hwnd, items, at, false).map(|chosen| chosen.0)
+}
+
+/// The same, where the right button means something else: true if that one was used.
+pub fn menu_either<T>(hwnd: HWND, items: Vec<Item<T>>, at: POINT) -> Option<(T, bool)> {
+    open(hwnd, items, at, true)
+}
+
+fn open<T>(hwnd: HWND, items: Vec<Item<T>>, at: POINT, either: bool) -> Option<(T, bool)> {
     let look = Rc::new(Look::new(hwnd, &items));
     look.theme.apply_to_menus(); // its frame
     unsafe {
@@ -532,12 +542,24 @@ pub fn menu_at<T>(hwnd: HWND, items: Vec<Item<T>>, at: POINT) -> Option<T> {
             };
             let _ = InsertMenuItemW(menu, i as u32, true, &info);
         }
-        let hook = move |message, w, l| look.message(message, w, l);
-        let flags = TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NOANIMATION; // at once, and drawn right into its window
+        let right = Rc::new(Cell::new(None));
+        let pressed = right.clone();
+        let hook = move |message, w: WPARAM, l| {
+            if message == WM_MENURBUTTONUP {
+                pressed.set(Some(w.0));
+                let _ = EndMenu();
+                return Some(LRESULT(0));
+            }
+            look.message(message, w, l)
+        };
+        // at once, and drawn right into its window. Windows tells of the right button only if it doesn't choose.
+        let button = if either { TPM_LEFTBUTTON } else { TPM_RIGHTBUTTON };
+        let flags = TPM_RETURNCMD | button | TPM_NOANIMATION;
         let chosen = with_hook(Box::new(hook), || TrackPopupMenu(menu, flags, at.x, at.y, None, hwnd, None).0 as usize);
         let _ = DestroyMenu(menu);
         let _ = DeleteObject(behind.into());
-        items.into_iter().nth(chosen.checked_sub(1)?)?.value
+        let at = right.get().or(chosen.checked_sub(1))?;
+        items.into_iter().nth(at)?.value.map(|value| (value, right.get().is_some()))
     }
 }
 

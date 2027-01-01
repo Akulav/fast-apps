@@ -11,7 +11,7 @@
 
 #ifndef AppVersion
   ; scripts\bump-version.ps1 keeps this in sync with Cargo.toml
-  #define AppVersion "2.8.2"
+  #define AppVersion "2.9.0"
 #endif
 #ifndef Built
   ; where cargo put the programs
@@ -76,6 +76,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "all"; Description: "All apps"
 Name: "custom"; Description: "Choose"; Flags: iscustom
 
+; "systeminfo" and "leftovers" are what these two grew out of: with the old names, whoever chose them gets the new ones
 [Components]
 Name: "launcher"; Description: "Fast Apps: starts and updates the others"; Types: all custom; Flags: fixed
 Name: "photos"; Description: "Fast Photo Viewer"; Types: all
@@ -86,10 +87,10 @@ Name: "diskspace"; Description: "Fast Disk Space: what fills a disk"; Types: all
 Name: "recovery"; Description: "Fast File Recovery: brings deleted files back"; Types: all
 Name: "eraser"; Description: "Fast Disk Eraser: erases files for good"; Types: all
 Name: "tasks"; Description: "Fast Task Manager: what the PC is doing"; Types: all
-Name: "systeminfo"; Description: "Fast System Info: everything about this PC"; Types: all
+Name: "systeminfo"; Description: "Fast Settings: every setting of Windows, and everything about this PC"; Types: all
 Name: "start"; Description: "Fast Start: a Start menu (you turn it on later)"; Types: all
 Name: "taskbar"; Description: "Fast Taskbar: a clean taskbar (you turn it on later)"; Types: all
-Name: "leftovers"; Description: "Fast Leftovers: what uninstalled apps left behind"; Types: all
+Name: "leftovers"; Description: "Fast Debloat: ads, tracking, unwanted apps and what they left behind"; Types: all
 Name: "registry"; Description: "Fast Registry: a registry explorer"; Types: all
 Name: "search"; Description: "Fast Search: instant search (you turn it on later)"; Types: all
 
@@ -98,6 +99,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 ; what was there and is not wanted anymore
 [InstallDelete]
+; until 2.8
+Type: files; Name: "{app}\fast-system-info.exe"
+Type: files; Name: "{autoprograms}\Fast System Info.lnk"
+Type: files; Name: "{app}\fast-leftovers.exe"
+Type: files; Name: "{autoprograms}\Fast Leftovers.lnk"
 Type: files; Name: "{app}\fast-photo-viewer.exe"; Components: not photos
 Type: files; Name: "{autoprograms}\{#Photo}.lnk"; Components: not photos
 Type: files; Name: "{app}\fast-video-viewer.exe"; Components: not videos
@@ -114,14 +120,14 @@ Type: files; Name: "{app}\fast-disk-eraser.exe"; Components: not eraser
 Type: files; Name: "{autoprograms}\Fast Disk Eraser.lnk"; Components: not eraser
 Type: files; Name: "{app}\fast-task-manager.exe"; Components: not tasks
 Type: files; Name: "{autoprograms}\Fast Task Manager.lnk"; Components: not tasks
-Type: files; Name: "{app}\fast-system-info.exe"; Components: not systeminfo
-Type: files; Name: "{autoprograms}\Fast System Info.lnk"; Components: not systeminfo
+Type: files; Name: "{app}\fast-settings.exe"; Components: not systeminfo
+Type: files; Name: "{autoprograms}\Fast Settings.lnk"; Components: not systeminfo
 Type: files; Name: "{app}\fast-start.exe"; Components: not start
 Type: files; Name: "{autoprograms}\Fast Start.lnk"; Components: not start
 Type: files; Name: "{app}\fast-taskbar.exe"; Components: not taskbar
 Type: files; Name: "{autoprograms}\Fast Taskbar.lnk"; Components: not taskbar
-Type: files; Name: "{app}\fast-leftovers.exe"; Components: not leftovers
-Type: files; Name: "{autoprograms}\Fast Leftovers.lnk"; Components: not leftovers
+Type: files; Name: "{app}\fast-debloat.exe"; Components: not leftovers
+Type: files; Name: "{autoprograms}\Fast Debloat.lnk"; Components: not leftovers
 Type: files; Name: "{app}\fast-registry.exe"; Components: not registry
 Type: files; Name: "{autoprograms}\Fast Registry.lnk"; Components: not registry
 Type: files; Name: "{app}\fast-search.exe"; Components: not search
@@ -137,10 +143,10 @@ Source: "{#Built}\fast-disk-space.exe"; DestDir: "{app}"; Components: diskspace;
 Source: "{#Built}\fast-file-recovery.exe"; DestDir: "{app}"; Components: recovery; Flags: ignoreversion
 Source: "{#Built}\fast-disk-eraser.exe"; DestDir: "{app}"; Components: eraser; Flags: ignoreversion
 Source: "{#Built}\fast-task-manager.exe"; DestDir: "{app}"; Components: tasks; Flags: ignoreversion
-Source: "{#Built}\fast-system-info.exe"; DestDir: "{app}"; Components: systeminfo; Flags: ignoreversion
+Source: "{#Built}\fast-settings.exe"; DestDir: "{app}"; Components: systeminfo; Flags: ignoreversion
 Source: "{#Built}\fast-start.exe"; DestDir: "{app}"; Components: start; Flags: ignoreversion
 Source: "{#Built}\fast-taskbar.exe"; DestDir: "{app}"; Components: taskbar; Flags: ignoreversion
-Source: "{#Built}\fast-leftovers.exe"; DestDir: "{app}"; Components: leftovers; Flags: ignoreversion
+Source: "{#Built}\fast-debloat.exe"; DestDir: "{app}"; Components: leftovers; Flags: ignoreversion
 Source: "{#Built}\fast-registry.exe"; DestDir: "{app}"; Components: registry; Flags: ignoreversion
 Source: "{#Built}\fast-search.exe"; DestDir: "{app}"; Components: search; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
@@ -156,10 +162,10 @@ Name: "{autoprograms}\Fast Disk Space"; Filename: "{app}\fast-disk-space.exe"; C
 Name: "{autoprograms}\Fast File Recovery"; Filename: "{app}\fast-file-recovery.exe"; Components: recovery
 Name: "{autoprograms}\Fast Disk Eraser"; Filename: "{app}\fast-disk-eraser.exe"; Components: eraser
 Name: "{autoprograms}\Fast Task Manager"; Filename: "{app}\fast-task-manager.exe"; Components: tasks
-Name: "{autoprograms}\Fast System Info"; Filename: "{app}\fast-system-info.exe"; Components: systeminfo
+Name: "{autoprograms}\Fast Settings"; Filename: "{app}\fast-settings.exe"; Components: systeminfo
 Name: "{autoprograms}\Fast Start"; Filename: "{app}\fast-start.exe"; Components: start
 Name: "{autoprograms}\Fast Taskbar"; Filename: "{app}\fast-taskbar.exe"; Components: taskbar
-Name: "{autoprograms}\Fast Leftovers"; Filename: "{app}\fast-leftovers.exe"; Components: leftovers
+Name: "{autoprograms}\Fast Debloat"; Filename: "{app}\fast-debloat.exe"; Components: leftovers
 Name: "{autoprograms}\Fast Registry"; Filename: "{app}\fast-registry.exe"; Components: registry
 Name: "{autodesktop}\{#Name}"; Filename: "{app}\fast-apps.exe"; Tasks: desktopicon
 
@@ -175,8 +181,12 @@ Type: files; Name: "{%TEMP}\fast-apps-*-windows-x64-setup.exe"
 Type: files; Name: "{localappdata}\Akulav\Fast File Recovery\*.ffrscan"
 Type: files; Name: "{localappdata}\Akulav\Fast File Recovery\*.ffrscan.tmp"
 Type: dirifempty; Name: "{localappdata}\Akulav\Fast File Recovery"
+Type: files; Name: "{localappdata}\Akulav\Fast Settings\windows.txt"
+Type: dirifempty; Name: "{localappdata}\Akulav\Fast Settings"
 Type: files; Name: "{localappdata}\Akulav\Fast Leftovers\*.reg"
 Type: dirifempty; Name: "{localappdata}\Akulav\Fast Leftovers"
+Type: files; Name: "{localappdata}\Akulav\Fast Debloat\*.reg"
+Type: dirifempty; Name: "{localappdata}\Akulav\Fast Debloat"
 Type: files; Name: "{localappdata}\Akulav\Fast Registry\*.reg"
 Type: dirifempty; Name: "{localappdata}\Akulav\Fast Registry"
 Type: dirifempty; Name: "{localappdata}\Akulav"
@@ -191,11 +201,14 @@ Root: HKCU; Subkey: "Software\Akulav\Fast Disk Space"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast File Recovery"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Disk Eraser"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Task Manager"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Akulav\Fast System Info"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Akulav\Fast Settings"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Start"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Taskbar"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Akulav\Fast Leftovers"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Akulav\Fast Debloat"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Akulav\Fast Registry"; Flags: uninsdeletekey
+; the names of two apps until 2.8: their settings move when the new ones start
+Root: HKCU; Subkey: "Software\Akulav\Fast System Info"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Akulav\Fast Leftovers"; Flags: dontcreatekey uninsdeletekey
 Root: HKCU; Subkey: "{#PhotoKey}"; Flags: uninsdeletekey; Components: photos
 Root: HKCU; Subkey: "{#PhotoKey}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#Photo}"; Components: photos
 Root: HKCU; Subkey: "{#PhotoKey}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "A fast photo viewer, made by Akulav"; Components: photos

@@ -25,9 +25,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] =
-        [Kind::Listed, Kind::Startup, Kind::Shortcut, Kind::Command, Kind::Folder, Kind::Settings];
-
     pub fn title(self) -> &'static str {
         match self {
             Kind::Listed => "Still in the list of installed apps",

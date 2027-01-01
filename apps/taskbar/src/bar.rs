@@ -2,6 +2,7 @@
 
 use std::process::Command as Run;
 use std::sync::Arc;
+use std::sync::mpsc::Sender;
 use std::sync::{LazyLock, Mutex};
 
 use fast_common::canvas::{Align, Canvas, Rect, inset, rect};
@@ -19,7 +20,7 @@ use windows::core::{HSTRING, Result, w};
 use crate::pins::{self, Pin};
 use crate::status::{self, Network};
 use crate::watch::{self, Program, State, Win};
-use crate::{KEY, own, tip};
+use crate::{KEY, end, own, tip, tray};
 
 /// The bars that want to hear what the watcher sees, and what it saw last, for a bar that comes later.
 static BARS: LazyLock<Mutex<(Vec<Poster<Message>>, State)>> = LazyLock::new(Default::default);
@@ -56,6 +57,8 @@ pub enum Do {
     /// To the left or to the right.
     Move(String, bool),
     Close(Vec<isize>),
+    /// The program is ended without being asked.
+    End(Vec<isize>, String),
     Tasks,
     Settings,
     Own,
@@ -67,6 +70,10 @@ pub enum Message {
     Names(Vec<(String, String)>),
     Picture(pictures::Key, Option<Pixels>),
     Chose(Option<Do>),
+    /// What other programs have next to the clock, and where to say which one was chosen.
+    Icons(Vec<tray::Icon>, Sender<tray::Choice>),
+    /// A program could not be ended.
+    Stays,
 }
 
 type Context<'a> = &'a Cx<Message>;
@@ -255,6 +262,15 @@ impl Bar {
                 self.arrange(cx);
             }
             Message::Picture(key, pixels) => self.arrived.push((key, pixels)),
+            Message::Icons(icons, chosen) => self.icons_menu(cx, icons, chosen),
+            Message::Stays => {
+                if let Some(place) = self.placed {
+                    let x = place.left + self.left_of(Hit::Clock) as i32;
+                    let dark = fast_common::theme::Theme::current().dark;
+                    let words = "Windows doesn’t let it be ended. It may run as administrator.";
+                    cx.later(move |hwnd| tip::show(hwnd, words, x, place.top - 6, dark));
+                }
+            }
             Message::Chose(Some(what)) => self.carry_out(cx, what),
             Message::Chose(None) => {
                 // the menu took the keyboard: back to where the user was
@@ -304,6 +320,14 @@ impl Bar {
                 for window in windows {
                     let _ = unsafe { PostMessageW(Some(hwnd(window)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
                 }
+            }
+            Do::End(windows, path) => {
+                let poster = cx.poster.clone();
+                std::thread::spawn(move || {
+                    if !end::end(&windows, &path) {
+                        poster.post(Message::Stays);
+                    }
+                });
             }
             Do::Tasks => {
                 if !apps::TASKS.start(None::<&str>) {
@@ -390,8 +414,12 @@ impl Bar {
         }
         if !app.windows.is_empty() {
             let words = if app.windows.len() > 1 { "Close all windows" } else { "Close window" };
-            let windows = app.windows.iter().map(|w| w.window).collect();
-            items.extend([Item::line(), Item::new(words, Do::Close(windows)).symbol("\u{E711}")]);
+            let windows: Vec<isize> = app.windows.iter().map(|w| w.window).collect();
+            let path = app.program.path.clone();
+            items.extend([Item::line(), Item::new(words, Do::Close(windows.clone())).symbol("\u{E711}")]);
+            if end::can(&path) {
+                items.push(Item::new("End task", Do::End(windows, path)).symbol("\u{E71A}"));
+            }
         }
         self.menu(cx, items, self.left_of(Hit::App(at)));
     }
@@ -404,6 +432,26 @@ impl Bar {
             Item::new("Settings", Do::Settings).symbol("\u{E713}"),
         ];
         self.menu(cx, items, x);
+    }
+
+    /// The icons of other programs. A click does what it does on the icon, and so does the right button.
+    fn icons_menu(&self, cx: Context, icons: Vec<tray::Icon>, chosen: Sender<tray::Choice>) {
+        let Some(area) = self.placed else { return };
+        let at = POINT { x: area.left + self.left_of(Hit::Peek) as i32, y: area.top };
+        let line = |(at, (name, more)): (usize, tray::Icon)| {
+            Item::new(name.replace('&', "&&").replace('\t', " "), at).symbol(if more { "\u{E70E}" } else { "" })
+        };
+        let items = icons.into_iter().enumerate().map(line).collect();
+        let poster = cx.poster.clone();
+        cx.later(move |hwnd| {
+            tip::hide(hwnd);
+            window::to_front(hwnd);
+            let choice = fast_common::menu::menu_either(hwnd, items, at);
+            if choice.is_none() {
+                poster.post(Message::Chose(None));
+            }
+            let _ = chosen.send(choice);
+        });
     }
 
     fn more_menu(&self, cx: Context) {
@@ -423,7 +471,12 @@ impl Bar {
             Hit::App(at) if unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 => self.another(at),
             Hit::App(at) => self.app_clicked(cx, at),
             Hit::More => self.more_menu(cx),
-            Hit::Peek => watch::peek(),
+            Hit::Peek => {
+                let poster = cx.poster.clone();
+                tray::open(cx.hwnd.0 as isize, move |icons, chosen| {
+                    poster.post(Message::Icons(icons, chosen));
+                });
+            }
             Hit::Language => press(&[VK_LWIN, VK_SPACE]),
             Hit::Status | Hit::Volume => press(&[VK_LWIN, VK_A]),
             Hit::Clock => press(&[VK_LWIN, VK_N]),
@@ -463,7 +516,7 @@ impl Bar {
                     None => network.into(),
                 }
             }
-            Hit::Peek => "Icons of other programs: Windows’ own taskbar for a moment".into(),
+            Hit::Peek => "Icons of other programs".into(),
             Hit::Language => "Language of the keyboard".into(),
             Hit::Desktop => "Desktop".into(),
             Hit::Start | Hit::More => String::new(),
