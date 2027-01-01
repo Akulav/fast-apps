@@ -677,7 +677,7 @@ dependencies = [
 
 [[package]]
 name = "fast-apps"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "fast-common",
  "windows",
@@ -686,7 +686,7 @@ dependencies = [
 
 [[package]]
 name = "fast-common"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "windows",
  "windows-core 0.101.0",
@@ -695,7 +695,7 @@ dependencies = [
 
 [[package]]
 name = "fast-debloat"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "fast-common",
  "windows",
@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "fast-disk-eraser"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "fast-common",
  "windows",
@@ -713,7 +713,7 @@ dependencies = [
 
 [[package]]
 name = "fast-disk-space"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "fast-common",
  "rayon",
@@ -723,7 +723,7 @@ dependencies = [
 
 [[package]]
 name = "fast-documents"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "cfb",
  "fast-common",
@@ -739,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "fast-file-recovery"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "fast-common",
  "fast-recovery",
@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "fast-files"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "bzip2",
  "cab",
@@ -772,7 +772,7 @@ dependencies = [
 
 [[package]]
 name = "fast-notepad"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "fast-common",
  "memchr",
@@ -784,7 +784,7 @@ dependencies = [
 
 [[package]]
 name = "fast-photo-viewer"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "fast-common",
  "half",
@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "fast-recovery"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "aho-corasick",
  "blake3",
@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "fast-registry"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "fast-common",
  "windows",
@@ -831,7 +831,7 @@ dependencies = [
 
 [[package]]
 name = "fast-search"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "fast-common",
  "memchr",
@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "fast-settings"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "fast-common",
  "windows",
@@ -852,7 +852,7 @@ dependencies = [
 
 [[package]]
 name = "fast-start"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "fast-common",
  "windows",
@@ -861,7 +861,7 @@ dependencies = [
 
 [[package]]
 name = "fast-task-manager"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "fast-common",
  "windows",
@@ -870,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "fast-taskbar"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "fast-common",
  "windows",
@@ -879,7 +879,7 @@ dependencies = [
 
 [[package]]
 name = "fast-video-viewer"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "fast-common",
  "filmcraft-ac3",

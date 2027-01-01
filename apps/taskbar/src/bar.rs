@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Result, w};
 
 use crate::drag::Ghost;
-use crate::kept::{self, Kept};
+use crate::kept::{self, Kept, Now};
 use crate::pins::{self, Pin};
 use crate::status::{self, Network};
 use crate::watch::{self, Program, State, Win};
@@ -105,8 +105,8 @@ pub enum Message {
     Over(Option<i32>),
     /// An icon was dragged onto the bar.
     Keep(String, i32),
-    Beside(Vec<Kept>, HashSet<String>),
-    Running(HashSet<String>),
+    Beside(Vec<Kept>, Now),
+    Running(Now),
     /// Icons for the menus.
     Small(Vec<(Arc<str>, Pixels)>),
     /// Something went wrong.
@@ -159,6 +159,10 @@ struct Bar {
     looks: Vec<Option<(Image, f32)>>,
     /// The programs that run, for those icons.
     running: HashSet<String>,
+    /// Is an icon behind the arrow? There is no arrow otherwise.
+    behind: bool,
+    /// Windows is being asked for that.
+    asking: bool,
     /// An icon is held over the bar here.
     coming: Option<f32>,
     /// Where those icons end on the right.
@@ -204,7 +208,7 @@ fn in_order(mut shown: Vec<Shown>, order: &[String]) -> Vec<Shown> {
 }
 
 fn load_beside() -> Message {
-    Message::Beside(kept::load(), kept::running())
+    Message::Beside(kept::load(), kept::now())
 }
 
 fn hwnd(window: isize) -> HWND {
@@ -280,6 +284,8 @@ impl Bar {
             beside: Vec::new(),
             looks: Vec::new(),
             running: HashSet::new(),
+            behind: false,
+            asking: false,
             coming: None,
             beside_end: 0.0,
             small: HashMap::new(),
@@ -443,12 +449,13 @@ impl Bar {
             }
             Message::Beside(beside, running) => {
                 self.looks.clear();
-                (self.beside, self.running) = (beside, running);
+                (self.beside, self.running, self.behind) = (beside, running.running, running.behind);
             }
-            Message::Running(running) => {
+            Message::Running(Now { running, behind }) => {
+                self.asking = false;
                 let dim = |s: &Self, r| s.beside.iter().map(|k| k.runs(r)).collect::<Vec<_>>();
-                let same = dim(self, &running) == dim(self, &self.running);
-                self.running = running;
+                let same = dim(self, &running) == dim(self, &self.running) && behind == self.behind;
+                (self.running, self.behind) = (running, behind);
                 if same {
                     return;
                 }
@@ -895,9 +902,11 @@ impl Bar {
         self.beside_end = right;
         if self.at == 0 {
             right = self.beside(c, right);
-            let (area, next) = self.item(c, right, 26.0, Hit::Peek);
-            c.symbol("\u{E70E}", area, 10.0, t.dim)?;
-            right = next;
+            if self.behind {
+                let (area, next) = self.item(c, right, 26.0, Hit::Peek);
+                c.symbol("\u{E70E}", area, 10.0, t.dim)?;
+                right = next;
+            }
         }
         Ok(right)
     }
@@ -1212,8 +1221,9 @@ impl App for Bar {
                 if self.seconds == 10 {
                     cx.later(|_| window::rest());
                 }
-                if self.seconds.is_multiple_of(10) && !self.beside.is_empty() && self.placed.is_some() {
-                    cx.poster.run(|| Message::Running(kept::running()));
+                if self.at == 0 && self.seconds.is_multiple_of(5) && self.placed.is_some() && !self.asking {
+                    self.asking = true;
+                    cx.poster.run(|| Message::Running(kept::now()));
                 }
             }
             Event::Settings => {

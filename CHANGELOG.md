@@ -4,6 +4,12 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.12.1] - 2027-01-01
+
+### Changed
+
+- Fast Taskbar: the arrow is only there while something is behind it.
+
 ## [2.12.0] - 2027-01-01
 
 ### Added

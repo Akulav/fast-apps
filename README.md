@@ -247,7 +247,7 @@ Start, your pinned apps, the open windows, and on the right the network, the vol
 
 - Windows' own taskbar is only hidden, not changed. Turn this off, end it or let it crash, and Windows' own is back.
 - A click opens, brings to front or minimizes. A right click pins, closes, and ends a program that hangs (**End task**). The mouse wheel over the volume changes it.
-- **The arrow** shows the icons that other programs have next to the clock, and the name of the one under the mouse. A click or a right click on one does what it does in Windows' own taskbar. Drag one onto the bar and it stays there.
+- **The arrow** shows the icons that other programs have next to the clock, and the name of the one under the mouse. A click or a right click on one does what it does in Windows' own taskbar. Drag one onto the bar and it stays there. With nothing behind it, there is no arrow.
 - **Your order:** drag the apps to where you want them. Windows of the same app share a button or have one each, as you like.
 - What it doesn't have: numbers and progress on the icons, previews of windows, and the lists of recent files behind them. It doesn't save memory either, as Explorer keeps its own taskbar loaded.
 
