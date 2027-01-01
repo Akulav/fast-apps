@@ -10,11 +10,13 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 - **A new look for all apps**, inspired by [Smooth](https://github.com/fursonek/smooth): soft cards on a background with a little light in it, rounder corners, calm violet instead of blue, in dark and in light.
 - **Every window is built the same way**: the name and the way back at the top left, the settings next to the window's buttons or at the end of the side bar, the same search fields, side bars and panels everywhere. Fast Photo Viewer has a button for its settings on its first page too.
+- Right-click menus have the same colours as the windows.
 - Fast Taskbar: two islands that float over the wallpaper. **Look** in its settings makes it one strip from side to side again.
 - **Less memory and processor time in the background**: Fast Taskbar takes about 16 MB instead of 90, and less than half the processor time. Fast Start takes about 24 MB instead of 57. The processor draws both now: a graphics driver alone takes 30 MB in every program.
 
 ### Fixed
 
+- Fast Taskbar: the arrow's menu shows the programs' icons, not only their names, and no name twice.
 - Buttons with nothing to do, such as Back in a new window, could hardly be seen in the light theme.
 
 ## [2.9.0] - 2027-01-01

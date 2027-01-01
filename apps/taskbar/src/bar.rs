@@ -445,8 +445,11 @@ impl Bar {
     fn icons_menu(&self, cx: Context, icons: Vec<tray::Icon>, chosen: Sender<tray::Choice>) {
         let Some(area) = self.placed else { return };
         let at = POINT { x: area.left + self.left_of(Hit::Peek) as i32, y: area.top };
-        let line = |(at, (name, more)): (usize, tray::Icon)| {
-            Item::new(name.replace('&', "&&").replace('\t', " "), at).symbol(if more { "\u{E70E}" } else { "" })
+        let line = |(at, icon): (usize, tray::Icon)| {
+            let picture = icon.picture.as_deref().and_then(fast_common::menu::Picture::from_png);
+            Item::new(icon.name.replace('&', "&&").replace('\t', " "), at)
+                .symbol(if icon.more { "\u{E70E}" } else { "\u{ECAA}" })
+                .picture(picture)
         };
         let items = icons.into_iter().enumerate().map(line).collect();
         let poster = cx.poster.clone();

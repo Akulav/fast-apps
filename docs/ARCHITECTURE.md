@@ -335,7 +335,7 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 | `pins.rs`, `status.rs`, `tip.rs` | Pinned apps; volume, network, battery, language; the names above the icons |
 
 - **Windows' own are hidden, not removed.** Explorer keeps the room for them, so other windows end where they did, and the icons next to the clock go on working.
-- **Those icons** belong to Windows' taskbar, and nothing else can have them. For the arrow's menu, Windows' taskbar is shown *behind* ours, its buttons are read as a screen reader does it (UI Automation), and the chosen one is pressed there. If none can be read, Windows' own taskbar is shown for a moment instead.
+- **Those icons** belong to Windows' taskbar, and nothing else can have them. For the arrow's menu, Windows' taskbar is shown *behind* ours, its buttons are read as a screen reader does it (UI Automation), and the chosen one is pressed there. If none can be read, Windows' own taskbar is shown for a moment instead. Their pictures are those Windows keeps in the registry (`NotifyIconSettings`), found by the name or the program.
 - **End task** never ends Explorer or what Windows can't run without, and looks again that the process is still the same program.
 - **They must come back whatever happens.** A second process (`--guard`) sleeps until the first ends, and shows them. That works even when the first is killed.
 - It lies exactly on Windows' own, so it needs no agreement with Windows about the edge of the screen, which would be left over after a crash.

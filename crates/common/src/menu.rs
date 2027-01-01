@@ -14,22 +14,62 @@ use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use crate::theme::Theme;
 
+/// A small picture for a line, such as a program's icon.
+pub struct Picture {
+    icon: HICON,
+    /// How light it is, from 0 to 1. Many icons are white alone, made for a dark taskbar.
+    light: f32,
+}
+
+/// How light a few pixels are together, each by how much of it can be seen. They are multiplied with that already.
+fn lightness(bgra: &[u8]) -> f32 {
+    let (light, seen) = bgra.as_chunks::<4>().0.iter().fold((0.0, 0.0), |(light, seen), p| {
+        let [b, g, r, a] = p.map(|v| v as f32);
+        (light + 0.2 * r + 0.7 * g + 0.1 * b, seen + a)
+    });
+    if seen > 0.0 { light / seen } else { 0.5 }
+}
+
+impl Picture {
+    pub fn from_png(data: &[u8]) -> Option<Self> {
+        if !data.starts_with(b"\x89PNG") {
+            return None;
+        }
+        unsafe { CreateIconFromResourceEx(data, true, 0x30000, 0, 0, LR_DEFAULTCOLOR) }.ok().map(|icon| {
+            let light = crate::shell::icon_pixels(icon).map_or(0.5, |p| lightness(&p.2));
+            Picture { icon, light }
+        })
+    }
+}
+
+impl Drop for Picture {
+    fn drop(&mut self) {
+        let _ = unsafe { DestroyIcon(self.icon) };
+    }
+}
+
 /// One line of a right-click menu. Without a name it is a separator.
 pub struct Item<T> {
     /// What follows a tab stands on the right: the keys that do the same.
     pub name: String,
     /// A character of Windows' symbol font.
     pub symbol: &'static str,
+    /// Shown instead of the symbol.
+    pub picture: Option<Rc<Picture>>,
     pub enabled: bool,
     pub value: Option<T>,
 }
 
 impl<T> Item<T> {
     pub fn new(name: impl Into<String>, value: T) -> Self {
-        Item { name: name.into(), symbol: "", enabled: true, value: Some(value) }
+        Item { name: name.into(), symbol: "", picture: None, enabled: true, value: Some(value) }
     }
     pub fn symbol(mut self, symbol: &'static str) -> Self {
         self.symbol = symbol;
+        self
+    }
+    pub fn picture(mut self, picture: Option<Picture>) -> Self {
+        self.picture = picture.map(Rc::new);
         self
     }
     pub fn when(mut self, enabled: bool) -> Self {
@@ -38,7 +78,7 @@ impl<T> Item<T> {
     }
     /// Only to read.
     pub fn info(name: impl Into<String>) -> Self {
-        Item { name: name.into(), symbol: "", enabled: false, value: None }
+        Item { name: name.into(), symbol: "", picture: None, enabled: false, value: None }
     }
     pub fn line() -> Self {
         Item::info("")
@@ -70,9 +110,10 @@ struct Line {
     name: Vec<u16>,
     keys: Vec<u16>,
     symbol: Vec<u16>,
+    picture: Option<Rc<Picture>>,
 }
 
-/// The colours of Windows 11's own menus.
+/// Made from those of the theme.
 #[derive(Clone, Copy, Debug)]
 struct Colours {
     behind: u32,
@@ -85,24 +126,20 @@ struct Colours {
     faint: u32,
 }
 
-const DARK: Colours = Colours {
-    behind: 0x2c2c2c,
-    hot: 0x3a3a3a,
-    line: 0x424242,
-    edge: 0x454545,
-    text: 0xffffff,
-    dim: 0xc5c5c5,
-    faint: 0x7a7a7a,
-};
-const LIGHT: Colours = Colours {
-    behind: 0xf9f9f9,
-    hot: 0xededed,
-    line: 0xe0e0e0,
-    edge: 0xd0d0d0,
-    text: 0x1b1b1b,
-    dim: 0x5d5d5d,
-    faint: 0xa0a0a0,
-};
+impl Colours {
+    fn of(t: &Theme) -> Self {
+        let behind = t.surface;
+        Colours {
+            behind,
+            hot: t.raised,
+            line: t.line,
+            edge: mix(behind, t.text, 0.14),
+            text: t.text,
+            dim: t.dim,
+            faint: mix(behind, t.dim, 0.65),
+        }
+    }
+}
 
 /// How round a menu is, and the line the mouse is on in it, at 96 dpi.
 const ROUND: f32 = 14.0;
@@ -338,17 +375,26 @@ impl Look {
         let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
         let lines = items.iter().map(|item| {
             let (name, keys) = item.name.split_once('\t').unwrap_or((&item.name, ""));
-            Line { name: wide(&name.replace("&&", "&")), keys: wide(keys), symbol: wide(item.symbol) }
+            Line {
+                name: wide(&name.replace("&&", "&")),
+                keys: wide(keys),
+                symbol: wide(item.symbol),
+                picture: item.picture.clone(),
+            }
         });
         let theme = Theme::current();
         Look {
             lines: lines.collect(),
             theme,
-            colours: if theme.dark { DARK } else { LIGHT },
+            colours: Colours::of(&theme),
             d,
             font: font(13.0, w!("Segoe UI")),
             symbols: font(15.0, w!("Segoe MDL2 Assets")),
-            indent: if items.iter().any(|i| !i.symbol.is_empty()) { (28.0 * d) as i32 } else { 0 },
+            indent: if items.iter().any(|i| !i.symbol.is_empty() || i.picture.is_some()) {
+                (28.0 * d) as i32
+            } else {
+                0
+            },
             behind: RefCell::new(None),
             shaped: Cell::new(false),
         }
@@ -419,7 +465,22 @@ impl Look {
                 };
                 let left = self.px(14.0);
                 let symbol = RECT { left, right: left + self.px(18.0), ..area };
-                write(&line.symbol, self.symbols, symbol, if grey { t.faint } else { t.text }, DT_CENTER);
+                if let Some(picture) = &line.picture {
+                    let hidden = if self.theme.dark { picture.light < 0.2 } else { picture.light > 0.8 };
+                    let side = self.px(if hidden { 14.0 } else { 16.0 });
+                    let (x, y) = (left + (self.px(18.0) - side) / 2, (height - side) / 2);
+                    if hidden {
+                        // on a small box of the other kind, or it could hardly be seen
+                        let more = self.px(3.0);
+                        let tile =
+                            RECT { left: x - more, top: y - more, right: x + side + more, bottom: y + side + more };
+                        let under = if item.itemState.0 & ODS_SELECTED.0 != 0 && !grey { t.hot } else { t.behind };
+                        round(dc, tile, 5.0 * self.d, mix(t.behind, t.text, 0.75), under);
+                    }
+                    let _ = DrawIconEx(dc, x, y, picture.icon, side, side, 0, None, DI_NORMAL);
+                } else {
+                    write(&line.symbol, self.symbols, symbol, if grey { t.faint } else { t.text }, DT_CENTER);
+                }
                 let keys = RECT { right: width - self.px(16.0), ..area };
                 write(&line.keys, self.font, keys, if grey { t.faint } else { t.dim }, DT_RIGHT);
                 let taken = if line.keys.is_empty() { 0 } else { self.width(&line.keys) + self.px(12.0) };
@@ -568,15 +629,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn how_light_an_icon_is() {
+        assert!(lightness(&[255, 255, 255, 255, 0, 0, 0, 0]) > 0.99, "what can't be seen doesn't count");
+        assert!(lightness(&[128, 128, 128, 128]) > 0.99, "half transparent white is white");
+        assert!(lightness(&[0, 0, 0, 255]) < 0.01);
+        assert_eq!(lightness(&[0; 4]), 0.5);
+    }
+
+    /// Draws a line as Windows asks for it.
+    #[test]
+    fn a_line_with_a_picture() {
+        let png = include_bytes!("../../../assets/icons/fast-files.png");
+        assert!(Picture::from_png(b"no picture").is_none() && Picture::from_png(&png[..20]).is_none());
+        let items = [Item::new("Fast Files", 1).picture(Picture::from_png(png)), Item::new("Another", 2)];
+        let look = Look::new(HWND::default(), &items);
+        let (w, h) = (look.px(200.0), look.px(32.0));
+        let count = |line: usize| unsafe {
+            let screen = GetDC(None);
+            let dc = CreateCompatibleDC(Some(screen));
+            let bitmap = CreateCompatibleBitmap(screen, w, h);
+            let old = SelectObject(dc, bitmap.into());
+            let area = RECT { left: 0, top: 0, right: w, bottom: h };
+            look.draw(&DRAWITEMSTRUCT { itemData: line, hDC: dc, rcItem: area, ..Default::default() });
+            let behind = colour(look.colours.behind);
+            let room = (0..look.indent + look.px(8.0)).flat_map(|x| (0..h).map(move |y| (x, y)));
+            let count = room.filter(|(x, y)| GetPixel(dc, *x, *y) != behind).count();
+            SelectObject(dc, old);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(dc);
+            ReleaseDC(None, screen);
+            count
+        };
+        assert!(look.indent > 0 && count(0) > 100, "the picture is there");
+        assert_eq!(count(1), 0, "the room for it stays free");
+    }
+
+    #[test]
     fn behind_a_menu() {
+        let colours = Colours::of(&crate::theme::DARK);
         for d in [1.0, 1.25, 2.0] {
-            let (w, h, pixels) = paint_behind((200, 120), d, &DARK, 0.45);
+            let (w, h, pixels) = paint_behind((200, 120), d, &colours, 0.45);
             assert_eq!(pixels.len(), (w * h) as usize);
             let at = |x: i32, y: i32| pixels[(y * w + x) as usize];
             let room = (SHADOW * d).round() as i32;
             // the menu's colour in the middle and its edge around it
-            assert_eq!(at(w / 2, h / 2), 0xff00_0000 | DARK.behind);
-            assert_eq!(at(w / 2, room), 0xff00_0000 | DARK.edge);
+            assert_eq!(at(w / 2, h / 2), 0xff00_0000 | colours.behind);
+            assert_eq!(at(w / 2, room), 0xff00_0000 | colours.edge);
             // the shadow ends before the window does
             for x in 0..w {
                 assert!(at(x, 0) >> 24 <= 2 && at(x, h - 1) >> 24 <= 2);
