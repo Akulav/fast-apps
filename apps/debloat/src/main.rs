@@ -1,6 +1,6 @@
 //! Fast Debloat: turns off what Windows does for others, removes apps nobody asked for, and what uninstalled ones left
 //! behind. `tweaks.rs` is the list of switches and `engine.rs` turns them, `store.rs` knows the apps from the store,
-//! `scan.rs` finds leftovers and `clean.rs` takes them away. This file is the window. Nothing is ticked before the user
+//! `whole.rs` removes Edge and OneDrive, `scan.rs` finds leftovers and `clean.rs` takes them away. This file is the window. Nothing is ticked before the user
 //! does it, and all of it can be put back.
 #![windows_subsystem = "windows"]
 
@@ -9,6 +9,7 @@ mod engine;
 mod scan;
 mod store;
 mod tweaks;
+mod whole;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -103,6 +104,8 @@ type Context<'a> = &'a Cx<Message>;
 enum Subject {
     Tweak(&'static Tweak),
     App(store::App),
+    /// Edge or OneDrive, with everything they leave.
+    Whole(whole::Found),
     Left(Item),
 }
 
@@ -179,11 +182,27 @@ fn find(list: usize) -> Message {
                 lock: Lock::Free,
                 subject: Subject::App(app),
             };
-            store::list().into_iter().map(row).collect()
+            let mut rows: Vec<Row> = whole::list().into_iter().map(whole_row).collect();
+            rows.extend(store::list().into_iter().map(row));
+            rows
         }
         _ => find_leftovers(),
     };
     Message::Rows(list, rows)
+}
+
+fn whole_row(found: whole::Found) -> Row {
+    Row {
+        group: whole::GROUP,
+        name: found.program.name().into(),
+        why: found.words(),
+        // nobody misses what is left of something that is gone
+        advised: !found.installed,
+        size: (found.size > 0).then_some(found.size),
+        ticked: false,
+        lock: Lock::Free,
+        subject: Subject::Whole(found),
+    }
 }
 
 fn find_tweaks() -> Vec<Row> {
@@ -231,10 +250,12 @@ fn find_leftovers() -> Vec<Row> {
 /// Does what was ticked, and says how it went.
 fn carry_out(window: isize, subjects: Vec<Subject>) -> String {
     let (mut tweaks, mut apps, mut items) = (Vec::new(), Vec::new(), Vec::new());
+    let mut programs = Vec::new();
     for subject in subjects {
         match subject {
             Subject::Tweak(tweak) => tweaks.push(tweak),
             Subject::App(app) => apps.push(app),
+            Subject::Whole(found) => programs.push(found.program),
             Subject::Left(item) => items.push(item),
         }
     }
@@ -242,20 +263,26 @@ fn carry_out(window: isize, subjects: Vec<Subject>) -> String {
         return told(&engine::change(&tweaks, true), "turned off");
     }
     let mut failed = Vec::new();
-    let gone = if !apps.is_empty() {
+    let of_apps = !apps.is_empty() || !programs.is_empty();
+    let gone = if of_apps {
+        for program in &programs {
+            if let Err(why) = whole::remove(window, *program) {
+                failed.push((program.name().into(), why));
+            }
+        }
         for app in &apps {
             if let Err(why) = store::remove(app) {
                 failed.push((app.name.clone(), why));
             }
         }
-        apps.len() - failed.len()
+        programs.len() + apps.len() - failed.len()
     } else {
         let roots: Vec<PathBuf> = scan::roots().into_iter().map(|r| r.0).collect();
         let done = clean::clean(window, &items, &roots);
         failed = done.failed;
         done.gone.len()
     };
-    let what = if apps.is_empty() { "leftover" } else { "app" };
+    let what = if of_apps { "app" } else { "leftover" };
     let gone = match gone {
         0 => "Nothing was removed.".to_string(),
         n => format!("{} removed.", text::plural(n as u64, what)),
@@ -392,7 +419,7 @@ impl Debloat {
                     let words = if store::bring_back(&family) {
                         "It is here again."
                     } else {
-                        "Windows no longer has it. The store opens: get it there."
+                        "Windows no longer has it. Its page opens: get it there."
                     };
                     Message::Done(1, words.into())
                 });
@@ -598,7 +625,11 @@ impl Debloat {
         let scroll = self.lists[open].scroll.min(shown.len().saturating_sub(self.fit));
         self.lists[open].scroll = scroll;
         let mut y = list.top + 4.0 * d;
-        for line in shown.iter().skip(scroll).take(self.fit) {
+        let inner = rect(list.left, list.top + 4.0 * d, list.right, list.bottom - 4.0 * d);
+        let (roll, clip) = (c.roll(("list", open), scroll, ROW * d), c.clip(inner));
+        let spots = p.spots.len();
+        y -= roll.up;
+        for line in shown.iter().skip(roll.first).take(self.fit + 1) {
             let area = rect(list.left + 6.0 * d, y, list.right - 14.0 * d, y + ROW * d);
             match line {
                 Shown::Head(group) => self.paint_head(c, p, group, area)?,
@@ -606,9 +637,11 @@ impl Debloat {
             }
             y += ROW * d;
         }
+        drop(clip);
+        page::within(&mut p.spots, spots, inner);
         let most = shown.len().saturating_sub(self.fit).max(1) as f32;
         let part = self.fit as f32 / shown.len() as f32;
-        self.line.draw(c, list, list.right - 7.0 * d, part, scroll as f32 / most, t.dim);
+        self.line.draw(c, list, list.right - 7.0 * d, part, roll.at / most, t.dim);
         self.paint_foot(c, p, list.bottom)
     }
 
@@ -664,6 +697,7 @@ impl Debloat {
             _ if row.lock == Lock::Done => "off",
             Subject::Left(_) if row.advised => "sure",
             Subject::Left(_) => "maybe",
+            Subject::Whole(_) if row.advised => "left over",
             _ if row.advised => "",
             _ => "your call",
         };
@@ -690,6 +724,11 @@ impl Debloat {
             let place = match &row.subject {
                 Subject::Left(item) => item.place(),
                 Subject::App(app) => app.family.clone(),
+                Subject::Whole(found) if found.program == whole::Program::Edge => {
+                    "Windows asks for permission. An update of Windows may bring it back. WebView2 stays: other apps need it."
+                        .into()
+                }
+                Subject::Whole(_) => "Its folders go to the recycle bin, its keys are saved first.".into(),
                 Subject::Tweak(tweak) if tweak.parts.iter().any(|p| p.machine()) => {
                     "For everyone on this PC: Windows asks for permission.".into()
                 }
@@ -749,6 +788,10 @@ impl Debloat {
                 let all = |r: &&Row| matches!(r.subject, Subject::Tweak(t) if t.parts.iter().any(|p| p.machine()));
                 let asks = if ticked.iter().any(all) { " Windows asks for permission once." } else { "" };
                 format!("Turn {things} off?{asks}")
+            }
+            Tab::Apps if ticked.iter().any(|r| matches!(&r.subject, Subject::Whole(f) if f.installed)) => {
+                let many = if count == 1 { ticked[0].name.clone() } else { format!("{count} apps") };
+                format!("Remove {many} completely? This can take some minutes.")
             }
             Tab::Apps => {
                 format!("Remove {}, with what they kept here? The store has them.", text::plural(count, "app"))
@@ -956,8 +999,10 @@ const TABS: [(Tab, &str, &str); 6] = [
 
 fn main() {
     let mut arguments = std::env::args().skip(1);
-    if arguments.next().as_deref() == Some("--change") {
-        std::process::exit(engine::obey_all(arguments));
+    match arguments.next().as_deref() {
+        Some("--change") => std::process::exit(engine::obey_all(arguments)),
+        Some("--remove") => std::process::exit(whole::obey(&arguments.next().unwrap_or_default())),
+        _ => {}
     }
     apps::renamed("Fast Leftovers", "Fast Debloat");
     let options = Options { name: "Fast Debloat", key: KEY, size: (1100, 760), smallest: (820, 520), video: false };

@@ -165,6 +165,17 @@ pub const TASKBAR_NAMES: Setting = switch(
     "Names next to the icons",
     "The title of each open app’s window, while there is room.",
 );
+pub const TASKBAR_APART: Setting = Setting {
+    choices: &[("One", 0), ("Each its own", 1)],
+    ..switch(
+        TASKBAR,
+        "Apart",
+        false,
+        "Windows of the same app",
+        "All behind one button, or a button for each window. Tabs inside a window stay with it: browsers don’t tell \
+         Windows about them.",
+    )
+};
 pub const TASKBAR_SECONDS: Setting =
     switch(TASKBAR, "Seconds", false, "Seconds in the clock", "It is drawn once a second then.");
 
@@ -193,7 +204,7 @@ pub const ALL: &[(App, &str, &[Setting])] = &[
     (apps::NOTEPAD, "Notepad", &[WRAP, NUMBERS, SPACES, TAB, KEEP]),
     (apps::TASKS, "Tasks", &[PAUSE, GROUPED, EVERY_THREAD, STAY_ON_TOP]),
     (apps::START, "Start", &[START_ON, START_REPLACES, START_FILES, START_TASKS]),
-    (apps::TASKBAR, "Taskbar", &[TASKBAR_ON, TASKBAR_PLACE, TASKBAR_NAMES, TASKBAR_SECONDS]),
+    (apps::TASKBAR, "Taskbar", &[TASKBAR_ON, TASKBAR_PLACE, TASKBAR_APART, TASKBAR_NAMES, TASKBAR_SECONDS]),
 ];
 
 #[cfg(test)]

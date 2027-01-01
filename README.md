@@ -211,7 +211,7 @@ SSDs and USB sticks decide themselves where they write, so an old copy can stay 
 | --- | --- |
 | **There at once** | The first list is on the screen about 0.1 s after the start, and watching it takes less than a tenth of a percent of the processor. |
 | **Processes** | Processor, memory, disk, network and graphics of each, together with those that belong to it. End it or the whole tree, change its priority, pause it, find its file. Go to its window, or ask it to close as its X does. Those that don't answer are marked. |
-| **Performance** | Processor (all cores too), memory, every disk, network and graphics card, with graphs that have a scale and a time axis. |
+| **Performance** | Processor (all cores too), memory, every disk, network and graphics card, with graphs that have a scale and a time axis. Each has its own colour; point at one to see what it was then. Who uses the most stands above it. |
 | **Temperatures** | Of disks and graphics cards. That of the processor too, if HWiNFO or MSI Afterburner shares it: Windows keeps it for itself. |
 | **Wear of disks** | How much of an SSD's life is used, what was written in all, hours, errors and warnings. Some of it needs an administrator. |
 | **Startup apps, services** | Turn off what starts with Windows and see where it is. Start, stop and restart services, and choose when they start. |
@@ -220,6 +220,7 @@ SSDs and USB sticks decide themselves where they write, so an old copy can stay 
 
 - **Type what you want to change:** *dark mode*, *mouse speed*, *proxy*, *environment variables*. Around 1,400 settings are searched with every letter, in about a millisecond: those of Windows' settings app, of the old Control Panel, and of tools that neither of them mentions. A letter wrong is fine.
 - **About sixty are changed right here**, without opening anything: the look, the taskbar, Explorer, mouse, keyboard, snapping, power and games. What is shown is always what Windows says at that moment.
+- **`Ctrl+Z`** takes back what you changed there.
 - **The others open exactly where they are** in Windows. Windows lets no other program change them safely.
 - **This PC:** Windows, the board and its BIOS, processor, each stick of memory, graphics and screens, disks, network cards, and every device with its driver. The same search finds it: *bios version*, *ram speed*. `Enter` copies the answer.
 - **To send to somebody:** copy or save everything about the PC, if you like without names, addresses and serial numbers.
@@ -246,12 +247,14 @@ Start, your pinned apps, the open windows, and on the right the network, the vol
 
 - Windows' own taskbar is only hidden, not changed. Turn this off, end it or let it crash, and Windows' own is back.
 - A click opens, brings to front or minimizes. A right click pins, closes, and ends a program that hangs (**End task**). The mouse wheel over the volume changes it.
-- **The arrow** shows the icons that other programs have next to the clock, and the name of the one under the mouse. A click or a right click on one does what it does in Windows' own taskbar.
+- **The arrow** shows the icons that other programs have next to the clock, and the name of the one under the mouse. A click or a right click on one does what it does in Windows' own taskbar. Drag one onto the bar and it stays there.
+- **Your order:** drag the apps to where you want them. Windows of the same app share a button or have one each, as you like.
 - What it doesn't have: numbers and progress on the icons, previews of windows, and the lists of recent files behind them. It doesn't save memory either, as Explorer keeps its own taskbar loaded.
 
 ## Fast Debloat
 
 - **Windows:** ads and suggestions, what Windows sends and remembers, Copilot and AI, and what runs in the background for nobody. Each says in plain words what you lose, and what is off already is shown as such.
+- **Microsoft Edge and OneDrive, completely:** uninstalled, and then what they leave in folders and in the registry. With Edge go its bookmarks and passwords. Edge outside of Europe has to be told that it may go, which Microsoft does not support, and an update of Windows can bring it back. Your files in OneDrive stay where they are, and WebView2, which other apps show web pages with, stays too.
 - **Apps** from the store that you didn't ask for. One that was used in the last month is never recommended.
 - **Leftovers** of uninstalled apps: entries in the list of apps, shortcuts and startup entries that lead nowhere, folders nobody has used for months, and keys in the registry. *Sure* is what names a program that isn't there any more, *maybe* is what only looks forgotten. Folders that may hold saved games say so.
 - **It only suggests.** Nothing is ticked before you do it. One button ticks what nobody misses.

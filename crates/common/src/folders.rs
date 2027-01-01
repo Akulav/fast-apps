@@ -701,8 +701,10 @@ impl Chooser {
             return c.line_in(words, area, 13.0, false, Align::Centre, t.dim);
         }
         self.scroll = self.scroll.min(count.saturating_sub(self.fit));
-        for row in self.scroll..(self.scroll + self.fit).min(count) {
-            let y = inner.top + (row - self.scroll) as f32 * ROW * d;
+        let roll = c.roll(("folders", &self.place), self.scroll, ROW * d);
+        let (spots, clip) = (p.spots.len(), c.clip(inner));
+        for row in roll.first..(roll.first + self.fit + 1).min(count) {
+            let y = inner.top + (row - roll.first) as f32 * ROW * d - roll.up;
             let line = rect(area.left + 4.0 * d, y, area.right - 12.0 * d, y + ROW * d);
             let (hit, into) = (Hit::Row(row), Hit::Into(row));
             if self.marked == Some(row) {
@@ -726,9 +728,11 @@ impl Chooser {
             c.symbol("\u{E76C}", arrow, 10.0, t.dim)?;
             p.spots.push((arrow, into));
         }
+        drop(clip);
+        page::within(&mut p.spots, spots, inner);
         let most = count.saturating_sub(self.fit).max(1) as f32;
         let part = self.fit as f32 / count as f32;
-        self.line.draw(c, inner, area.right - 6.0 * d, part, self.scroll as f32 / most, t.dim);
+        self.line.draw(c, inner, area.right - 6.0 * d, part, roll.at / most, t.dim);
         Ok(())
     }
 }

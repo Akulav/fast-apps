@@ -157,9 +157,11 @@ impl Documents {
         };
         let count = found.rows.len();
         self.scroll = self.scroll.min(count.saturating_sub(self.fit));
-        for row in self.scroll..(self.scroll + self.fit).min(count) {
+        let roll = c.roll("documents", self.scroll, ROW * d);
+        let (spots, clip) = (self.spots.len(), c.clip(list));
+        for row in roll.first..(roll.first + self.fit + 1).min(count) {
             let Some(doc) = self.doc(row) else { continue };
-            let y = list.top + (row - self.scroll) as f32 * ROW * d;
+            let y = list.top + (row - roll.first) as f32 * ROW * d - roll.up;
             let line = rect(area.left + 6.0 * d, y + d, area.right - 14.0 * d, y + (ROW - 1.0) * d);
             let hit = Hit::Doc(row);
             if row == self.marked {
@@ -194,9 +196,11 @@ impl Documents {
             }
             self.spots.push((line, hit));
         }
+        drop(clip);
+        fast_common::page::within(&mut self.spots, spots, list);
         let most = count.saturating_sub(self.fit).max(1) as f32;
         let part = self.fit as f32 / count as f32;
-        self.line.draw(c, list, area.right - 7.0 * d, part, self.scroll as f32 / most, t.dim);
+        self.line.draw(c, list, area.right - 7.0 * d, part, roll.at / most, t.dim);
         Ok(())
     }
 
@@ -245,8 +249,10 @@ impl Documents {
             (0, true) => c.measure("Name", 11.0, true)? + 16.0 * d,
             (n, _) => c.measure(&format!("{unit} {n}"), 11.0, true)?.max(c.measure("Name", 11.0, true)?) + 16.0 * d,
         };
-        for (at, one) in places.lines.iter().enumerate().skip(self.place_scroll).take(self.place_fit) {
-            let y = list.top + (at - self.place_scroll) as f32 * PLACE * d;
+        let roll = c.roll(("places", self.marked), self.place_scroll, PLACE * d);
+        let (spots, clip) = (self.spots.len(), c.clip(list));
+        for (at, one) in places.lines.iter().enumerate().skip(roll.first).take(self.place_fit + 1) {
+            let y = list.top + (at - roll.first) as f32 * PLACE * d - roll.up;
             let line = rect(area.left + 8.0 * d, y + d, area.right - 14.0 * d, y + (PLACE - 1.0) * d);
             let hit = Hit::Place(at);
             c.round_box(line, 8.0, t.raised, 0.8 * c.fade(("place", at), line, self.hot.as_ref() == Some(&hit)));
@@ -262,9 +268,11 @@ impl Documents {
             c.marked(&one.text, &one.marks, words, 13.0, true, t.text)?;
             self.spots.push((line, hit));
         }
+        drop(clip);
+        fast_common::page::within(&mut self.spots, spots, list);
         let most = count.saturating_sub(self.place_fit).max(1) as f32;
         let part = self.place_fit as f32 / count.max(1) as f32;
-        self.place_line.draw(c, list, area.right - 7.0 * d, part, self.place_scroll as f32 / most, t.dim);
+        self.place_line.draw(c, list, area.right - 7.0 * d, part, roll.at / most, t.dim);
         Ok(())
     }
 

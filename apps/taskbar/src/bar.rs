@@ -1,22 +1,27 @@
 //! The bar itself: Start, the apps, and on the right what one wants to know at a glance.
 
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::process::Command as Run;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::sync::{LazyLock, Mutex};
 
-use fast_common::canvas::{Align, CONTROL, Canvas, Rect, inset, rect};
+use fast_common::canvas::{Align, CONTROL, Canvas, Image, Rect, inset, rect};
 use fast_common::page::{self, Spot};
 use fast_common::pictures::{self, Pictures};
 use fast_common::shell::Pixels;
 use fast_common::window::{self, App, Button, Buttons, Cx, Event, Item, Options, Poster};
-use fast_common::{apps, settings};
+use fast_common::{apps, menu, settings};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Result, w};
 
+use crate::drag::Ghost;
+use crate::kept::{self, Kept};
 use crate::pins::{self, Pin};
 use crate::status::{self, Network};
 use crate::watch::{self, Program, State, Win};
@@ -31,6 +36,11 @@ const WIDE: f32 = 44.0;
 const NARROW: f32 = 30.0;
 /// With the title of the window next to the icon.
 const NAMED: f32 = 168.0;
+/// So many seconds after the start the icons for the menus are loaded. Windows sometimes answers with a blank sheet when it
+/// is asked for the same icon by many at once, and the bar itself needs them first.
+const CALM: u32 = 2;
+/// An icon that was dragged out of the arrow's window.
+const BESIDE: f32 = 30.0;
 /// More windows than anyone picks from a menu.
 const MOST: usize = 24;
 
@@ -41,11 +51,30 @@ enum Hit {
     /// The apps there is no room for.
     More,
     Peek,
+    /// One of the icons next to the arrow.
+    Kept(usize),
     Language,
     Status,
     Volume,
     Clock,
     Desktop,
+}
+
+/// A button that is held, and may be dragged.
+struct Drag {
+    /// It is an app's. Otherwise an icon next to the arrow.
+    app: bool,
+    /// The app's key, or what Windows calls the icon: others may come and go meanwhile.
+    key: String,
+    /// Where the mouse went down, where it is, and how far from the left edge of the button that was.
+    from: (f32, f32),
+    x: f32,
+    grab: f32,
+    /// Far enough to be no click.
+    moved: bool,
+    /// Above or below the bar.
+    out: bool,
+    ghost: Option<Ghost>,
 }
 
 #[derive(Clone, Debug)]
@@ -54,8 +83,8 @@ pub enum Do {
     Open(String, bool),
     Pin(Arc<Program>),
     Unpin(String),
-    /// To the left or to the right.
-    Move(String, bool),
+    /// From one place to another.
+    Move(usize, usize),
     Close(Vec<isize>),
     /// The program is ended without being asked.
     End(Vec<isize>, String),
@@ -72,8 +101,16 @@ pub enum Message {
     Chose(Option<Do>),
     /// What other programs have next to the clock, and where to say which one was chosen.
     Icons(Vec<tray::Icon>, Sender<tray::Choice>),
-    /// A program could not be ended.
-    Stays,
+    /// Something is held over the bar, at this place on the screen.
+    Over(Option<i32>),
+    /// An icon was dragged onto the bar.
+    Keep(String, i32),
+    Beside(Vec<Kept>, HashSet<String>),
+    Running(HashSet<String>),
+    /// Icons for the menus.
+    Small(Vec<(Arc<str>, Pixels)>),
+    /// Something went wrong.
+    Words(String),
 }
 
 type Context<'a> = &'a Cx<Message>;
@@ -85,6 +122,8 @@ struct Shown {
     windows: Vec<Win>,
     icon: Arc<str>,
     name: String,
+    /// What it is known by, also when it is not there for a while.
+    key: String,
 }
 
 struct Bar {
@@ -109,6 +148,63 @@ struct Bar {
     held: Option<Hit>,
     /// The edges of the Start button, for Fast Start.
     start: (f32, f32),
+    dpi: f32,
+    /// The order the user has dragged the buttons into, by their keys. What isn't in it comes last.
+    order: Vec<String>,
+    drag: Option<Drag>,
+    /// Where the app that is dragged would be dropped.
+    to: usize,
+    /// Icons of other programs that stay here, and how they look.
+    beside: Vec<Kept>,
+    looks: Vec<Option<(Image, f32)>>,
+    /// The programs that run, for those icons.
+    running: HashSet<String>,
+    /// An icon is held over the bar here.
+    coming: Option<f32>,
+    /// Where those icons end on the right.
+    beside_end: f32,
+    /// The icons of apps for the menus, and which ones were asked for.
+    small: HashMap<Arc<str>, Arc<Pixels>>,
+    asked: HashSet<Arc<str>>,
+}
+
+/// A number for something that moves, whatever its place is.
+fn id(what: &str, key: &str) -> u64 {
+    let mut hash = DefaultHasher::new();
+    (what, key).hash(&mut hash);
+    hash.finish()
+}
+
+/// Where a button goes that is dragged with its middle at `middle`, between others that are this wide, from `left` on. They
+/// make room once it covers half of them.
+fn slot(widths: &[f32], own: f32, left: f32, middle: f32) -> usize {
+    let (mut at, mut to) = (left, 0);
+    for (i, wide) in widths.iter().enumerate() {
+        if middle > at + (wide + own) / 2.0 {
+            to = i + 1;
+        }
+        at += wide;
+    }
+    to
+}
+
+/// Brings the buttons into the order the user wants. One that isn't in it stands next to its like, or at the end.
+fn in_order(mut shown: Vec<Shown>, order: &[String]) -> Vec<Shown> {
+    if order.is_empty() {
+        return shown;
+    }
+    let place = |s: &Shown| order.iter().position(|o| *o == s.key);
+    let new: Vec<Shown> = shown.extract_if(.., |s| place(s).is_none()).collect();
+    shown.sort_by_key(place);
+    for app in new {
+        let like = shown.iter().rposition(|s| s.icon == app.icon);
+        shown.insert(like.map_or(shown.len(), |l| l + 1), app);
+    }
+    shown
+}
+
+fn load_beside() -> Message {
+    Message::Beside(kept::load(), kept::running())
 }
 
 fn hwnd(window: isize) -> HWND {
@@ -177,7 +273,21 @@ impl Bar {
             room: usize::MAX,
             held: None,
             start: (0.0, 0.0),
+            dpi: unsafe { GetDpiForWindow(cx.hwnd) }.max(96) as f32 / 96.0,
+            order: Vec::new(),
+            drag: None,
+            to: 0,
+            beside: Vec::new(),
+            looks: Vec::new(),
+            running: HashSet::new(),
+            coming: None,
+            beside_end: 0.0,
+            small: HashMap::new(),
+            asked: HashSet::new(),
         };
+        if at == 0 {
+            cx.poster.run(load_beside);
+        }
         cx.timer(TIME, 1000);
         cx.poster.run(load_pins);
         let mut bars = BARS.lock().unwrap();
@@ -194,18 +304,34 @@ impl Bar {
         for pin in &self.pins {
             let icon = pin.place.as_str().into();
             let program = Arc::new(Program::default());
-            shown.push(Shown { pin: Some(pin.clone()), program, windows: Vec::new(), icon, name: pin.name.clone() });
+            let (name, key) = (pin.name.clone(), pin.place.clone());
+            shown.push(Shown { pin: Some(pin.clone()), program, windows: Vec::new(), icon, name, key });
         }
+        let apart = settings::TASKBAR_APART.on();
         let mut unknown = Vec::new();
         for window in self.state.windows.iter().filter(mine) {
             let key = window.program.key();
-            let place = shown.iter().position(|s| match &s.pin {
+            let like = |s: &Shown| match &s.pin {
                 Some(pin) => pin.is(&window.program),
                 None => s.program.key() == key,
-            });
-            if let Some(at) = place {
-                shown[at].program = window.program.clone();
-                shown[at].windows.push(window.clone());
+            };
+            if let Some(at) = shown.iter().position(like) {
+                let first = &mut shown[at];
+                if !apart || first.windows.is_empty() {
+                    first.program = window.program.clone();
+                    first.windows.push(window.clone());
+                    continue;
+                }
+                let app = Shown {
+                    pin: first.pin.clone(),
+                    program: window.program.clone(),
+                    windows: vec![window.clone()],
+                    icon: first.icon.clone(),
+                    name: first.name.clone(),
+                    key: format!("{}\n{}", first.key, window.window),
+                };
+                let last = shown.iter().rposition(like).unwrap_or(at);
+                shown.insert(last + 1, app);
                 continue;
             }
             let place = pins::place_of(&window.program);
@@ -215,13 +341,37 @@ impl Bar {
             }
             let name = name.unwrap_or_else(|| window.title.clone());
             let (program, windows) = (window.program.clone(), vec![window.clone()]);
-            shown.push(Shown { pin: None, program, windows, icon: place.as_str().into(), name });
+            shown.push(Shown { pin: None, program, windows, icon: place.as_str().into(), name, key: place });
         }
-        self.shown = shown;
+        self.shown = in_order(shown, &self.order);
+        if self.seconds >= CALM {
+            self.load_small(cx);
+        }
         if !unknown.is_empty() {
             cx.poster.run(move || {
                 let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
                 Message::Names(unknown.into_iter().map(|p| (p.clone(), pins::name_of(&p))).collect())
+            });
+        }
+    }
+
+    /// The icons of new apps for the menus.
+    fn load_small(&mut self, cx: Context) {
+        let side = (menu::PICTURE * self.dpi).round() as u32;
+        let icons = self.shown.iter().map(|s| &s.icon).filter(|i| !i.is_empty());
+        let new: Vec<Arc<str>> = icons.filter(|i| !self.asked.contains(*i)).cloned().collect();
+        if !new.is_empty() {
+            self.asked.extend(new.iter().cloned());
+            cx.poster.run(move || {
+                let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+                Message::Small(
+                    new.into_iter()
+                        .filter_map(|i| {
+                            let pixels = pictures::load(&i, side).or_else(|| pictures::load(&i, side))?;
+                            Some((i, pixels))
+                        })
+                        .collect(),
+                )
             });
         }
     }
@@ -270,12 +420,37 @@ impl Bar {
             }
             Message::Picture(key, pixels) => self.arrived.push((key, pixels)),
             Message::Icons(icons, chosen) => self.show_icons(cx, icons, chosen),
-            Message::Stays => {
+            Message::Words(words) => {
                 if let Some(place) = self.placed {
                     let x = place.left + self.left_of(Hit::Clock) as i32;
                     let dark = fast_common::theme::Theme::current().dark;
-                    let words = "Windows doesn’t let it be ended. It may run as administrator.";
-                    cx.later(move |hwnd| tip::show(hwnd, words, x, place.top - 6, dark));
+                    cx.later(move |hwnd| tip::show(hwnd, &words, x, place.top - 6, dark));
+                }
+            }
+            Message::Small(icons) => {
+                self.small.extend(icons.into_iter().map(|(name, pixels)| (name, Arc::new(pixels))));
+                return;
+            }
+            Message::Over(x) => {
+                let left = self.placed.map_or(0, |p| p.left);
+                self.coming = x.map(|x| (x - left) as f32);
+            }
+            Message::Keep(id, x) => {
+                let at = self.beside_slot((x - self.placed.map_or(0, |p| p.left)) as f32, self.beside.len());
+                let mut ids: Vec<String> = self.beside.iter().map(|k| k.id.clone()).collect();
+                ids.insert(at, id);
+                self.keep(cx, ids);
+            }
+            Message::Beside(beside, running) => {
+                self.looks.clear();
+                (self.beside, self.running) = (beside, running);
+            }
+            Message::Running(running) => {
+                let dim = |s: &Self, r| s.beside.iter().map(|k| k.runs(r)).collect::<Vec<_>>();
+                let same = dim(self, &running) == dim(self, &self.running);
+                self.running = running;
+                if same {
+                    return;
                 }
             }
             Message::Chose(Some(what)) => self.carry_out(cx, what),
@@ -305,6 +480,112 @@ impl Bar {
         });
     }
 
+    /// Other icons of other programs stay on the bar, or in another order.
+    fn keep(&mut self, cx: Context, ids: Vec<String>) {
+        // in the right order at once; what is new needs a moment
+        self.looks.clear();
+        self.beside.retain(|k| ids.contains(&k.id));
+        self.beside.sort_by_key(|k| ids.iter().position(|i| *i == k.id));
+        cx.poster.run(move || {
+            kept::save(&ids);
+            load_beside()
+        });
+    }
+
+    /// Which place between the icons next to the arrow a point belongs to, if there are so many of them.
+    fn beside_slot(&self, x: f32, count: usize) -> usize {
+        let wide = BESIDE * self.dpi;
+        let left = self.beside_end - (count + 1) as f32 * wide;
+        (((x - left) / wide).floor().max(0.0) as usize).min(count)
+    }
+
+    /// Puts a button at another place, and remembers that.
+    fn move_app(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.shown.len() || to >= self.shown.len() {
+            return;
+        }
+        let app = self.shown.remove(from);
+        self.shown.insert(to, app);
+        self.order = self.shown.iter().map(|s| s.key.clone()).collect();
+        let mut pins: Vec<Pin> = Vec::new();
+        for pin in self.shown.iter().filter_map(|s| s.pin.as_ref()) {
+            if !pins.contains(pin) {
+                pins.push(pin.clone());
+            }
+        }
+        if pins != self.pins {
+            self.pins = pins.clone();
+            self.change_pins(move || pins::save(&pins));
+        }
+    }
+
+    /// The mouse moved while something is held. True if that is dragged now.
+    fn dragged(&mut self, cx: Context, x: f32, y: f32) -> bool {
+        let Some(drag) = &mut self.drag else { return false };
+        let far = flyout::FAR * self.dpi;
+        let bar = self.placed.unwrap_or_default();
+        let mouse = POINT { x: bar.left + x as i32, y: bar.top + y as i32 };
+        drag.x = x;
+        if !drag.moved && ((x - drag.from.0).abs() > far || (y - drag.from.1).abs() > far * 2.0) {
+            drag.moved = true;
+            cx.stop_timer(TIP);
+            cx.later(tip::hide);
+            let picture = self.beside.iter().find(|k| !drag.app && k.id == drag.key).and_then(|k| k.picture.as_ref());
+            drag.ghost = picture.and_then(|p| Ghost::new(p, mouse));
+        }
+        let high = (bar.bottom - bar.top) as f32;
+        drag.out = y < -8.0 * self.dpi || y > high + 8.0 * self.dpi;
+        if let Some(ghost) = &drag.ghost {
+            ghost.follow(mouse);
+            self.coming = (!drag.out).then_some(x);
+        }
+        cx.redraw();
+        true
+    }
+
+    /// The button is up: it was a click, or what was dragged stays here.
+    fn dropped(&mut self, cx: Context, drag: Drag, x: f32, y: f32) {
+        self.coming = None;
+        if !drag.moved {
+            if let Some(hit @ (Hit::App(_) | Hit::Kept(_))) = page::hit(&self.spots, x, y)
+                && self.key_of(hit) == Some(&drag.key)
+            {
+                self.pressed(cx, hit);
+            }
+        } else if drag.app {
+            if let Some(from) = self.shown.iter().position(|s| s.key == drag.key) {
+                self.move_app(from, self.to);
+            }
+        } else {
+            let mut ids: Vec<String> = self.beside.iter().map(|k| k.id.clone()).filter(|i| *i != drag.key).collect();
+            if !drag.out {
+                ids.insert(self.beside_slot(x, ids.len()), drag.key);
+            }
+            self.keep(cx, ids);
+        }
+    }
+
+    fn key_of(&self, hit: Hit) -> Option<&String> {
+        match hit {
+            Hit::App(at) => Some(&self.shown.get(at)?.key),
+            Hit::Kept(at) => Some(&self.beside.get(at)?.id),
+            _ => None,
+        }
+    }
+
+    fn kept_clicked(&self, cx: Context, at: usize, right: bool) {
+        let Some(kept) = self.beside.get(at) else { return };
+        let (program, name, poster) =
+            (kept.program.to_string_lossy().into_owned(), kept.name.clone(), cx.poster.clone());
+        if !kept.runs(&self.running) && !right {
+            return open(program, false);
+        }
+        cx.later(tip::hide);
+        tray::click_kept(cx.hwnd.0 as isize, kept.id.clone(), right, move || {
+            poster.post(Message::Words(format!("{name} has no icon there now. It may not be running.")));
+        });
+    }
+
     fn carry_out(&mut self, cx: Context, what: Do) {
         match what {
             Do::Show(window) => cx.later(move |_| bring(window)),
@@ -315,14 +596,7 @@ impl Bar {
                 pins.retain(|p| p.place != place);
                 self.change_pins(move || pins::save(&pins));
             }
-            Do::Move(place, right) => {
-                let mut pins = self.pins.clone();
-                if let Some(at) = pins.iter().position(|p| p.place == place) {
-                    let to = if right { (at + 1).min(pins.len() - 1) } else { at.saturating_sub(1) };
-                    pins.swap(at, to);
-                    self.change_pins(move || pins::save(&pins));
-                }
-            }
+            Do::Move(from, to) => self.move_app(from, to),
             Do::Close(windows) => {
                 for window in windows {
                     let _ = unsafe { PostMessageW(Some(hwnd(window)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
@@ -332,7 +606,8 @@ impl Bar {
                 let poster = cx.poster.clone();
                 std::thread::spawn(move || {
                     if !end::end(&windows, &path) {
-                        poster.post(Message::Stays);
+                        let words = "Windows doesn’t let it be ended. It may run as administrator.";
+                        poster.post(Message::Words(words.into()));
                     }
                 });
             }
@@ -376,25 +651,27 @@ impl Bar {
                 cx.later(move |_| bring(window));
             }
             several => {
-                let items = several.iter().take(MOST).map(|w| self.line_of(w)).collect();
+                let items = several.iter().take(MOST).map(|w| self.line_of(app, w)).collect();
                 self.menu(cx, items, self.left_of(Hit::App(at)));
             }
         }
     }
 
-    fn line_of(&self, window: &Win) -> Item<Do> {
+    fn line_of(&self, app: &Shown, window: &Win) -> Item<Do> {
         let mut title: String = window.title.chars().take(70).collect();
         if title.len() < window.title.len() {
             title.push('…');
         }
-        let symbol = if window.window == self.state.front { "\u{E73E}" } else { "\u{E737}" };
-        Item::new(title.replace('&', "&&").replace('\t', " "), Do::Show(window.window)).symbol(symbol)
+        Item::new(title.replace('&', "&&").replace('\t', " "), Do::Show(window.window))
+            .symbol("\u{E737}")
+            .picture(self.small.get(&app.icon).cloned())
+            .marked(window.window == self.state.front)
     }
 
     fn app_menu(&self, cx: Context, at: usize) {
         let Some(app) = self.shown.get(at) else { return };
         let mut items = vec![Item::info(app.name.replace('&', "&&")), Item::line()];
-        items.extend(app.windows.iter().take(MOST).map(|w| self.line_of(w)));
+        items.extend(app.windows.iter().take(MOST).map(|w| self.line_of(app, w)));
         if !app.windows.is_empty() {
             items.push(Item::line());
         }
@@ -406,15 +683,11 @@ impl Bar {
             items.push(administrator.symbol("\u{EA18}").when(!place.is_empty()));
         }
         items.push(Item::line());
+        let last = self.shown.len() - 1;
+        items.push(Item::new("Move left", Do::Move(at, at.saturating_sub(1))).symbol("\u{E76B}").when(at > 0));
+        items.push(Item::new("Move right", Do::Move(at, at + 1)).symbol("\u{E76C}").when(at < last));
         match &app.pin {
-            Some(pin) => {
-                let last = self.pins.len().saturating_sub(1);
-                items.push(Item::new("Move left", Do::Move(pin.place.clone(), false)).symbol("\u{E76B}").when(at > 0));
-                items.push(
-                    Item::new("Move right", Do::Move(pin.place.clone(), true)).symbol("\u{E76C}").when(at < last),
-                );
-                items.push(Item::new("Unpin", Do::Unpin(pin.place.clone())).symbol("\u{E77A}"));
-            }
+            Some(pin) => items.push(Item::new("Unpin", Do::Unpin(pin.place.clone())).symbol("\u{E77A}")),
             None => {
                 items.push(Item::new("Pin", Do::Pin(app.program.clone())).symbol("\u{E718}").when(!place.is_empty()))
             }
@@ -446,9 +719,23 @@ impl Bar {
         let Some(area) = self.placed else { return };
         let middle = self.spots.iter().find(|s| s.1 == Hit::Peek).map_or(0.0, |s| (s.0.left + s.0.right) / 2.0);
         let poster = cx.poster.clone();
+        let ids: Vec<Option<String>> = icons.iter().map(|i| i.id.clone()).collect();
         cx.later(move |hwnd| {
             tip::hide(hwnd);
-            let choice = flyout::choose(hwnd, icons, area.left + middle as i32, area);
+            let to = poster.clone();
+            let over = Box::new(move |x| {
+                to.post(Message::Over(x));
+            });
+            let choice = match flyout::choose(hwnd, icons, area.left + middle as i32, area, over) {
+                flyout::Done::Click(at, right) => Some((at, right)),
+                flyout::Done::Keep(at, x) => {
+                    if let Some(id) = ids.into_iter().nth(at).flatten() {
+                        poster.post(Message::Keep(id, x));
+                    }
+                    None
+                }
+                flyout::Done::Closed => None,
+            };
             if choice.is_none() {
                 poster.post(Message::Chose(None));
             }
@@ -460,9 +747,10 @@ impl Bar {
         let hidden = self.shown.iter().skip(self.room);
         let line = |app: &Shown| match &app.windows[..] {
             [] => {
-                vec![Item::new(app.name.replace('&', "&&"), Do::Open(app.icon.to_string(), false)).symbol("\u{E8A7}")]
+                let item = Item::new(app.name.replace('&', "&&"), Do::Open(app.icon.to_string(), false));
+                vec![item.symbol("\u{E8A7}").picture(self.small.get(&app.icon).cloned())]
             }
-            windows => windows.iter().map(|w| self.line_of(w)).collect(),
+            windows => windows.iter().map(|w| self.line_of(app, w)).collect(),
         };
         self.menu(cx, hidden.flat_map(line).take(MOST).collect(), self.left_of(Hit::More));
     }
@@ -473,9 +761,11 @@ impl Bar {
             Hit::App(at) if unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 => self.another(at),
             Hit::App(at) => self.app_clicked(cx, at),
             Hit::More => self.more_menu(cx),
+            Hit::Kept(at) => self.kept_clicked(cx, at, false),
             Hit::Peek => {
                 let poster = cx.poster.clone();
-                tray::open(cx.hwnd.0 as isize, move |icons, chosen| {
+                let here = self.beside.iter().map(|k| k.id.clone()).collect();
+                tray::open(cx.hwnd.0 as isize, here, move |icons, chosen| {
                     poster.post(Message::Icons(icons, chosen));
                 });
             }
@@ -519,6 +809,10 @@ impl Bar {
                 }
             }
             Hit::Peek => "Icons of other programs".into(),
+            Hit::Kept(at) => self.beside.get(at).map_or(String::new(), |k| match k.runs(&self.running) {
+                true => k.name.clone(),
+                false => format!("{} is not running", k.name),
+            }),
             Hit::Language => "Language of the keyboard".into(),
             Hit::Desktop => "Desktop".into(),
             Hit::Start | Hit::More => String::new(),
@@ -598,7 +892,9 @@ impl Bar {
             c.line_in(language, area, 12.0, false, Align::Centre, t.text)?;
             right = next;
         }
+        self.beside_end = right;
         if self.at == 0 {
+            right = self.beside(c, right);
             let (area, next) = self.item(c, right, 26.0, Hit::Peek);
             c.symbol("\u{E70E}", area, 10.0, t.dim)?;
             right = next;
@@ -606,10 +902,54 @@ impl Bar {
         Ok(right)
     }
 
+    /// The icons of other programs that stay here, with room for the one that is held over them.
+    fn beside(&mut self, c: &Canvas, end: f32) -> f32 {
+        let d = c.dpi;
+        while self.looks.len() < self.beside.len() {
+            let picture = self.beside[self.looks.len()].picture.as_ref();
+            let look = picture.and_then(|(w, h, p)| Some((c.image(*w, *h, p).ok()?, flyout::lightness(p))));
+            self.looks.push(look);
+        }
+        let dragged = self.drag.as_ref().filter(|d| d.moved && !d.app).map(|d| d.key.as_str());
+        let here: Vec<usize> = (0..self.beside.len()).filter(|i| Some(&*self.beside[*i].id) != dragged).collect();
+        let gap = self.coming.map(|x| self.beside_slot(x, here.len()));
+        let wide = BESIDE * d;
+        let count = here.len() + gap.is_some() as usize;
+        let left = end - count as f32 * wide;
+        let cell = |x: f32| rect(x.round(), 4.0 * d, (x + wide).round(), c.height - 4.0 * d);
+        if let Some(gap) = gap {
+            let x = c.slide(id("gap", ""), left + gap as f32 * wide, 400.0 * d);
+            c.round_box(inset(cell(x), 1.0 * d), CONTROL, c.theme.accent, 0.3);
+        }
+        for (place, at) in here.into_iter().enumerate() {
+            let place = place + gap.is_some_and(|g| place >= g) as usize;
+            let (kept, hit) = (&self.beside[at], Hit::Kept(at));
+            let to = left + place as f32 * wide;
+            let area = cell(c.slide(id("beside", &kept.id), to, 400.0 * d));
+            let hot = c.fade_of(id("beside hot", &kept.id), self.hot == Some(hit));
+            let held = c.fade_of(id("beside held", &kept.id), self.held == Some(hit));
+            c.round_box(area, CONTROL, c.theme.text, 0.1 * hot);
+            let middle = ((area.left + area.right) / 2.0, (area.top + area.bottom) / 2.0);
+            let half = 8.0
+                * d
+                * (1.0 + 0.06 * hot - 0.14 * held)
+                * (0.6 + 0.4 * c.arrives(id("beside new", &kept.id), self.seconds == 0));
+            let shown = 0.4 + 0.6 * c.fade_of(id("beside runs", &kept.id), kept.runs(&self.running));
+            match &self.looks[at] {
+                Some(look) => flyout::draw_icon(c, look, middle, half, shown),
+                None => drop(c.symbol("\u{ECAA}", area, 15.0, c.theme.text)),
+            }
+            self.spots.push((cell(to), hit));
+        }
+        left
+    }
+
     fn start_button(&mut self, c: &Canvas, left: f32) -> f32 {
         let (d, t) = (c.dpi, c.theme);
-        let area = rect(left, 4.0 * d, left + WIDE * d, c.height - 4.0 * d);
-        c.round_box(area, CONTROL, t.text, 0.1 * c.fade("start", area, self.hot == Some(Hit::Start)));
+        let there = rect(left, 4.0 * d, left + WIDE * d, c.height - 4.0 * d);
+        let slid = c.slide(id("start", ""), left, 400.0 * d).round();
+        let area = rect(slid, there.top, slid + there.right - there.left, there.bottom);
+        c.round_box(area, CONTROL, t.text, 0.1 * c.fade_of(id("start hot", ""), self.hot == Some(Hit::Start)));
         let (x, y) = (((area.left + area.right) / 2.0).round(), ((area.top + area.bottom) / 2.0).round());
         let (side, gap) = ((8.0 * d).round(), (1.0 * d).round());
         for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
@@ -617,6 +957,7 @@ impl Bar {
             let pane = rect(a.min(a + sx * side), b.min(b + sy * side), a.max(a + sx * side), b.max(b + sy * side));
             c.round_box(pane, 2.0, t.accent, 1.0);
         }
+        let area = there; // what a click means doesn't wait for the picture
         self.start = (area.left, area.right);
         // to the very edge, if it is there
         let spot = rect(if left < 14.0 * d { 0.0 } else { area.left }, 0.0, area.right, c.height);
@@ -628,10 +969,12 @@ impl Bar {
         let (d, t, app) = (c.dpi, c.theme, &self.shown[at]);
         let front = app.windows.iter().any(|w| w.window == self.state.front);
         let calling = app.windows.iter().any(|w| self.state.calling.contains(&w.window));
-        let id = &app.icon;
-        let hot = c.fade(("app", id), area, self.hot == Some(Hit::App(at)));
-        let held = c.fade(("held", id), area, self.held == Some(Hit::App(at)));
-        c.round_box(area, CONTROL, t.text, 0.07 * hot + 0.1 * c.fade(("open", id), area, front));
+        let part = |what: &str, on: bool| c.fade_of(id(what, &app.key), on);
+        let lifted = self.drag.as_ref().is_some_and(|d| d.moved && d.app && d.key == app.key);
+        let hot = part("hot", lifted || self.hot == Some(Hit::App(at)));
+        let held = part("held", !lifted && self.held == Some(Hit::App(at)));
+        let new = c.arrives(id("new", &app.key), self.seconds == 0);
+        c.round_box(area, CONTROL, t.text, 0.07 * hot + 0.1 * part("open", front) + 0.08 * part("lifted", lifted));
         if calling {
             c.round_box(area, CONTROL, t.bad, 0.25);
         }
@@ -640,10 +983,10 @@ impl Bar {
         let top = ((area.top + area.bottom - side) / 2.0).round();
         let place = rect(left, top, left + side, top + side);
         // it comes a little closer under the mouse, and gives way when it is pressed
-        let lively = inset(place, side * (0.08 * held - 0.05 * hot));
-        match self.pictures.get(id, side as u32) {
-            Some(image) => c.draw_image(&image, lively, 1.0),
-            None if id.is_empty() => c.symbol("\u{E737}", place, 16.0, t.dim)?,
+        let lively = inset(place, side * (0.09 * held - 0.05 * hot + 0.25 * (1.0 - new)));
+        match self.pictures.get(&app.icon, side as u32) {
+            Some(image) => c.draw_image(&image, lively, new),
+            None if app.icon.is_empty() => c.symbol("\u{E737}", place, 16.0, t.dim)?,
             None => {}
         }
         if named {
@@ -652,9 +995,8 @@ impl Bar {
             c.line_in(title.map_or(&app.name, |w| &w.title), words, 12.0, false, Align::Left, t.text)?;
         }
         if !app.windows.is_empty() {
-            let long = c.fade(("front", id), area, front);
             let several = app.windows.len() > 1;
-            let half = (3.0 + 6.0 * long) * d;
+            let half = (3.0 + 6.0 * part("front", front)) * part("runs", true) * d;
             let (x, y) = ((area.left + area.right) / 2.0, area.bottom - 3.0 * d);
             let ink = if calling {
                 t.bad
@@ -674,6 +1016,7 @@ impl Bar {
 
     fn paint(&mut self, c: &Canvas) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
+        self.dpi = d;
         self.spots.clear();
         // frosted glass from side to side, with a thin light edge
         c.frosted(rect(0.0, 0.0, c.width, c.height), 0.0);
@@ -713,12 +1056,39 @@ impl Bar {
         let first = 6.0 * d;
         let left = if middle { ((c.width - long) / 2.0).min(end - long).max(first) } else { first };
         let mut x = self.start_button(c, left.round());
-        for at in 0..self.room {
+        // the one that is dragged goes with the mouse, and the others make room for it
+        let mut row: Vec<usize> = (0..self.room).collect();
+        let drag = self.drag.as_ref().filter(|d| d.moved && d.app);
+        let dragged = drag.and_then(|g| {
+            let at = row.iter().position(|i| self.shown[*i].key == g.key)?;
+            Some((at, (g.x - g.grab).clamp(x - 8.0 * d, (end - width(&self.shown[at])).max(x))))
+        });
+        if let Some((at, left)) = dragged {
+            row.retain(|i| *i != at);
+            let widths: Vec<f32> = row.iter().map(|i| width(&self.shown[*i]) + gap).collect();
+            let own = width(&self.shown[at]) + gap;
+            self.to = slot(&widths, own, x, left + own / 2.0);
+            row.insert(self.to, at);
+        }
+        let mut last = None;
+        for at in row {
             let wide = width(&self.shown[at]);
-            let area = rect(x.round(), 4.0 * d, (x + wide).round(), c.height - 4.0 * d);
-            self.app(c, at, area, named(&self.shown[at]) && wide > 70.0 * d)?;
-            self.spots.push((rect(area.left - gap / 2.0, 0.0, area.right + gap / 2.0, c.height), Hit::App(at)));
+            let place = id("place", &self.shown[at].key);
+            let held = dragged.filter(|g| g.0 == at).map(|g| g.1);
+            // once it is let go, it slides from where it was held
+            let left = if let Some(held) = held { c.slide(place, held, 0.0) } else { c.slide(place, x, 400.0 * d) };
+            let area = rect(left.round(), 4.0 * d, (left + wide).round(), c.height - 4.0 * d);
+            let named = named(&self.shown[at]) && wide > 70.0 * d;
+            if held.is_some() {
+                last = Some((at, area, named));
+            } else {
+                self.app(c, at, area, named)?;
+            }
+            self.spots.push((rect(x - gap / 2.0, 0.0, x + wide + gap / 2.0, c.height), Hit::App(at)));
             x += wide + gap;
+        }
+        if let Some((at, area, named)) = last {
+            self.app(c, at, area, named)?;
         }
         if self.room < self.shown.len() {
             let area = rect(x, 4.0 * d, x + (NARROW - 2.0) * d, c.height - 4.0 * d);
@@ -744,6 +1114,9 @@ impl App for Bar {
         match event {
             Event::Message(message) => self.receive(cx, message),
             Event::Move(x, y) => {
+                if self.dragged(cx, x, y) {
+                    return;
+                }
                 let hot = page::hit(&self.spots, x, y);
                 if hot != self.hot {
                     self.hot = hot;
@@ -766,13 +1139,33 @@ impl App for Bar {
                 cx.redraw();
                 // the arrow closes what it opened
                 let open = flyout::close();
+                if let Some(hit @ (Hit::App(_) | Hit::Kept(_))) = hit
+                    && let Some(key) = self.key_of(hit).cloned()
+                {
+                    let left = self.left_of(hit);
+                    let (app, ghost) = (matches!(hit, Hit::App(_)), None);
+                    let drag = Drag { app, key, from: (x, y), x, grab: x - left, moved: false, out: false, ghost };
+                    self.drag = Some(drag);
+                    return cx.capture();
+                }
                 if let Some(hit) = hit.filter(|h| !open || *h != Hit::Peek) {
                     self.pressed(cx, hit);
                 }
             }
-            Event::Up { button: Button::Left, .. } => {
+            Event::Up { button: Button::Left, x, y } => {
                 self.held = None;
+                if let Some(drag) = self.drag.take() {
+                    self.dropped(cx, drag, x, y);
+                    cx.release();
+                }
                 cx.redraw();
+            }
+            // something else took the mouse: all stays where it was
+            Event::Lost => {
+                if self.drag.take().is_some() {
+                    (self.held, self.coming) = (None, None);
+                    cx.redraw();
+                }
             }
             Event::Up { button: Button::Middle, x, y } => match page::hit(&self.spots, x, y) {
                 Some(Hit::App(at)) => self.another(at),
@@ -785,6 +1178,7 @@ impl App for Bar {
                 cx.stop_timer(TIP);
                 match page::hit(&self.spots, x, y) {
                     Some(Hit::App(at)) => self.app_menu(cx, at),
+                    Some(Hit::Kept(at)) => self.kept_clicked(cx, at, true),
                     Some(Hit::Start) => press(&[VK_LWIN, VK_X]),
                     _ => self.own_menu(cx, x),
                 }
@@ -812,11 +1206,20 @@ impl App for Bar {
                 self.tell_start(cx);
                 // the graphics driver keeps what the first pictures needed, unless it is asked for it
                 self.seconds += 1;
+                if self.seconds == CALM {
+                    self.load_small(cx);
+                }
                 if self.seconds == 10 {
                     cx.later(|_| window::rest());
                 }
+                if self.seconds.is_multiple_of(10) && !self.beside.is_empty() && self.placed.is_some() {
+                    cx.poster.run(|| Message::Running(kept::running()));
+                }
             }
-            Event::Settings => cx.redraw(),
+            Event::Settings => {
+                self.arrange(cx);
+                cx.redraw();
+            }
             _ => {}
         }
     }
@@ -866,4 +1269,37 @@ pub fn run(hide: bool) {
         std::thread::spawn(move || show(at));
     }
     show(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn where_a_button_is_dropped() {
+        let widths = [44.0; 3]; // without the one that is dragged, which is as wide
+        let at = |middle| slot(&widths, 44.0, 100.0, middle);
+        // where it is, and up to half of the next one
+        assert_eq!([122.0, 143.0].map(at), [0, 0]);
+        assert_eq!([145.0, 166.0, 187.0].map(at), [1, 1, 1]);
+        assert_eq!([0.0, 190.0, 5000.0].map(at), [0, 2, 3]);
+        assert_eq!(slot(&[], 44.0, 100.0, 500.0), 0);
+    }
+
+    #[test]
+    fn order_of_the_user() {
+        let app = |icon: &str, key: &str| Shown {
+            pin: None,
+            program: Default::default(),
+            windows: Vec::new(),
+            icon: icon.into(),
+            name: String::new(),
+            key: key.into(),
+        };
+        let keys = |shown: Vec<Shown>| shown.into_iter().map(|s| s.key).collect::<Vec<_>>();
+        let all = || vec![app("a", "a"), app("a", "a\n1"), app("b", "b"), app("c", "c")];
+        assert_eq!(keys(in_order(all(), &[])), ["a", "a\n1", "b", "c"]);
+        // another window of the same app stands next to it, something new at the end
+        assert_eq!(keys(in_order(all(), &["b".into(), "gone".into(), "a".into()])), ["b", "a", "a\n1", "c"]);
+    }
 }

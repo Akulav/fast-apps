@@ -20,6 +20,18 @@ pub fn hit<A: Clone>(spots: &[Spot<A>], x: f32, y: f32) -> Option<A> {
     spots.iter().rev().find(|(r, _)| inside(r, x, y)).map(|s| s.1.clone())
 }
 
+/// Cuts the places of what was painted from `first` on to a box: rows of a list that stick out at its ends.
+pub fn within<A>(spots: &mut Vec<Spot<A>>, first: usize, area: Rect) {
+    let mut at = 0;
+    spots.retain_mut(|(r, _)| {
+        at += 1;
+        if at > first {
+            (r.top, r.bottom) = (r.top.max(area.top), r.bottom.min(area.bottom));
+        }
+        at <= first || r.bottom > r.top
+    });
+}
+
 /// The next thing that can be pressed, for the Tab key.
 pub fn next_spot<A: Clone + PartialEq>(spots: &[Spot<A>], hot: Option<&A>, back: bool) -> Option<A> {
     let count = spots.len().max(1);

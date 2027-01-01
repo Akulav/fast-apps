@@ -38,6 +38,22 @@ fn allowed(path: &Path, roots: &[PathBuf]) -> bool {
 
 /// Writes down what is in the registry, then deletes it there.
 fn registry(items: &[&Item], file: &Path, done: &mut Done) {
+    let ready = save(items, file, done);
+    take(&ready, done);
+}
+
+/// Writes down what is in the registry, for something that is removed completely. What is gone already needs no copy.
+pub fn keep(items: &[Item]) -> Result<(), String> {
+    let items: Vec<&Item> = items.iter().filter(|i| !matches!(i.what, What::Path(_))).collect();
+    let (Some(folder), mut done) = (folder(), Done::default()) else {
+        return Err("There is no place for a copy.".into());
+    };
+    save(&items, &folder.join(format!("{}.reg", stamp())), &mut done);
+    done.failed.into_iter().next().map_or(Ok(()), |(name, why)| Err(format!("Nothing was removed. {name}: {why}")))
+}
+
+/// Returns what stands in the file now and may go.
+fn save<'a>(items: &[&'a Item], file: &Path, done: &mut Done) -> Vec<&'a Item> {
     let mut text = hive::HEAD.to_string();
     let mut ready = Vec::new();
     for item in items {
@@ -59,14 +75,19 @@ fn registry(items: &[&Item], file: &Path, done: &mut Done) {
         }
     }
     if ready.is_empty() {
-        return;
+        return ready;
     }
     if let Err(e) = hive::save(file, &text) {
         let why = format!("Nothing was taken from the registry, because the copy could not be saved: {e}");
         done.failed.push(("Registry".into(), why));
-        return;
+        return Vec::new();
     }
-    for item in ready {
+    ready
+}
+
+/// Deletes in the registry what was written down before.
+pub fn take(items: &[&Item], done: &mut Done) {
+    for item in items {
         let result = match &item.what {
             What::Key(place) => hive::delete_key(place).map(drop),
             What::Value(place, name) => hive::delete_value(place, name),

@@ -461,11 +461,15 @@ impl Recovery {
         self.scroll = self.scroll.min(self.list.rows.len().saturating_sub(self.rows));
         let Some(session) = self.session.clone() else { return Ok(()) };
         let session = session.read().unwrap();
-        for at in self.scroll..(self.scroll + self.rows).min(self.list.rows.len()) {
-            let y = list.top + (at - self.scroll) as f32 * ROW * d;
+        let roll = c.roll("files", self.scroll, ROW * d);
+        let (spots, clip) = (self.spots.len(), c.clip(list));
+        for at in roll.first..(roll.first + self.rows + 1).min(self.list.rows.len()) {
+            let y = list.top + (at - roll.first) as f32 * ROW * d - roll.up;
             let line = rect(list.left + 4.0 * d, y, list.right - 10.0 * d, y + ROW * d);
             self.paint_row(c, &session, at, line, &columns)?;
         }
+        drop(clip);
+        fast_common::page::within(&mut self.spots, spots, list);
         if let Some(thumb) = self.thumb() {
             let hot = self.held.is_some() || self.hot == Some(Hit::Scroll);
             let wide = if hot { 7.0 } else { 4.0 } * d;

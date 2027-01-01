@@ -102,8 +102,9 @@ impl Explorer {
         self.tree_fit = (((list.bottom - list.top) / (ROW * d)) as usize).max(1);
         self.tree_scroll = self.tree_scroll.min(self.nodes.len().saturating_sub(self.tree_fit));
         let mut spots = Vec::new();
-        for (row, node) in self.nodes.iter().enumerate().skip(self.tree_scroll).take(self.tree_fit) {
-            let y = list.top + (row - self.tree_scroll) as f32 * ROW * d;
+        let (roll, clip) = (c.roll("tree", self.tree_scroll, ROW * d), c.clip(list));
+        for (row, node) in self.nodes.iter().enumerate().skip(roll.first).take(self.tree_fit + 1) {
+            let y = list.top + (row - roll.first) as f32 * ROW * d - roll.up;
             let line = rect(area.left + 6.0 * d, y, area.right - 12.0 * d, y + ROW * d);
             let chosen = node.place == self.place;
             let hot = matches!(self.hot, Some(Hit::Node(h) | Hit::Arrow(h)) if h == row);
@@ -122,9 +123,11 @@ impl Explorer {
             let name = rect(symbol.right + 6.0 * d, y, line.right - 4.0 * d, line.bottom);
             c.line_in(node.place.name(), name, 13.0, node.depth == 0, Align::Left, t.text)?;
         }
+        drop(clip);
+        fast_common::page::within(&mut spots, 0, list);
         self.spots.extend(spots);
         let (most, shown) = (self.nodes.len().saturating_sub(self.tree_fit).max(1), self.nodes.len().max(1));
-        let (part, at) = (self.tree_fit as f32 / shown as f32, self.tree_scroll as f32 / most as f32);
+        let (part, at) = (self.tree_fit as f32 / shown as f32, roll.at / most as f32);
         self.tree_line.draw(c, list, area.right - 7.0 * d, part, at, t.dim);
         Ok(())
     }
@@ -159,8 +162,9 @@ impl Explorer {
             return c.message(list, "No values", "Right-click to make one.");
         }
         let mut spots = Vec::new();
-        for (row, value) in self.values.iter().enumerate().skip(self.scroll).take(self.fit) {
-            let y = list.top + (row - self.scroll) as f32 * ROW * d;
+        let (roll, clip) = (c.roll(("values", self.place.to_string()), self.scroll, ROW * d), c.clip(list));
+        for (row, value) in self.values.iter().enumerate().skip(roll.first).take(self.fit + 1) {
+            let y = list.top + (row - roll.first) as f32 * ROW * d - roll.up;
             let line = rect(area.left + 6.0 * d, y, area.right - 12.0 * d, y + ROW * d);
             mark(c, line, self.marked == Some(row), self.focus == Focus::Values, self.hot == Some(Hit::Value(row)));
             let number = matches!(value.kind, data::DWORD | data::QWORD | data::BINARY);
@@ -174,15 +178,17 @@ impl Explorer {
             c.line_in(&data::shown(value), cell(says, end), 13.0, false, Align::Left, t.text)?;
             spots.push((line, Hit::Value(row)));
         }
+        drop(clip);
+        fast_common::page::within(&mut spots, 0, list);
         self.spots.extend(spots);
-        self.draw_line(c, list, self.values.len(), self.scroll);
+        self.draw_line(c, list, self.values.len(), roll.at);
         Ok(())
     }
 
-    fn draw_line(&mut self, c: &Canvas, list: Rect, count: usize, scroll: usize) {
+    fn draw_line(&mut self, c: &Canvas, list: Rect, count: usize, at: f32) {
         let most = count.saturating_sub(self.fit).max(1) as f32;
         let part = self.fit as f32 / count.max(1) as f32;
-        self.line.draw(c, list, list.right - 7.0 * c.dpi, part, scroll as f32 / most, c.theme.dim);
+        self.line.draw(c, list, list.right - 7.0 * c.dpi, part, at / most, c.theme.dim);
     }
 
     /// What a search found, two lines each: the value or the key, and where it is.
@@ -218,8 +224,9 @@ impl Explorer {
             return c.message(list, if search.done { "Nothing found" } else { "Searching" }, words);
         }
         let scroll = search.scroll.min(count.saturating_sub(self.fit));
-        for (row, one) in search.found.iter().enumerate().skip(scroll).take(self.fit) {
-            let y = list.top + (row - scroll) as f32 * high;
+        let (roll, clip) = (c.roll(("found", search.number), scroll, high), c.clip(list));
+        for (row, one) in search.found.iter().enumerate().skip(roll.first).take(self.fit + 1) {
+            let y = list.top + (row - roll.first) as f32 * high - roll.up;
             let line = rect(area.left + 6.0 * d, y, area.right - 12.0 * d, y + high);
             mark(c, line, search.marked == row, self.focus == Focus::Values, self.hot == Some(Hit::Found(row)));
             let (symbol, first) = match &one.value {
@@ -236,11 +243,13 @@ impl Explorer {
             c.line_in(&one.place.to_string(), words(21.0, 40.0), 11.0, false, Align::Left, t.dim)?;
             spots.push((line, Hit::Found(row)));
         }
+        drop(clip);
+        fast_common::page::within(&mut spots, 1, list);
         self.spots.extend(spots);
         if let Some(search) = &mut self.search {
             search.scroll = scroll;
         }
-        self.draw_line(c, list, count, scroll);
+        self.draw_line(c, list, count, roll.at);
         Ok(())
     }
 

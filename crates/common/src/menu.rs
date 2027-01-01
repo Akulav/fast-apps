@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -13,6 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use crate::canvas::mix;
+use crate::shell::Pixels;
 use crate::theme::Theme;
 
 /// One line of a right-click menu. Without a name it is a separator.
@@ -21,16 +23,28 @@ pub struct Item<T> {
     pub name: String,
     /// A character of Windows' symbol font.
     pub symbol: &'static str,
+    /// In the place of the symbol, such as the icon of an app.
+    pub picture: Option<Arc<Pixels>>,
+    /// It is the one that is used now.
+    pub marked: bool,
     pub enabled: bool,
     pub value: Option<T>,
 }
 
 impl<T> Item<T> {
     pub fn new(name: impl Into<String>, value: T) -> Self {
-        Item { name: name.into(), symbol: "", enabled: true, value: Some(value) }
+        Item { name: name.into(), symbol: "", picture: None, marked: false, enabled: true, value: Some(value) }
     }
     pub fn symbol(mut self, symbol: &'static str) -> Self {
         self.symbol = symbol;
+        self
+    }
+    pub fn picture(mut self, picture: Option<Arc<Pixels>>) -> Self {
+        self.picture = picture;
+        self
+    }
+    pub fn marked(mut self, marked: bool) -> Self {
+        self.marked = marked;
         self
     }
     pub fn when(mut self, enabled: bool) -> Self {
@@ -39,7 +53,7 @@ impl<T> Item<T> {
     }
     /// Only to read.
     pub fn info(name: impl Into<String>) -> Self {
-        Item { name: name.into(), symbol: "", enabled: false, value: None }
+        Item { name: name.into(), symbol: "", picture: None, marked: false, enabled: false, value: None }
     }
     pub fn line() -> Self {
         Item::info("")
@@ -71,6 +85,8 @@ struct Line {
     name: Vec<u16>,
     keys: Vec<u16>,
     symbol: Vec<u16>,
+    picture: Option<Arc<Pixels>>,
+    marked: bool,
 }
 
 /// Made from those of the theme.
@@ -315,6 +331,47 @@ fn round(dc: HDC, area: RECT, radius: f32, rgb: u32, behind: u32) {
     }
 }
 
+/// How large an app's icon is in a menu, at 96 dpi.
+pub const PICTURE: f32 = 20.0;
+
+/// Draws a picture that may be see-through in parts.
+fn paste(to: HDC, (w, h, bgra): &Pixels, x: i32, y: i32, side: i32) {
+    let (w, h) = (*w as i32, *h as i32);
+    if w <= 0 || h <= 0 || bgra.len() != w as usize * h as usize * 4 {
+        return;
+    }
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // from the top
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    unsafe {
+        let mut bits = std::ptr::null_mut();
+        let Ok(bitmap) = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) else { return };
+        if !bits.is_null() {
+            std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits.cast::<u8>(), bgra.len()); // as large as that, see above
+        }
+        let dc = CreateCompatibleDC(Some(to));
+        let old = SelectObject(dc, bitmap.into());
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+            ..Default::default()
+        };
+        let _ = AlphaBlend(to, x, y, side, side, dc, 0, 0, w, h, blend);
+        SelectObject(dc, old);
+        let _ = DeleteDC(dc);
+        let _ = DeleteObject(bitmap.into());
+    }
+}
+
 impl Look {
     fn new<T>(hwnd: HWND, items: &[Item<T>], at: POINT) -> Self {
         let d = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
@@ -327,7 +384,13 @@ impl Look {
         let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
         let lines = items.iter().map(|item| {
             let (name, keys) = item.name.split_once('\t').unwrap_or((&item.name, ""));
-            Line { name: wide(&name.replace("&&", "&")), keys: wide(keys), symbol: wide(item.symbol) }
+            Line {
+                name: wide(&name.replace("&&", "&")),
+                keys: wide(keys),
+                symbol: wide(item.symbol),
+                picture: item.picture.clone(),
+                marked: item.marked,
+            }
         });
         let theme = Theme::current();
         Look {
@@ -337,7 +400,11 @@ impl Look {
             d,
             font: font(13.0, w!("Segoe UI")),
             symbols: font(15.0, crate::canvas::symbols()),
-            indent: if items.iter().any(|i| !i.symbol.is_empty()) { (28.0 * d) as i32 } else { 0 },
+            indent: if items.iter().any(|i| !i.symbol.is_empty() || i.picture.is_some()) {
+                (28.0 * d) as i32
+            } else {
+                0
+            },
             behind: RefCell::new(None),
             shaped: Cell::new(false),
         }
@@ -408,7 +475,19 @@ impl Look {
                 };
                 let left = self.px(14.0);
                 let symbol = RECT { left, right: left + self.px(18.0), ..area };
-                write(&line.symbol, self.symbols, symbol, if grey { t.faint } else { t.text }, DT_CENTER);
+                match &line.picture {
+                    Some(picture) => {
+                        let side = self.px(PICTURE);
+                        paste(dc, picture, left + (self.px(18.0) - side) / 2, (height - side) / 2, side);
+                    }
+                    None => write(&line.symbol, self.symbols, symbol, if grey { t.faint } else { t.text }, DT_CENTER),
+                }
+                if line.marked {
+                    let (x, half) = (self.px(7.0), self.px(7.0));
+                    let bar =
+                        RECT { left: x, top: height / 2 - half, right: x + self.px(3.0), bottom: height / 2 + half };
+                    fill(dc, bar, self.theme.accent);
+                }
                 let keys = RECT { right: width - self.px(16.0), ..area };
                 write(&line.keys, self.font, keys, if grey { t.faint } else { t.dim }, DT_RIGHT);
                 let taken = if line.keys.is_empty() { 0 } else { self.width(&line.keys) + self.px(12.0) };

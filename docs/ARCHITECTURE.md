@@ -111,6 +111,7 @@ One set of shapes, so that all windows belong together. Nothing in an app draws 
 | `Canvas::card` | What belongs together: lets the background through. Corners: `CARD` |
 | `Canvas::panel`, `shadow` | What lies over the rest, on glass of its own: nothing of the window is seen through it. Corners: `PANEL` |
 | `Canvas::field`, `chosen`, `tile`, `badge`, `switch`, `resting` | Where one can write; the chosen one of a few; a symbol in its colour; a white one on a strong colour; a switch; a button with nothing to do. Corners: `CONTROL` |
+| `Canvas::roll`, `clip`, `page::within` | Lists that are scrolled by whole rows and roll there |
 | `Canvas::arriving`, `glide`, `rise` | What moves: a new page, scrolling, a window without a frame that opens |
 | `window::name`, `window::gear` | The name at the top left, the settings next to the window's own buttons |
 | `page::side_bar`, `Page::side_item` | Every side bar |
@@ -358,11 +359,13 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 | `bar.rs` | The bar, one for each screen |
 | `own.rs` | Hiding Windows' own taskbars and showing them again |
 | `tray.rs`, `flyout.rs` | The icons of other programs next to the clock; the small window that shows them |
+| `kept.rs`, `drag.rs` | Icons the user dragged onto the bar; what hangs on the mouse meanwhile |
 | `end.rs` | Ending a program that hangs |
 | `pins.rs`, `status.rs`, `tip.rs` | Pinned apps; volume, network, battery, language; the names above the icons |
 
 - **Windows' own are hidden, not removed.** Explorer keeps the room for them, so other windows end where they did, and the icons next to the clock go on working.
 - **Those icons** belong to Windows' taskbar, and nothing else can have them. For the arrow, Windows' taskbar is made see-through to the last (`own::veil`) and shown *behind* ours, its buttons are read as a screen reader does it (UI Automation), and the chosen one is pressed there. If none can be read, Windows' own taskbar is shown for a moment instead. The veil is lifted once it is hidden again, and by everything that shows it, the guard included. Their pictures are those Windows keeps in the registry (`NotifyIconSettings`), found by the name or the program.
+- **Icons that stay** are kept as Windows' number for them, nothing else. A click finds the icon in Windows' taskbar again and presses it there, so the program notices no difference.
 - **End task** never ends Explorer or what Windows can't run without, and looks again that the process is still the same program.
 - **They must come back whatever happens.** A second process (`--guard`) sleeps until the first ends, and shows them. That works even when the first is killed.
 - It lies exactly on Windows' own, so it needs no agreement with Windows about the edge of the screen, which would be left over after a crash.
@@ -379,6 +382,7 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 | `tweaks.rs` | What can be turned off in Windows, and what that costs: a list |
 | `engine.rs` | Turns these off, and puts them back |
 | `store.rs` | The apps from the store |
+| `whole.rs` | Microsoft Edge and OneDrive, removed with everything they leave |
 | `scan.rs` | Finds what uninstalled apps left. It only looks |
 | `clean.rs` | Takes away what was ticked there, and puts it back |
 | `main.rs` | The window |
@@ -389,6 +393,14 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 - **The result is read, not assumed.** What didn't change is named.
 - **Nothing that protects the PC is in the list**, and a test looks for that. Nor are tricks that only promise speed.
 - Apps are removed for this user only. Parts that others need (`NEEDED`), frameworks and what belongs to Windows are not shown. When an app last wrote something down tells if it is used.
+
+Edge and OneDrive (`whole.rs`):
+
+- **Their own uninstallers first.** Edge's asks the registry if it may go (`EdgeUpdateDev\AllowUninstall`); the value is there only while it runs. If it refuses all the same, the folder goes to the recycle bin.
+- **Fixed lists** of folders and keys, each with their name in it; a test checks that. The process with an administrator's rights (`--remove`) is told nothing but `edge` or `onedrive`, asks Windows itself where the folders are, and never runs a program from a folder users can write to.
+- **The registry is written down before anything starts**, and nothing happens if that fails.
+- **The user's files in OneDrive are no part of it.** Those that are only online could never be fetched again, so it refuses while there are any.
+- **WebView2, the updater and `EdgeCore` belong together** and stay as long as WebView2 is there.
 
 Leftovers:
 

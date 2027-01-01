@@ -35,16 +35,19 @@ pub struct Icon {
     pub more: bool,
     /// The icon itself, as a PNG.
     pub picture: Option<Vec<u8>>,
+    /// What Windows calls it, if that is known: then it can stay on the bar.
+    pub id: Option<String>,
 }
 
 /// What Windows remembers of an icon: how it looked, and what the program wrote under it at first.
 struct Known {
+    id: String,
     program: String,
     words: String,
     key: String,
 }
 
-const KNOWN: &str = "Control Panel\\NotifyIconSettings";
+pub const KNOWN: &str = "Control Panel\\NotifyIconSettings";
 
 fn known() -> Vec<Known> {
     let read = |name: String| {
@@ -52,7 +55,7 @@ fn known() -> Vec<Known> {
         let program = registry::read_text(&key, "ExecutablePath")?;
         let program = program.rsplit('\\').next()?.trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
         let words = registry::read_text(&key, "InitialTooltip").unwrap_or_default();
-        Some(Known { program, words, key })
+        Some(Known { id: name, program, words, key })
     };
     registry::names_of(HKEY_CURRENT_USER, KNOWN, true).into_iter().filter_map(read).collect()
 }
@@ -75,46 +78,78 @@ fn likeness(name: &str, known: &Known) -> u32 {
     }
 }
 
-fn picture(name: &str, known: &[Known]) -> Option<Vec<u8>> {
+/// The one it most likely is, of those that have a picture.
+fn recognise(name: &str, known: &[Known]) -> Option<(String, Vec<u8>)> {
     let mut fitting: Vec<_> = known.iter().map(|k| (likeness(name, k), k)).filter(|k| k.0 > 0).collect();
     fitting.sort_by_key(|k| std::cmp::Reverse(k.0));
-    fitting.iter().find_map(|k| registry::read_bytes(&k.1.key, "IconSnapshot").filter(|p| !p.is_empty()))
+    let picture = |k: &Known| registry::read_bytes(&k.key, "IconSnapshot").filter(|p| !p.is_empty());
+    fitting.iter().find_map(|(_, k)| Some((k.id.clone(), picture(k)?)))
 }
 
-/// Looks which icons there are, tells them, and waits for what is chosen. Nothing is told if there are none to be had.
-pub fn open(bar: isize, tell: impl FnOnce(Vec<Icon>, Sender<Choice>) + Send + 'static) {
+type Found = (IUIAutomationElement, String, bool);
+
+/// Has Windows' own taskbar behind ours for as long as `work` takes. If that says so, it is shown for everyone to see then.
+fn behind_ours(bar: isize, work: impl FnOnce(HWND) -> bool + Send + 'static) {
     if BEFORE.compare_exchange(0, bar, Relaxed, Relaxed).is_err() {
         return; // it is open already
     }
     std::thread::spawn(move || {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let mut wanted = false;
         if let Some(own) = own::find().first().map(|o| o.hwnd()) {
             own::veil(own);
-            let icons = look(own, bar);
-            if icons.is_empty() {
-                own::away(own);
-                BEFORE.store(0, Relaxed);
-                return watch::peek(); // an older Windows: its own taskbar, then
-            }
-            let (send, chosen) = channel();
-            let known = known();
-            let icon = |(_, name, more): &(_, String, bool)| {
-                let picture = if *more { None } else { picture(name, &known) };
-                Icon { name: once(name), more: *more, picture }
-            };
-            tell(icons.iter().map(icon).collect(), send);
-            if let Some((at, right)) = wait(own, bar, &chosen)
-                && let Some((element, ..)) = icons.get(at)
-            {
-                let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) }; // its menu has to come to the front
-                let _ = press(element, right);
-                stay(own, bar);
-            }
+            wanted = work(own);
             own::away(own);
         }
         BEFORE.store(0, Relaxed);
-        watch::look_now();
+        if wanted { watch::peek() } else { watch::look_now() }
     });
+}
+
+/// Looks which icons there are, tells them, and waits for what is chosen. Those with an id in `without` are on the bar
+/// already.
+pub fn open(bar: isize, without: Vec<String>, tell: impl FnOnce(Vec<Icon>, Sender<Choice>) + Send + 'static) {
+    behind_ours(bar, move |own| {
+        let found = look(own, bar);
+        if found.is_empty() {
+            return true; // an older Windows: its own taskbar, then
+        }
+        let known = known();
+        let icon = |found: Found| {
+            let (id, picture) = if found.2 { None } else { recognise(&found.1, &known) }.unzip();
+            let icon = Icon { name: once(&found.1), more: found.2, picture, id };
+            (found.0, icon)
+        };
+        let there = |i: &(_, Icon)| i.1.id.as_ref().is_none_or(|id| !without.contains(id));
+        let (elements, icons): (Vec<_>, Vec<_>) = found.into_iter().map(icon).filter(there).unzip();
+        let (send, chosen) = channel();
+        tell(icons, send);
+        if let Some((at, right)) = wait(own, bar, &chosen)
+            && let Some(element) = elements.get(at)
+        {
+            click(element, right, own, bar);
+        }
+        false
+    });
+}
+
+/// A click on an icon that stays on the bar. `missing` is called if Windows doesn't have it now.
+pub fn click_kept(bar: isize, id: String, right: bool, missing: impl FnOnce() + Send + 'static) {
+    behind_ours(bar, move |own| {
+        let known = known();
+        let is = |f: &&Found| !f.2 && recognise(&f.1, &known).is_some_and(|k| k.0 == id);
+        match look(own, bar).iter().find(is) {
+            Some((element, ..)) => click(element, right, own, bar),
+            None => missing(),
+        }
+        false
+    });
+}
+
+fn click(element: &IUIAutomationElement, right: bool, own: HWND, bar: isize) {
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) }; // its menu has to come to the front
+    let _ = press(element, right);
+    stay(own, bar);
 }
 
 /// Shown, but behind our bar, whatever Explorer thinks of it.
@@ -145,7 +180,7 @@ fn stay(own: HWND, bar: isize) {
     }
 }
 
-fn look(own: HWND, bar: isize) -> Vec<(IUIAutomationElement, String, bool)> {
+fn look(own: HWND, bar: isize) -> Vec<Found> {
     let Ok(automation) = (unsafe { CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) })
     else {
         return Vec::new();
@@ -162,7 +197,7 @@ fn look(own: HWND, bar: isize) -> Vec<(IUIAutomationElement, String, bool)> {
     Vec::new()
 }
 
-fn read(automation: &IUIAutomation, own: HWND) -> Result<Vec<(IUIAutomationElement, String, bool)>> {
+fn read(automation: &IUIAutomation, own: HWND) -> Result<Vec<Found>> {
     unsafe {
         let all =
             automation.ElementFromHandle(own)?.FindAll(TreeScope_Descendants, &automation.CreateTrueCondition()?)?;
@@ -199,7 +234,7 @@ fn once(name: &str) -> String {
 }
 
 /// Programs write whole reports there: the first line says which one it is.
-fn first_line(name: &str) -> String {
+pub fn first_line(name: &str) -> String {
     let line = name.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("An icon without a name");
     let short: String = line.chars().take(60).collect();
     if short.len() < line.len() { short + "…" } else { short }
@@ -211,7 +246,12 @@ mod tests {
 
     #[test]
     fn which_icon() {
-        let icon = |program: &str, words: &str| Known { program: program.into(), words: words.into(), key: "".into() };
+        let icon = |program: &str, words: &str| Known {
+            id: "".into(),
+            program: program.into(),
+            words: words.into(),
+            key: "".into(),
+        };
         let all = [
             icon("fast-apps", "Fast Search\nReading C: 0 %"),
             icon("claude", ""),

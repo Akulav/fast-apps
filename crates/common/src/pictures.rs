@@ -21,6 +21,9 @@ pub type Key = (Arc<str>, u32);
 /// More than any window shows. Beyond that it starts over.
 const MOST: usize = 4000;
 
+/// How many that have no icon are asked for twice: a folder full of them must not take long.
+const AGAIN: usize = 20;
+
 type Queue = Arc<(Mutex<Vec<Key>>, Condvar)>;
 
 pub struct Pictures {
@@ -37,6 +40,7 @@ impl Pictures {
             let (queue, loaded) = (queue.clone(), loaded.clone());
             std::thread::spawn(move || {
                 let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+                let mut failed: Vec<Key> = Vec::new();
                 loop {
                     let mut waiting = queue.0.lock().unwrap();
                     // the newest first: that is what is on screen now
@@ -48,6 +52,13 @@ impl Pictures {
                     };
                     drop(waiting);
                     let pixels = load(&key.0, key.1);
+                    // Windows sometimes has none only because it is still busy, such as after the start: once more then
+                    if pixels.is_none() && !failed.contains(&key) && failed.len() < AGAIN {
+                        failed.push(key.clone());
+                        std::thread::sleep(std::time::Duration::from_millis(60));
+                        queue.0.lock().unwrap().insert(0, key);
+                        continue;
+                    }
                     loaded(key, pixels);
                 }
             });

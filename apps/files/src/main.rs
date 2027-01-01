@@ -94,7 +94,8 @@ fn symbol(command: Command) -> &'static str {
         Command::SortMenu => "\u{E8CB}",
         Command::Rename => "\u{E8AC}",
         Command::Delete => "\u{E74D}",
-        Command::NewFolder => "\u{E8F4}",
+        Command::NewFolder | Command::IntoNewFolder => "\u{E8F4}",
+        Command::Edit => "\u{E70F}",
         Command::Restore => "\u{E845}",
         Command::EmptyBin => "\u{E74D}",
         Command::NewFile => "\u{E8A5}",
@@ -262,7 +263,11 @@ enum Command {
     Restore,
     EmptyBin,
     NewFolder,
+    /// Makes a folder and puts what is selected into it.
+    IntoNewFolder,
     NewFile,
+    /// Opens a text in Fast Notepad.
+    Edit,
     Pack,
     PackAs,
     PackIn(Format),
@@ -1262,6 +1267,25 @@ impl Files {
                     self.run(cx, Op::NewFolder { inside, name });
                 }
             }
+            Command::IntoNewFolder if !files.is_empty() => {
+                if let Some(inside) = folder {
+                    let name = ops::free_name(&inside, "New folder", "");
+                    let (to, hwnd, poster) = (inside.join(&name), cx.hwnd.0 as isize, cx.poster.clone());
+                    let busy = window::Busy::start();
+                    cx.poster.run(move || {
+                        let done = |result, select, rename| Message::Done { result, select, rename, words: None };
+                        let made = ops::run(HWND(hwnd as _), &Op::NewFolder { inside, name: name.clone() }, None);
+                        if made.is_err() {
+                            return done(made, Vec::new(), None);
+                        }
+                        poster.post(done(made, vec![name.clone()], None));
+                        let moved = ops::run(HWND(hwnd as _), &Op::Move { files, to: to.clone() }, None);
+                        drop(busy);
+                        done(moved, vec![name], Some(to))
+                    });
+                }
+            }
+            Command::Edit if !files.is_empty() => drop(apps::NOTEPAD.start(&files)),
             Command::NewFile => {
                 if let Some(inside) = folder {
                     let name = ops::free_name(&inside, "New text file", ".txt");
@@ -1507,6 +1531,9 @@ impl Files {
                     items.push(i("Share in the network…", Command::Share).when(can));
                 }
             } else {
+                if !inside && apps::NOTEPAD.path().is_some() && chosen.iter().all(|f| listing::is_text(f)) {
+                    items.push(i("Edit in Fast Notepad", Command::Edit));
+                }
                 items.push(i("Open with…", Command::OpenWith).when(one));
                 if is_archive {
                     items.push(i("Look inside", Command::LookInside));
@@ -1537,8 +1564,11 @@ impl Files {
                 items.push(i("Pack as ZIP", Command::Pack).when(!searching));
                 items.push(i("Pack as…", Command::PackAs).when(!searching));
             }
+            items.push(line());
+            if !inside && !searching {
+                items.push(i("Move into a new folder", Command::IntoNewFolder));
+            }
             items.extend([
-                line(),
                 i(if one { "Rename\tF2" } else { "Rename all\tF2" }, Command::Rename)
                     .when(changes && (one || !searching)),
                 i("Delete\tDel", Command::Delete).when(changes),

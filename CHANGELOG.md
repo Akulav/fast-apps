@@ -4,6 +4,29 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.12.0] - 2027-01-01
+
+### Added
+
+- **Fast Debloat removes Microsoft Edge and OneDrive completely**, with what they leave behind: their own uninstallers run first, then the folders go to the recycle bin and the keys are saved and deleted. What is left of an Edge that is gone already is found too. Your files in OneDrive are never touched, and if some of them are only online, it asks you to download them first. WebView2 stays, because other apps need it.
+- **Fast Taskbar: icons that stay.** Drag one from behind the arrow onto the bar and it stays there; drag it off and it is gone again. Apps can be dragged into another order.
+- Fast Taskbar: **Windows of the same app** can have a button each, in its settings.
+- Fast Taskbar: the right-click menu shows the icon of the app.
+- Fast Task Manager: point at a graph to see what it was then, and every page about the processor, memory or graphics says who uses the most.
+- Fast Files: **Move into a new folder** and **Edit in Fast Notepad** in the right-click menu.
+- Fast Settings: `Ctrl+Z` takes back what was changed there.
+- The launcher shows which apps run and how much memory they take, and finds one when you type its name.
+
+### Changed
+
+- **Graphs in Fast Task Manager are easy to read:** a calm, even background, and a colour of its own for the processor, memory, graphics, disks and the network. They differ for people who see colours differently, too.
+- **Smoother:** every list rolls instead of jumping from row to row, and motion keeps in step with the screen.
+- **Finer glass:** softer, with more colour, a little grain so that no stripes show, and light on the edges.
+
+### Fixed
+
+- Fast Taskbar: an icon that could not be loaded once stayed missing.
+
 ## [2.11.0] - 2027-01-01
 
 ### Added

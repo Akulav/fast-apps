@@ -3,8 +3,10 @@
 #![windows_subsystem = "windows"]
 
 mod bar;
+mod drag;
 mod end;
 mod flyout;
+mod kept;
 mod own;
 mod pins;
 mod status;
@@ -71,8 +73,13 @@ enum Hit {
     Launcher,
 }
 
-const ALL: [settings::Setting; 4] =
-    [settings::TASKBAR_ON, settings::TASKBAR_PLACE, settings::TASKBAR_NAMES, settings::TASKBAR_SECONDS];
+const ALL: [settings::Setting; 5] = [
+    settings::TASKBAR_ON,
+    settings::TASKBAR_PLACE,
+    settings::TASKBAR_APART,
+    settings::TASKBAR_NAMES,
+    settings::TASKBAR_SECONDS,
+];
 
 struct Settings {
     tab: Tab,
@@ -141,9 +148,15 @@ impl App for Settings {
                 p.theme(Hit::Theme)?;
                 p.card(
                     "Good to know",
-                    "Right-click an app to pin it, or to close its windows. A click with the middle button opens another \
-                     one. The wheel over the loudspeaker changes the volume. The small arrow shows the icons \
-                     that other programs have next to the clock: click one, or right-click it for its own menu.",
+                    "Drag the apps into the order you like. Right-click one to pin it, or to close its windows. A click with \
+                     the middle button opens another one. The wheel over the loudspeaker changes the volume.",
+                    0.0,
+                )?;
+                p.card(
+                    "Icons of other programs",
+                    "The small arrow shows them: click one, or right-click it for its own menu. Drag one onto the taskbar \
+                     and it stays there, next to the arrow. Drag it off again, and it is behind the arrow as before. \
+                     They look as Windows last kept them, so small signs on them, such as for new messages, are not shown.",
                     0.0,
                 )?;
             }

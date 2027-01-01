@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo};
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect};
@@ -213,6 +213,8 @@ pub struct Canvas {
     /// When the last frame began, and how long before this one that was.
     clock: Cell<Instant>,
     time: Cell<f32>,
+    /// How long the screen shows a frame, in seconds.
+    beat: Cell<f32>,
     /// Something is still on its way: another frame follows this one.
     moving: Cell<bool>,
     /// The highlights as they were before this frame.
@@ -244,6 +246,10 @@ pub struct Canvas {
     glass: RefCell<Option<(Glass, ID2D1Bitmap1)>>,
     /// The shine on a tile.
     shine: RefCell<Option<ID2D1Bitmap1>>,
+    /// The fine grain on glass.
+    grain: RefCell<Option<ID2D1BitmapBrush1>>,
+    /// The light on the edge of glass: brightest at the top.
+    rim: RefCell<Option<ID2D1LinearGradientBrush>>,
     /// What came into the window last, and how far it has come.
     coming: Cell<(u64, f32, u32)>,
     formats: RefCell<HashMap<Font, IDWriteTextFormat>>,
@@ -267,7 +273,13 @@ pub struct Canvas {
 
 /// A part of a small picture that is stretched over `area`, `w` by `h` from the corner at 0, 0: as smooth as the graphics
 /// card does it, for windows that the processor draws. The last of the four colours is how solid a pixel is: always.
-fn stretch(pixels: &[[u16; 4]], (wide, high): (usize, usize), area: Rect, (w, h): (usize, usize)) -> Vec<[u8; 4]> {
+fn stretch(
+    pixels: &[[u16; 4]],
+    (wide, high): (usize, usize),
+    area: Rect,
+    (w, h): (usize, usize),
+    grain: f32,
+) -> Vec<[u8; 4]> {
     assert_eq!(pixels.len(), wide * high);
     // which four neighbours a place lies between, and how much there is of each
     let taps = |at: usize, from: f32, to: f32, size: usize| {
@@ -288,13 +300,58 @@ fn stretch(pixels: &[[u16; 4]], (wide, high): (usize, usize), area: Rect, (w, h)
         let line: Vec<[f32; 3]> = (0..wide)
             .map(|x| [0, 1, 2].map(|c| down.iter().map(|(y, part)| pixels[y * wide + x][c] as f32 * part).sum()))
             .collect();
-        large.extend(across.iter().map(|taps| {
-            let [red, green, blue] =
-                [0, 1, 2].map(|c| (taps.iter().map(|(x, part)| line[*x][c] * part).sum::<f32>() / 257.0 + 0.5) as u8);
+        large.extend(across.iter().enumerate().map(|(at, taps)| {
+            let grain = 0.5 + speck(at % GRAIN, y % GRAIN) * grain;
+            let [red, green, blue] = [0, 1, 2]
+                .map(|c| (taps.iter().map(|(x, part)| line[*x][c] * part).sum::<f32>() / 257.0 + grain).max(0.0) as u8);
             [blue, green, red, 255]
         }));
     }
     large
+}
+
+/// Where a list is that rolls to a row.
+pub struct Roll {
+    /// The first row that can be seen.
+    pub first: usize,
+    /// How far that one is moved up, in pixels.
+    pub up: f32,
+    /// The same in rows, for the line at the edge.
+    pub at: f32,
+}
+
+pub struct Clip<'a>(&'a Canvas);
+
+impl Drop for Clip<'_> {
+    fn drop(&mut self) {
+        unsafe { self.0.context.PopAxisAlignedClip() };
+    }
+}
+
+/// How long and wide the piece of grain is that lies next to itself again and again.
+const GRAIN: usize = 128;
+
+/// One point of the grain, between -1 and 1: the same each time, and without a pattern.
+fn speck(x: usize, y: usize) -> f32 {
+    let mut v = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32 + 1).wrapping_mul(0x85EB_CA77);
+    v = (v ^ v >> 15).wrapping_mul(0x2C1B_3C6D);
+    v = (v ^ v >> 12).wrapping_mul(0x297A_2D39);
+    (v >> 15) as f32 / 65_536.0 - 1.0
+}
+
+/// How long the screen shows one frame, in seconds.
+fn beat() -> f32 {
+    let mut info = DWM_TIMING_INFO { cbSize: size_of::<DWM_TIMING_INFO>() as u32, ..Default::default() };
+    let rate = match unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut info) } {
+        Ok(()) => info.rateRefresh.uiNumerator as f32 / info.rateRefresh.uiDenominator.max(1) as f32,
+        Err(_) => 60.0,
+    };
+    1.0 / rate.clamp(24.0, 1000.0)
+}
+
+/// Frames are shown evenly, but this program is not woken evenly: what moves goes on by whole frames, or it would tremble.
+fn in_step(passed: f32, beat: f32) -> f32 {
+    if passed < beat * 0.5 { passed } else { (passed / beat).round().max(1.0) * beat }
 }
 
 /// The background and the wallpaper the glass is made of, and its box on the screen.
@@ -381,6 +438,7 @@ impl Canvas {
                 fades: Default::default(),
                 clock: Cell::new(Instant::now()),
                 time: Default::default(),
+                beat: Cell::new(1.0 / 60.0),
                 moving: Default::default(),
                 before: Default::default(),
                 late: Default::default(),
@@ -399,6 +457,8 @@ impl Canvas {
                 software,
                 glass: Default::default(),
                 shine: Default::default(),
+                grain: Default::default(),
+                rim: Default::default(),
                 coming: Default::default(),
                 formats: Default::default(),
                 over: Default::default(),
@@ -485,8 +545,13 @@ impl Canvas {
     pub fn begin(&self, background: u32) {
         self.frame.set(self.frame.get().wrapping_add(1));
         // after a rest the first step is as long as a frame: what is lit answers at once
-        let most = if self.moving.replace(false) { 1.0 / 30.0 } else { 1.0 / 60.0 };
-        self.time.set(self.clock.replace(Instant::now()).elapsed().as_secs_f32().min(most));
+        let passed = self.clock.replace(Instant::now()).elapsed().as_secs_f32();
+        self.time.set(if self.moving.replace(false) {
+            in_step(passed, self.beat.get()).min(1.0 / 30.0)
+        } else {
+            self.beat.set(beat());
+            passed.min(1.0 / 60.0)
+        });
         let mut on = BOOL(1);
         let _ =
             unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&raw mut on as _), Default::default()) };
@@ -699,6 +764,41 @@ impl Canvas {
         kept.value
     }
 
+    /// Where something is on its way to another place, known by a number of its own. What is new is there at once, and
+    /// what has more than `far` to go begins that far away.
+    pub fn slide(&self, id: u64, to: f32, far: f32) -> f32 {
+        let mut fades = self.fades.borrow_mut();
+        let kept = fades.entry(id).or_insert(Kept { value: to, seen: 0 });
+        if kept.seen != self.frame.get() {
+            kept.seen = self.frame.get();
+            kept.value = kept.value.clamp(to - far, to + far);
+            kept.value += (to - kept.value) * (1.0 - (-self.time.get() / 0.05).exp());
+            if self.still.get() || (to - kept.value).abs() < 0.3 {
+                kept.value = to;
+            } else {
+                self.moving.set(true);
+            }
+        }
+        kept.value
+    }
+
+    /// From 0 to 1 once something is there for the first time. What a window begins with is simply `there`.
+    pub fn arrives(&self, id: u64, there: bool) -> f32 {
+        let value = if there { 1.0 } else { 0.0 };
+        self.fades.borrow_mut().entry(id).or_insert(Kept { value, seen: 0 });
+        self.fade_of(id, true)
+    }
+
+    /// A list that is scrolled to a row rolls there. One more row than there is room for has to be drawn, and nothing
+    /// outside of the list (`clip`, `page::within`).
+    pub fn roll(&self, list: impl Hash, to: usize, row: f32) -> Roll {
+        let mut hash = DefaultHasher::new();
+        ("roll", list).hash(&mut hash);
+        let at = self.slide(hash.finish(), to as f32 * row, 24.0 * row).max(0.0);
+        let first = (at / row + 0.001) as usize;
+        Roll { first, up: (at - first as f32 * row).round().max(0.0), at: at / row }
+    }
+
     // ---- shapes ----
 
     /// Runs with smooth edges.
@@ -737,6 +837,83 @@ impl Canvas {
         self.with_light(|bitmap, area| unsafe {
             self.context.DrawBitmap(bitmap, Some(&area), 1.0, mode, None, None);
         });
+        if let Some(grain) = self.grain() {
+            unsafe { self.context.FillRectangle(&rect(0.0, 0.0, self.width, self.height), &grain) };
+        }
+    }
+
+    /// Glass is not perfectly even. Without this fine grain a soft dark colour would end in steps, which a screen shows as
+    /// rings.
+    fn grain(&self) -> Option<ID2D1BitmapBrush1> {
+        // the processor would have to do it in every frame: its glass has the grain in it already
+        if self.software || self.white.is_some() {
+            return None;
+        }
+        let mut grain = self.grain.borrow_mut();
+        if grain.is_none() {
+            let props =
+                bitmap_properties(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BITMAP_OPTIONS_NONE);
+            let side = GRAIN as u32;
+            let size = D2D_SIZE_U { width: side, height: side };
+            // white or black, both nearly invisible
+            let dot =
+                |(at, _): (usize, &())| match speck(at % GRAIN, at / GRAIN) * if self.theme.dark { 3.0 } else { 4.0 } {
+                    v if v >= 0.0 => [v.round() as u8; 4],
+                    v => [0, 0, 0, (-v).round() as u8],
+                };
+            let pixels: Vec<[u8; 4]> = [(); GRAIN * GRAIN].iter().enumerate().map(dot).collect();
+            let repeat = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                extendModeX: D2D1_EXTEND_MODE_WRAP,
+                extendModeY: D2D1_EXTEND_MODE_WRAP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+            };
+            *grain = unsafe {
+                let bitmap = self.context.CreateBitmap(size, Some(pixels.as_ptr().cast()), side * 4, &props).ok()?;
+                Some(self.context.CreateBitmapBrush(&bitmap, Some(&repeat), None).ok()?)
+            };
+        }
+        grain.clone()
+    }
+
+    /// A colour that goes out from top to bottom.
+    fn fading(&self, rgb: u32, a: f32, (top, bottom): (f32, f32)) -> Result<ID2D1LinearGradientBrush> {
+        let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP { position, color: color(rgb, a) };
+        let place = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: Vector2 { x: 0.0, y: top },
+            endPoint: Vector2 { x: 0.0, y: bottom.max(top + 1.0) },
+        };
+        unsafe {
+            let plain: ID2D1RenderTarget = self.context.cast()?;
+            let stops = [stop(0.0, a), stop(1.0, a * 0.1)];
+            let stops = plain.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            self.context.CreateLinearGradientBrush(&place, None, &stops)
+        }
+    }
+
+    /// The edge of glass, as light falls on it from above.
+    fn rim(&self, r: Rect, radius: f32, strength: f32) {
+        let mut rim = self.rim.borrow_mut();
+        if rim.is_none() {
+            let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP { position, color: color(0xffffff, a) };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES::default();
+            *rim = unsafe {
+                let stops = [stop(0.0, 1.0), stop(0.35, 0.42), stop(1.0, 0.3)];
+                let stops = self
+                    .context
+                    .cast::<ID2D1RenderTarget>()
+                    .and_then(|c| c.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP));
+                stops.and_then(|s| self.context.CreateLinearGradientBrush(&props, None, &s)).ok()
+            };
+        }
+        let Some(brush) = &*rim else { return self.edge(r, radius, 0xffffff, strength * 0.5) };
+        let (r, radius) = (inset(r, 0.5), radius * self.dpi - 0.5);
+        let shape = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+        unsafe {
+            brush.SetStartPoint(Vector2 { x: 0.0, y: r.top });
+            brush.SetEndPoint(Vector2 { x: 0.0, y: r.bottom.min(r.top + 160.0 * self.dpi) });
+            brush.SetOpacity(strength);
+        }
+        self.smooth(|| unsafe { self.context.DrawRoundedRectangle(&shape, brush, 1.0, None) });
     }
 
     /// The same in a part of the window that was drawn on.
@@ -773,7 +950,12 @@ impl Canvas {
             // smooth stretching is a lot of work for the processor, and the next frame has the same
             let kept = if self.software { self.keep_glass(r, area) } else { None };
             if let Some(brush) = kept.or_else(|| self.stretched(bitmap, (area.left, area.top), scale)) {
-                self.smooth(|| unsafe { self.context.FillRoundedRectangle(&shape, &brush) });
+                self.smooth(|| unsafe {
+                    self.context.FillRoundedRectangle(&shape, &brush);
+                    if let Some(grain) = self.grain() {
+                        self.context.FillRoundedRectangle(&shape, &grain);
+                    }
+                });
                 done = true;
             }
         });
@@ -795,7 +977,7 @@ impl Canvas {
                     Some(pixels) => (pixels, crate::frost::SIZE),
                     None => (light_pixels(&self.theme), (LIGHT_SIZE.0 as usize, LIGHT_SIZE.1 as usize)),
                 };
-                let large = stretch(&pixels, size, inner, (w as usize, h as usize));
+                let large = stretch(&pixels, size, inner, (w as usize, h as usize), 1.5);
                 let (format, alpha) = (DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
                 let props = bitmap_properties(format, alpha, D2D1_BITMAP_OPTIONS_NONE);
                 let size = D2D_SIZE_U { width: w as u32, height: h as u32 };
@@ -952,9 +1134,12 @@ impl Canvas {
     /// The same for one that comes and goes, such as with the mouse.
     pub fn card_shown(&self, r: Rect, radius: f32, shown: f32) {
         if shown > 0.0 {
-            let (veil, edge) = if self.theme.dark { (0.055, (0xffffff, 0.06)) } else { (0.66, (0x2a2550, 0.07)) };
-            self.round_box(r, radius, 0xffffff, veil * shown);
-            self.edge(r, radius, edge.0, edge.1 * shown);
+            self.round_box(r, radius, 0xffffff, if self.theme.dark { 0.055 } else { 0.66 } * shown);
+            if self.theme.dark {
+                self.rim(r, radius, 0.15 * shown);
+            } else {
+                self.edge(r, radius, 0x2a2550, 0.07 * shown);
+            }
         }
     }
 
@@ -962,7 +1147,11 @@ impl Canvas {
     pub fn panel(&self, r: Rect, radius: f32) {
         self.frosted(r, radius);
         self.round_box(r, radius, 0xffffff, if self.theme.dark { 0.05 } else { 0.55 });
-        self.edge(r, radius, self.theme.text, 0.12);
+        if self.theme.dark {
+            self.rim(r, radius, 0.26);
+        } else {
+            self.edge(r, radius, self.theme.text, 0.12);
+        }
     }
 
     /// The chosen one of a few things next to each other, on a box in `raised`.
@@ -1058,8 +1247,9 @@ impl Canvas {
         });
     }
 
-    /// A line through values between 0 and 1, from the left edge of a box to the right one, with its colour below it.
-    pub fn graph(&self, area: Rect, values: &[(f32, f32)], rgb: u32, width: f32) -> Result<()> {
+    /// A line through values between 0 and 1, from the left edge of a box to the right one, with its colour below it:
+    /// `fill` is how strong that is at the line. It fades to the bottom.
+    pub fn graph(&self, area: Rect, values: &[(f32, f32)], rgb: u32, width: f32, fill: f32) -> Result<()> {
         let ([(first, _), .., (last, _)], down) = (values, area.bottom - area.top) else { return Ok(()) };
         let along = |x: f32| area.left + (area.right - area.left) * x;
         let point = |(x, v): &(f32, f32)| Vector2 {
@@ -1081,10 +1271,20 @@ impl Canvas {
             sink.Close()?;
             Ok::<_, windows::core::Error>(path)
         };
-        let (below, line) = (shape(true)?, shape(false)?);
+        let line = shape(false)?;
+        let below = if fill > 0.0 {
+            let top = points.iter().map(|p| p.y).fold(area.bottom, f32::min);
+            Some((shape(true)?, self.fading(rgb, fill, (top, area.bottom))?))
+        } else {
+            None
+        };
+        let joined = D2D1_STROKE_STYLE_PROPERTIES { lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default() };
+        let style = unsafe { self.context.GetFactory()?.CreateStrokeStyle(&joined, None)? };
         self.smooth(|| unsafe {
-            self.context.FillGeometry(&below, self.paint(rgb, 0.16), None);
-            self.context.DrawGeometry(&line, self.paint(rgb, 1.0), width * self.dpi, None);
+            if let Some((below, brush)) = &below {
+                self.context.FillGeometry(below, brush, None);
+            }
+            self.context.DrawGeometry(&line, self.paint(rgb, 1.0), width * self.dpi, Some(&style));
         });
         Ok(())
     }
@@ -1145,6 +1345,12 @@ impl Canvas {
             }
             _ => false,
         }
+    }
+
+    /// Nothing that is drawn leaves the box, for as long as this is kept.
+    pub fn clip(&self, r: Rect) -> Clip<'_> {
+        unsafe { self.context.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED) };
+        Clip(self)
     }
 
     /// Nothing drawn meanwhile leaves the box.
@@ -1468,18 +1674,22 @@ impl Canvas {
     /// Draws a picture into a box.
     pub fn draw_image(&self, image: &Image, area: Rect, opacity: f32) {
         let same = (area.right - area.left - image.width).abs() < 0.5;
-        let mode =
-            if same { D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+        // the best one loads Direct3D's compiler where the processor draws: 11 MB and half a second, for an icon that moves
+        let mode = match same {
+            true => D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+            false if self.software => D2D1_INTERPOLATION_MODE_LINEAR,
+            false => D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+        };
         unsafe { self.context.DrawBitmap(&image.bitmap, Some(&area), opacity, mode, None, None) };
     }
 }
 
-/// A colour between two others.
 /// The veil that `raised` is drawn as, and how much of it.
 pub fn veil(dark: bool) -> (u32, f32) {
     if dark { (0xffffff, 0.09) } else { (0x2a2550, 0.1) }
 }
 
+/// A colour between two others.
 pub fn mix(from: u32, to: u32, share: f32) -> u32 {
     (0..3).fold(0, |all, at| {
         let of = |rgb: u32| ((rgb >> (at * 8)) & 255) as f32;
@@ -1529,14 +1739,35 @@ mod tests {
     fn small_pictures_are_stretched_smoothly() {
         let area = rect(-10.0, -5.0, 90.0, 45.0);
         let red = [65535, 0, 257 * 9, 65535];
-        assert!(stretch(&[red; 8], (4, 2), area, (70, 30)).iter().all(|p| *p == [9, 0, 255, 255]));
+        assert!(stretch(&[red; 8], (4, 2), area, (70, 30), 0.0).iter().all(|p| *p == [9, 0, 255, 255]));
         // from black to white it only gets brighter, without a jump
         let steps: Vec<[u16; 4]> = [0, 20000, 40000, 65535].map(|v| [v, v, v, 65535]).to_vec();
-        let line = stretch(&steps, (4, 1), rect(0.0, 0.0, 400.0, 1.0), (400, 1));
+        let line = stretch(&steps, (4, 1), rect(0.0, 0.0, 400.0, 1.0), (400, 1), 0.0);
         assert!(line.windows(2).all(|p| p[1][0] >= p[0][0] && p[1][0] - p[0][0] <= 2));
         assert!(line[0][0] < 15 && line[399][0] > 235, "{:?} {:?}", line[0], line[399]);
         // places far outside take the colour at the edge
-        assert_eq!(stretch(&steps, (4, 1), rect(500.0, 0.0, 900.0, 1.0), (3, 1)), [[0, 0, 0, 255]; 3]);
+        assert_eq!(stretch(&steps, (4, 1), rect(500.0, 0.0, 900.0, 1.0), (3, 1), 0.0), [[0, 0, 0, 255]; 3]);
+    }
+
+    #[test]
+    fn even_steps() {
+        let beat = 1.0 / 165.0;
+        for (passed, frames) in [(0.9, 1.0), (1.3, 1.0), (1.8, 2.0), (3.1, 3.0)] {
+            assert!((in_step(passed * beat, beat) / beat - frames).abs() < 0.01);
+        }
+        assert_eq!(in_step(0.001, beat), 0.001, "faster than the screen");
+    }
+
+    #[test]
+    fn grain_is_even() {
+        let all: Vec<f32> = (0..GRAIN * GRAIN).map(|i| speck(i % GRAIN, i / GRAIN)).collect();
+        assert!(all.iter().all(|v| (-1.0..1.0).contains(v)));
+        assert!((all.iter().sum::<f32>() / all.len() as f32).abs() < 0.02, "neither lighter nor darker");
+        // no lines, across or down
+        for at in 0..GRAIN {
+            let of = |f: &dyn Fn(usize) -> f32| (0..GRAIN).map(f).sum::<f32>().abs() / GRAIN as f32;
+            assert!(of(&|i| speck(i, at)) < 0.25 && of(&|i| speck(at, i)) < 0.25);
+        }
     }
 
     #[test]

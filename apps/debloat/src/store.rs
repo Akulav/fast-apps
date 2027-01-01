@@ -222,12 +222,34 @@ pub fn removed() -> Vec<(String, String)> {
     values.into_iter().filter_map(|v| Some((v.name, hive::text_in(&v.data)?))).collect()
 }
 
+pub fn write_down(id: &str, name: &str) {
+    registry::write_text(&removed_key(), id, name);
+}
+
+/// The full name of a package of this user, if it is there.
+pub fn package(family: &str) -> Option<String> {
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let all = PackageManager::new()
+        .and_then(|m| m.FindPackagesByUserSecurityIdPackageFamilyName(&HSTRING::new(), &HSTRING::from(family)));
+    Some(all.ok()?.into_iter().next()?.Id().ok()?.FullName().ok()?.to_string_lossy())
+}
+
+pub fn remove_package(family: &str) -> std::result::Result<(), String> {
+    package(family).map_or(Ok(()), |full| take_away(&full))
+}
+
 /// Takes the app away for this user. Its own data goes with it, as with any way to remove it.
 pub fn remove(app: &App) -> std::result::Result<(), String> {
+    take_away(&app.full)?;
+    write_down(&app.family, &app.name);
+    Ok(())
+}
+
+fn take_away(full: &str) -> std::result::Result<(), String> {
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let words = |e: windows::core::Error| e.message().trim().to_string();
     let result = PackageManager::new()
-        .and_then(|m| m.RemovePackageAsync(&HSTRING::from(&app.full)))
+        .and_then(|m| m.RemovePackageAsync(&HSTRING::from(full)))
         .and_then(|o| o.join())
         .map_err(words)?;
     if let Ok(code) = result.ExtendedErrorCode()
@@ -235,12 +257,16 @@ pub fn remove(app: &App) -> std::result::Result<(), String> {
     {
         return Err(code.message().trim().to_string());
     }
-    registry::write_text(&removed_key(), &app.family, &app.name);
     Ok(())
 }
 
 /// Brings one back: Windows often still has it, otherwise its page in the store is opened. True if it is here already.
 pub fn bring_back(family: &str) -> bool {
+    if let Some(program) = crate::whole::Program::find(family) {
+        shell::open(program.page());
+        forget(family);
+        return false;
+    }
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let options = windows::Management::Deployment::DeploymentOptions::None;
     let name = HSTRING::from(family);

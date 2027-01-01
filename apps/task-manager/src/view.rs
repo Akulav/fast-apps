@@ -1,5 +1,6 @@
 //! Drawing the task manager, and where everything is.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use fast_common::canvas::{Align, CONTROL, Canvas, Rect, inset, inside, rect};
@@ -12,6 +13,7 @@ use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::core::Result;
 
 use crate::disk::Disk;
+use crate::processes::Process;
 use crate::services::{self, By, Service};
 use crate::table::{COLUMNS, Column, Pick, Row, duration, percent, rate, status_of};
 use crate::{Device, Hit, Past, ROW, TABS, Tab, Tasks};
@@ -64,6 +66,47 @@ struct Curve<'a> {
     values: Option<&'a Past>,
     rgb: u32,
     name: &'a str,
+}
+
+/// What a graph is about has a colour of its own, the same everywhere. They were checked against what is behind them, and
+/// next to each other for people who see colours differently.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ink {
+    Processor,
+    Memory,
+    Graphics,
+    Disk,
+    Network,
+    Warmth,
+    /// The second line in any graph.
+    Second,
+}
+
+impl Ink {
+    fn rgb(self, t: &Theme) -> u32 {
+        let (dark, light) = match self {
+            Ink::Processor => (0x3d8bff, 0x1f6fe0),
+            Ink::Memory => (0x9a7bff, 0x7a45d6),
+            Ink::Graphics => (0xe5609a, 0xbf2f74),
+            Ink::Disk => (0x1fab74, 0x009080),
+            Ink::Network => (0x1f9fd6, 0x0a76a8),
+            Ink::Warmth => (0xf0524f, 0xc42b2b),
+            Ink::Second => (0xde7a22, 0xc05a08),
+        };
+        if t.dark { dark } else { light }
+    }
+}
+
+/// The three that use the most, with the processes of each name together.
+fn most<'a>(all: impl Iterator<Item = (&'a str, f64)>) -> Vec<(&'a str, f64)> {
+    let mut sums: HashMap<&str, f64> = HashMap::new();
+    for (name, value) in all.filter(|a| a.1 > 0.0) {
+        *sums.entry(name).or_default() += value;
+    }
+    let mut sums: Vec<_> = sums.into_iter().collect();
+    sums.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
+    sums.truncate(3);
+    sums
 }
 
 /// What the height of a graph means.
@@ -124,28 +167,32 @@ fn parts(seconds: f32) -> usize {
 fn curves(c: &Canvas, area: Rect, lines: &[Curve], top: f32, times: Times, small: bool) -> Result<()> {
     let (d, t) = (c.dpi, c.theme);
     let radius = if small { 4.0 } else { 8.0 };
-    c.round_box(area, radius, if small { t.raised } else { t.surface }, if small { 0.5 } else { 1.0 });
+    // a calm, even ground: darker than the glass around it, or lighter in the light theme
+    c.round_box(area, radius, if t.dark { 0x05070d } else { 0xffffff }, if small { 0.45 } else { 0.6 });
+    c.edge(area, radius, t.text, 0.07);
     let inner = inset(area, 1.0 * d);
     if !small {
         for part in 1..4 {
             let y = (area.top + (area.bottom - area.top) * part as f32 / 4.0).round();
-            c.fill(rect(inner.left, y, inner.right, y + 1.0), t.line, 1.0);
+            c.fill(rect(inner.left, y, inner.right, y + 1.0), t.text, 0.07);
         }
         let parts = parts(times.seconds);
         for part in 1..parts {
             let x = (area.left + (area.right - area.left) * part as f32 / parts as f32).round();
-            c.fill(rect(x, inner.top, x + 1.0, inner.bottom), t.line, 0.6);
+            c.fill(rect(x, inner.top, x + 1.0, inner.bottom), t.text, 0.04);
         }
     }
     c.clipped(inner, || {
-        for line in lines {
+        for (at, line) in lines.iter().enumerate() {
             let Some(values) = line.values else { continue };
             let place = |(at, v): &(Instant, f32)| {
                 (1.0 - times.now.saturating_duration_since(*at).as_secs_f32() / times.seconds, v / top)
             };
             let values: Vec<(f32, f32)> = values.iter().map(place).collect();
             let area = rect(inner.left, inner.top + 1.0 * d, inner.right, inner.bottom);
-            c.graph(area, &values, line.rgb, if small { 1.0 } else { 1.5 })?;
+            // the ground below two lines would be a colour that belongs to neither
+            let below = if at > 0 { 0.0 } else { 0.3 };
+            c.graph(area, &values, line.rgb, if small { 1.5 } else { 2.0 }, below)?;
         }
         Ok(())
     })
@@ -292,8 +339,9 @@ impl Tasks {
         let height = ROW * d;
         (self.scroll.fit, self.scroll.count) = ((area.bottom - area.top) / height, count);
         self.scroll.by(0.0);
-        let first = self.scroll.at as usize;
-        let origin = (area.left, (area.top - self.scroll.at * height).round());
+        let at = c.slide(0x7A5C + self.tab as u64, self.scroll.at * height, 24.0 * height) / height;
+        let first = at.max(0.0) as usize;
+        let origin = (area.left, (area.top - at * height).round());
         self.origin = origin;
         c.clipped(area, || {
             c.glow("rows", origin, Look { rgb: c.theme.raised, alpha: 0.6, line: false, bouncy: false });
@@ -304,7 +352,7 @@ impl Tasks {
             Ok::<_, windows::core::Error>(())
         })?;
         let (all, fit) = (count as f32, self.scroll.fit);
-        self.line.draw(c, area, area.right + 8.0 * d, fit / all, self.scroll.at / (all - fit).max(0.001), c.theme.dim);
+        self.line.draw(c, area, area.right + 8.0 * d, fit / all, at / (all - fit).max(0.001), c.theme.dim);
         self.listed = true;
         Ok(())
     }
@@ -421,28 +469,28 @@ impl Tasks {
             Device::Cpu,
             "Processor".to_string(),
             [Some(percent(now.cpu.load)), now.sensors.cpu.map(degrees)],
-            vec![curve(history("cpu"), t.accent)],
+            vec![curve(history("cpu"), Ink::Processor.rgb(&t))],
             1.0,
         )];
         let used = now.memory.total - now.memory.available;
         let words = format!("{} of {}", text::size(used), text::size(now.memory.total));
-        let line = vec![curve(history("memory"), t.accent)];
+        let line = vec![curve(history("memory"), Ink::Memory.rgb(&t))];
         devices.push((Device::Memory, "Memory".into(), [Some(words), None], line, 1.0));
         for (i, g) in now.gpus.iter().enumerate() {
             let name = if now.gpus.len() > 1 { format!("Graphics {}", i + 1) } else { "Graphics".into() };
-            let line = vec![curve(history(&format!("gpu {i}")), t.accent)];
+            let line = vec![curve(history(&format!("gpu {i}")), Ink::Graphics.rgb(&t))];
             devices.push((Device::Gpu(i), name, [Some(percent(g.load)), g.temperature.map(degrees)], line, 1.0));
         }
         for k in &now.disks {
             let name = if k.letters.is_empty() { format!("Disk {}", k.number) } else { format!("Disk {}", k.letters) };
-            let line = vec![curve(history(&format!("disk {}", k.number)), t.accent)];
+            let line = vec![curve(history(&format!("disk {}", k.number)), Ink::Disk.rgb(&t))];
             let words = [Some(percent(k.active)), k.health.temperature.map(degrees)];
             devices.push((Device::Disk(k.number), name, words, line, 1.0));
         }
         for n in &now.networks {
             let (inn, out) = (history(&format!("net {} in", n.id)), history(&format!("net {} out", n.id)));
             let top = round_top(inn.iter().chain(&out).flat_map(|v| v.iter().map(|v| v.1)), 16_384.0);
-            let line = vec![curve(inn, t.accent), curve(out, t.good)];
+            let line = vec![curve(inn, Ink::Network.rgb(&t)), curve(out, Ink::Second.rgb(&t))];
             let words = [Some(format!("↓ {}  ↑ {}", rate(n.received), rate(n.sent))), None];
             devices.push((Device::Network(n.id), n.name.clone(), words, line, top));
         }
@@ -459,7 +507,7 @@ impl Tasks {
                 c.round_box(
                     rect(area.left, area.top + 14.0 * d, area.left + 3.0 * d, area.bottom - 14.0 * d),
                     1.5,
-                    t.accent,
+                    lines.first().map_or(t.accent, |l| l.rgb),
                     1.0,
                 );
             } else if p.is_hot(&hit) {
@@ -507,6 +555,23 @@ impl Tasks {
         Ok(rect(area.left, line.bottom + 8.0 * d, area.right, area.bottom))
     }
 
+    /// Who uses the most of it now, on a line below the name. Programs with many processes count as one.
+    fn paint_most(
+        &self,
+        p: &Page<Hit>,
+        area: Rect,
+        value: impl Fn(&Process) -> f64,
+        words: impl Fn(f64) -> String,
+    ) -> Result<Rect> {
+        let (c, d, t) = (p.canvas, p.canvas.dpi, p.canvas.theme);
+        let line = rect(area.left, area.top - 6.0 * d, area.right, area.top + 14.0 * d);
+        let most = most(self.now.processes.iter().map(|p| (p.title(), value(p))));
+        let all: Vec<String> = most.iter().map(|(name, value)| format!("{name} {}", words(*value))).collect();
+        let text = if all.is_empty() { "Nothing uses it now".into() } else { format!("Most: {}", all.join("  ·  ")) };
+        c.line_in(&text, line, 12.0, false, Align::Left, t.dim)?;
+        Ok(rect(area.left, line.bottom + 10.0 * d, area.right, area.bottom))
+    }
+
     /// The numbers in columns, from the bottom up. Returns where they begin.
     fn paint_facts(&self, p: &Page<Hit>, area: Rect, facts: &[Fact]) -> Result<f32> {
         let (c, d, t) = (p.canvas, p.canvas.dpi, p.canvas.theme);
@@ -540,17 +605,53 @@ impl Tasks {
         // the first line is what the graph is about
         let times = self.times();
         let most = lines.iter().filter_map(|l| l.values).flatten().map(|v| v.1).fold(0.0, f32::max);
-        let words = format!("at most {}", scale.exact(most));
-        if x + c.measure(&words, 12.0, false)? < line.right {
-            c.line_in(&words, line, 12.0, false, Align::Right, t.dim)?;
-        }
-
         let plot = rect(area.left + 62.0 * d, line.bottom + 4.0 * d, area.right, area.bottom - 20.0 * d);
+        // under the mouse: what it was then
+        let along = |x: f32| (1.0 - (x - plot.left) / (plot.right - plot.left)) * times.seconds;
+        let pointed = inside(&plot, self.mouse.0, self.mouse.1).then(|| along(self.mouse.0)).and_then(|back| {
+            let then = |v: &(Instant, f32)| times.now.saturating_duration_since(v.0).as_secs_f32();
+            let near = |past: &Past| {
+                let nearest = past.iter().min_by(|a, b| (then(a) - back).abs().total_cmp(&(then(b) - back).abs()))?;
+                ((then(nearest) - back).abs() < times.seconds / 12.0).then(|| (then(nearest), nearest.1))
+            };
+            let values: Vec<_> = lines.iter().map(|l| l.values.and_then(near)).collect();
+            let time = values.iter().flatten().next()?.0;
+            Some((time, values))
+        });
+        let words = match &pointed {
+            Some((time, values)) => {
+                let all: Vec<String> = values.iter().flatten().map(|v| scale.exact(v.1)).collect();
+                let when = if *time < 0.5 { "now".into() } else { format!("{} ago", ago(time.round())) };
+                format!("{when}: {}", all.join("  ·  "))
+            }
+            None => format!("at most {}", scale.exact(most)),
+        };
+        if x + c.measure(&words, 12.0, false)? < line.right {
+            c.line_in(
+                &words,
+                line,
+                12.0,
+                pointed.is_some(),
+                Align::Right,
+                if pointed.is_some() { t.text } else { t.dim },
+            )?;
+        }
         let high = plot.bottom - plot.top;
         if high < 24.0 * d {
             return Ok(());
         }
         curves(c, plot, lines, scale.top(), times, false)?;
+        if let Some((time, values)) = pointed {
+            let x = plot.left + (plot.right - plot.left) * (1.0 - time / times.seconds);
+            c.fill(rect(x.round(), plot.top, x.round() + 1.0, plot.bottom), t.text, 0.35);
+            for (curve, value) in lines.iter().zip(values) {
+                if let Some((_, value)) = value {
+                    let y = plot.bottom - (high - d) * (value / scale.top()).clamp(0.0, 1.0);
+                    c.circle(x, y, 5.5 * d, if t.dark { 0x0b0f1c } else { 0xffffff });
+                    c.circle(x, y, 4.0 * d, curve.rgb);
+                }
+            }
+        }
         let every = if high < 90.0 * d { 2 } else { 1 };
         for part in (0..=4).step_by(every) {
             let y = plot.bottom - high * part as f32 / 4.0;
@@ -587,7 +688,7 @@ impl Tasks {
         };
         let split = area.top + (area.bottom - area.top) * 0.62;
         self.paint_graph(p, rect(area.left, area.top, area.right, split - 6.0 * d), lines, Scale::Percent)?;
-        let line = [Curve { values: Some(warm), rgb: p.canvas.theme.heart, name: "Temperature" }];
+        let line = [Curve { values: Some(warm), rgb: Ink::Warmth.rgb(&p.canvas.theme), name: "Temperature" }];
         self.paint_graph(p, rect(area.left, split + 2.0 * d, area.right, area.bottom), &line, Scale::Degrees)
     }
 
@@ -618,7 +719,8 @@ impl Tasks {
         if sensors.cpu.is_none() {
             // why, and what helps
             let line = rect(area.left, area.bottom - 20.0 * d, area.right, area.bottom);
-            let words = "Windows has no temperature for the processor. Start MSI Afterburner, HWiNFO (with shared memory) or Core Temp to see it here.";
+            let words =
+                "For its temperature, run Core Temp, MSI Afterburner, or HWiNFO with shared memory: Windows has none.";
             c.line_in(words, line, 12.0, false, Align::Left, t.dim)?;
         } else {
             let line = rect(area.left, area.bottom - 20.0 * d, area.right, area.bottom);
@@ -629,10 +731,14 @@ impl Tasks {
         let room = rect(area.left, area.top, area.right, area.bottom - 28.0 * d);
         let bottom = self.paint_facts(p, room, &facts)?;
         p.button(words, area.right - width, area.top - 2.0 * d, false, Hit::PerCore)?;
+        let beside = rect(area.left, area.top + 12.0 * d, area.right - width - 16.0 * d, area.bottom);
+        self.paint_most(p, beside, |p| p.cpu as f64, |v| percent(v as f32))?;
         let graphs = rect(area.left, area.top + 38.0 * d, area.right, bottom);
         if !self.per_core {
-            let kernel = Curve { values: self.history.get("kernel"), rgb: t.dim, name: "of that, Windows itself" };
-            let lines = [Curve { values: self.history.get("cpu"), rgb: t.accent, name: "In use" }, kernel];
+            let second = Ink::Second.rgb(&t);
+            let kernel = Curve { values: self.history.get("kernel"), rgb: second, name: "of that, Windows itself" };
+            let lines =
+                [Curve { values: self.history.get("cpu"), rgb: Ink::Processor.rgb(&t), name: "In use" }, kernel];
             return self.paint_with_warmth(p, graphs, "cpu", &lines);
         }
         let words = format!(
@@ -656,7 +762,8 @@ impl Tasks {
         for (i, load) in cpu.cores.iter().enumerate() {
             let (x, y) = (graphs.left + wide * (i % columns) as f32, graphs.top + high * (i / columns) as f32);
             let area = rect(x, y, x + wide - gap, y + high - gap);
-            let line = [Curve { values: self.history.get(&format!("core {i}")), rgb: t.accent, name: "" }];
+            let line =
+                [Curve { values: self.history.get(&format!("core {i}")), rgb: Ink::Processor.rgb(&t), name: "" }];
             curves(c, area, &line, 1.0, self.times(), true)?;
             if high > 30.0 * d {
                 let words = rect(area.left + 6.0 * d, area.top + 2.0 * d, area.right - 6.0 * d, area.top + 18.0 * d);
@@ -673,6 +780,7 @@ impl Tasks {
         let (d, t, m) = (p.canvas.dpi, p.canvas.theme, &self.now.memory);
         let title = format!("{} {}", text::size(m.total), m.kind);
         let area = self.paint_name(p, area, "Memory", &title)?;
+        let area = self.paint_most(p, area, |p| p.memory as f64, |v| text::size(v as u64))?;
         let used = m.total - m.available;
         let mut facts = vec![
             fact("In use", text::size(used)),
@@ -688,8 +796,8 @@ impl Tasks {
         let bottom = self.paint_facts(p, area, &facts)?;
         let bar = rect(area.left, bottom - 14.0 * d, area.right, bottom - 4.0 * d);
         let part = used as f32 / m.total.max(1) as f32;
-        p.bar(bar, part, if part > 0.9 { t.bad } else { t.accent });
-        let line = [Curve { values: self.history.get("memory"), rgb: t.accent, name: "In use" }];
+        p.bar(bar, part, if part > 0.9 { t.bad } else { Ink::Memory.rgb(&t) });
+        let line = [Curve { values: self.history.get("memory"), rgb: Ink::Memory.rgb(&t), name: "In use" }];
         let graph = rect(area.left, area.top, area.right, bar.top - 12.0 * d);
         self.paint_graph(p, graph, &line, Scale::Percent)
     }
@@ -730,12 +838,13 @@ impl Tasks {
         let bottom = self.paint_facts(p, rect(area.left, area.top, area.right, line.top - 8.0 * d), &facts)?;
         let key = format!("disk {}", disk.number);
         let half = area.top + (bottom - area.top) * 0.5;
-        let busy = [Curve { values: self.history.get(&key), rgb: t.accent, name: "Busy" }];
+        let busy = [Curve { values: self.history.get(&key), rgb: Ink::Disk.rgb(&t), name: "Busy" }];
         self.paint_graph(p, rect(area.left, area.top, area.right, half - 8.0 * d), &busy, Scale::Percent)?;
         let of = |what: &str| self.history.get(&format!("{key} {what}"));
         self.paint_rates(
             p,
             rect(area.left, half, area.right, bottom),
+            Ink::Disk,
             ("Reading", of("read")),
             ("Writing", of("write")),
         )
@@ -746,12 +855,14 @@ impl Tasks {
         &self,
         p: &Page<Hit>,
         area: Rect,
+        ink: Ink,
         (first, a): (&str, Option<&Past>),
         (second, b): (&str, Option<&Past>),
     ) -> Result<()> {
         let t = p.canvas.theme;
         let top = round_top(a.iter().chain(&b).flat_map(|v| v.iter().map(|v| v.1)), 65_536.0);
-        let lines = [Curve { values: a, rgb: t.accent, name: first }, Curve { values: b, rgb: t.good, name: second }];
+        let one = |values, ink: Ink, name| Curve { values, rgb: ink.rgb(&t), name };
+        let lines = [one(a, ink, first), one(b, Ink::Second, second)];
         self.paint_graph(p, area, &lines, Scale::Rate(top))
     }
 
@@ -772,6 +883,7 @@ impl Tasks {
         self.paint_rates(
             p,
             rect(area.left, area.top, area.right, bottom),
+            Ink::Network,
             ("Receiving", of("in")),
             ("Sending", of("out")),
         )
@@ -781,6 +893,10 @@ impl Tasks {
         let (d, t) = (p.canvas.dpi, p.canvas.theme);
         let Some(g) = self.now.gpus.get(at) else { return Ok(()) };
         let area = self.paint_name(p, area, "Graphics", &g.name)?;
+        let area = match self.now.gpus.len() {
+            1 => self.paint_most(p, area, |p| p.gpu.unwrap_or(0.0) as f64, |v| percent(v as f32))?,
+            _ => area, // it isn't told which of them a program uses
+        };
         let mut facts = vec![
             fact("In use", percent(g.load)),
             fact("Own memory", format!("{} of {}", text::size(g.memory), text::size(g.memory_total))),
@@ -803,9 +919,10 @@ impl Tasks {
             c.line_in(&percent(*load), line, 12.0, false, Align::Right, t.dim)?;
             let middle = (line.top + line.bottom) / 2.0;
             let bar = rect(line.left + 150.0 * d, middle - 3.0 * d, line.right - 60.0 * d, middle + 3.0 * d);
-            p.bar(bar, load / 100.0, t.accent);
+            p.bar(bar, load / 100.0, Ink::Graphics.rgb(&t));
         }
-        let lines = [Curve { values: self.history.get(&format!("gpu {at}")), rgb: t.accent, name: "In use" }];
+        let lines =
+            [Curve { values: self.history.get(&format!("gpu {at}")), rgb: Ink::Graphics.rgb(&t), name: "In use" }];
         let graphs = rect(area.left, area.top, area.right, top - 12.0 * d);
         self.paint_with_warmth(p, graphs, &format!("gpu {at}"), &lines)
     }
@@ -937,6 +1054,13 @@ impl Tasks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_uses_the_most() {
+        let all = [("a", 2.0), ("b", 5.0), ("a", 4.0), ("c", 1.0), ("d", 0.0), ("e", 0.5)];
+        assert_eq!(most(all.into_iter()), [("a", 6.0), ("b", 5.0), ("c", 1.0)]);
+        assert!(most([("a", 0.0)].into_iter()).is_empty());
+    }
 
     #[test]
     fn scales() {

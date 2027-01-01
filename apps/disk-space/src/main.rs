@@ -702,7 +702,11 @@ impl DiskSpace {
         self.rows = ((area.bottom - y - 4.0 * d) / (ROW * d)).max(0.0) as usize;
         self.scroll = self.scroll.min(self.list.len().saturating_sub(self.rows));
         let pointed = self.hot_tile.and_then(|i| self.tiles.get(i)).map(|t| &t.steps);
-        for (row, (steps, bytes, folder)) in self.list.iter().enumerate().skip(self.scroll).take(self.rows) {
+        let roll = c.roll(("list", &self.top.as_ref().map(|t| &t.steps)), self.scroll, ROW * d);
+        let clip = c.clip(rect(area.left, y0, area.right, area.bottom - 4.0 * d));
+        let first = spots.len();
+        y -= roll.up;
+        for (row, (steps, bytes, folder)) in self.list.iter().enumerate().skip(roll.first).take(self.rows + 1) {
             let (Some(name), folder) = (steps.last(), *folder) else { continue };
             let line = rect(area.left + 6.0 * d, y, area.right - 6.0 * d, y + ROW * d);
             // a folder also stands for what is in it
@@ -732,11 +736,13 @@ impl DiskSpace {
             spots.push((line, Hit::Row(row)));
             y += ROW * d;
         }
+        drop(clip);
+        page::within(&mut spots, first, rect(area.left, y0, area.right, area.bottom - 4.0 * d));
         self.spots.extend(spots);
         let (count, list) = (self.list.len(), rect(area.left, y0, area.right, area.bottom - 4.0 * d));
         let most = count.saturating_sub(self.rows).max(1) as f32;
         let shown = self.rows as f32 / count as f32;
-        self.line.draw(c, list, area.right - 7.0 * d, shown, self.scroll as f32 / most, t.dim);
+        self.line.draw(c, list, area.right - 7.0 * d, shown, roll.at / most, t.dim);
         Ok(())
     }
 

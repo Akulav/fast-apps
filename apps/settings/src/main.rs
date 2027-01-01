@@ -101,7 +101,8 @@ enum Message {
     Facts(Vec<Fact>),
     Entries(Vec<Entry>, Source),
     /// One of `own::ALL` was changed: its number, and if it is as wanted.
-    Changed(usize, bool),
+    /// What it was before comes last.
+    Changed(usize, bool, Option<u32>),
     Chose(Command),
     Told(String),
     SaveTo(PathBuf, bool),
@@ -166,6 +167,9 @@ struct System {
     /// Words, and if a click opens the launcher.
     notice: Option<(String, bool)>,
     notice_area: Rect,
+    /// What was changed since this window is open, and what each was before.
+    before: Vec<(usize, u32)>,
+    undoing: bool,
 }
 
 impl System {
@@ -196,6 +200,8 @@ impl System {
             icon: canvas.icon(include_bytes!("../../../assets/icons/fast-settings.ico")),
             notice: None,
             notice_area: Rect::default(),
+            before: Vec::new(),
+            undoing: false,
         };
         for entry in new.entries[Source::Own as usize].iter().flatten() {
             if new.kinds.last() != Some(&entry.place) {
@@ -441,7 +447,10 @@ impl System {
                 });
             }
             Command::Again => cx.poster.run(|| Message::Facts(gather::all())),
-            Command::Set(at, value) => cx.poster.run(move || Message::Changed(at, own::ALL[at].write(value))),
+            Command::Set(at, value) => cx.poster.run(move || {
+                let before = own::ALL[at].read();
+                Message::Changed(at, own::ALL[at].write(value), before.filter(|b| *b != value))
+            }),
             Command::Edit(code) => {
                 if self.words.edit(code) == Edited::Text {
                     self.fill();
@@ -552,14 +561,19 @@ impl System {
                 self.fill();
                 self.scroll = scroll;
             }
-            Message::Changed(at, done) => {
+            Message::Changed(at, done, before) => {
                 let own = &own::ALL[at];
+                let undone = std::mem::take(&mut self.undoing);
+                if let Some(before) = before.filter(|_| done && !undone) {
+                    self.before.push((at, before));
+                }
                 let now = own.read().map(|v| own.words_for(v)).unwrap_or_default();
                 let note = if own.note.is_empty() { String::new() } else { format!(" ({})", own.note) };
                 self.notify(
                     cx,
                     match done {
-                        true => format!("{}: {now}{note}", own.name),
+                        true if undone => format!("As before: {}: {now}{note}", own.name),
+                        true => format!("{}: {now}{note}  ·  Ctrl+Z takes it back", own.name),
                         false => format!("Windows did not change it. {}: {now}", own.name),
                     },
                 );
@@ -591,6 +605,14 @@ impl System {
             VK_ESCAPE if self.page != Page::Own(0) => self.press(cx, Hit::Page(Page::Own(0))),
             VK_ESCAPE => cx.close(),
             VK_F5 => self.chose(cx, Command::Again),
+            // in the search it belongs to the words
+            VK_Z if key.ctrl && !self.searching() => match self.before.pop() {
+                Some((at, value)) => {
+                    self.undoing = true;
+                    self.chose(cx, Command::Set(at, value));
+                }
+                None => self.notify(cx, "Nothing was changed here since the window is open.".into()),
+            },
             VK_F | VK_L if key.ctrl => self.words.select_all(),
             VK_OEM_COMMA if key.ctrl => self.press(cx, Hit::Page(Page::Settings)),
             VK_TAB => self.hot = page::next_spot(&self.spots, self.hot.as_ref(), key.shift),

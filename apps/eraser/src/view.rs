@@ -107,8 +107,11 @@ impl Eraser {
             }
             c.line_in(words, line, 14.0, false, Align::Centre, t.dim)?;
         }
-        for (i, entry) in self.entries.iter().enumerate().skip(self.first).take(self.rows) {
-            let y = area.top + (6.0 + (i - self.first) as f32 * ROW) * d;
+        let inner = rect(area.left, area.top + 6.0 * d, area.right, area.bottom - 6.0 * d);
+        let roll = c.roll("entries", self.first, ROW * d);
+        let (spots, clip) = (p.spots.len(), c.clip(inner));
+        for (i, entry) in self.entries.iter().enumerate().skip(roll.first).take(self.rows + 1) {
+            let y = inner.top + (i - roll.first) as f32 * ROW * d - roll.up;
             let line = rect(area.left + 14.0 * d, y, area.right - 8.0 * d, y + ROW * d);
             let symbol = match (entry.link, entry.folder) {
                 (true, _) => "\u{E71B}",
@@ -143,6 +146,8 @@ impl Eraser {
                 c.line_in(folder, rect(after, line.top, end, line.bottom), 12.0, false, Align::Left, t.dim)?;
             }
         }
+        drop(clip);
+        page::within(&mut p.spots, spots, inner);
         let y = area.bottom + 8.0 * d;
         let next = p.button("Add a file…", p.left, y, false, Hit::AddFile)?;
         let next = p.button("Add a folder…", next, y, false, Hit::AddFolder)?;
@@ -329,8 +334,10 @@ impl Eraser {
             let shown = report.failures.len().min(self.rows);
             let area = rect(p.left, p.y, p.right, p.y + (shown as f32 * ROW + 12.0) * d);
             c.card(area, CARD);
-            for (i, failure) in report.failures.iter().skip(self.first).take(shown).enumerate() {
-                let y = area.top + (6.0 + i as f32 * ROW) * d;
+            let roll = c.roll("failures", self.first, ROW * d);
+            let _clip = c.clip(rect(area.left, area.top + 6.0 * d, area.right, area.bottom - 6.0 * d));
+            for (i, failure) in report.failures.iter().skip(roll.first).take(shown + 1).enumerate() {
+                let y = area.top + (6.0 + i as f32 * ROW) * d - roll.up;
                 let line = |top: f32| {
                     let left = area.left + 16.0 * d;
                     rect(left, y + top * d, area.right - 16.0 * d, y + (top + 18.0) * d)

@@ -2,16 +2,19 @@
 #![windows_subsystem = "windows"]
 
 mod remove;
+mod running;
 mod tray;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use fast_common::canvas::{Align, Canvas, Image, PANEL, rect};
 use fast_common::page::{self, Page, Spot, TabItem};
 use fast_common::theme::Choice;
 use fast_common::update::{self, State};
 use fast_common::window::{self, App, Button, Cx, Event, Item, Key, Options, TITLE};
-use fast_common::{VERSION, apps, explorer, menu, service, settings, shell};
+use fast_common::{VERSION, apps, explorer, menu, service, settings, shell, text};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::Result;
 
@@ -38,6 +41,7 @@ const APPS: [(apps::App, &str, &[u8]); 14] = [
 ];
 /// Where Fast Files stands in that list.
 const FILES: usize = 2;
+const RUNNING: usize = 9;
 const SEARCH_COMPONENT: &str = "search";
 const SEARCH_ICON: &[u8] = include_bytes!("../../../assets/icons/fast-search.ico");
 
@@ -99,12 +103,26 @@ struct Tile<'a> {
     action: Action,
 }
 
+fn look_who_runs() -> Message {
+    let all: Vec<&'static str> = APPS.iter().map(|a| a.0.exe).chain([apps::SEARCH.exe, apps::LAUNCHER.exe]).collect();
+    Message::Running(running::look(&all))
+}
+
+/// The app that begins with what was typed, or one that has it in its name.
+fn find(names: &[&str], typed: &str) -> Option<usize> {
+    let fits = |how: fn(&str, &str) -> bool| names.iter().position(|n| how(&n.to_lowercase(), typed));
+    fits(|name, typed| name.starts_with(typed))
+        .or_else(|| fits(|name, typed| name.split(' ').any(|word| word.starts_with(typed))))
+        .or_else(|| fits(|name, typed| name.contains(typed)))
+}
+
 /// They are all fast: only what tells them apart.
 fn short(app: &apps::App) -> &'static str {
     app.name.strip_prefix("Fast ").unwrap_or(app.name)
 }
 
 enum Message {
+    Running(HashMap<&'static str, u64>),
     /// From a menu.
     Chose(Action),
     Service(service::State),
@@ -141,6 +159,10 @@ struct Launcher {
     notice: Option<String>,
     /// How many icons stand next to each other.
     columns: usize,
+    /// The programs that run now, and their memory.
+    running: HashMap<&'static str, u64>,
+    /// The letters typed to find an app, and when the last one came.
+    typed: (String, Instant),
 }
 
 type Context<'a> = &'a Cx<Message>;
@@ -174,8 +196,12 @@ impl Launcher {
             adding: None,
             notice: None,
             columns: 1,
+            running: HashMap::new(),
+            typed: (String::new(), Instant::now()),
         };
         app.look();
+        cx.poster.run(look_who_runs);
+        cx.timer(RUNNING, 3000);
         // on the page about updates the answer should be a fresh one
         cx.poster.run(move || {
             Message::Update(match if updates { update::check() } else { update::daily() } {
@@ -349,6 +375,8 @@ impl Launcher {
     fn receive(&mut self, cx: Context, message: Message) {
         match message {
             Message::Chose(action) => self.press(cx, action),
+            Message::Running(running) if running == self.running => return,
+            Message::Running(running) => self.running = running,
             Message::Service(state) => {
                 if self.service == state {
                     return;
@@ -422,12 +450,21 @@ impl Launcher {
         }
         let tiles = self.tiles();
         let words = match tiles.iter().find(|i| p.is_hot(&i.action)) {
-            Some(tile) if tile.here => tile.app.what.to_string(),
+            Some(tile) if tile.here => match self.running.get(tile.app.exe) {
+                Some(0) => format!("{} It runs now.", tile.app.what),
+                Some(memory) => format!("{} It runs now, with {}.", tile.app.what, text::size(*memory)),
+                None => tile.app.what.to_string(),
+            },
             Some(tile) => format!("Not on this PC. Click to get it: {}", tile.app.what),
-            None => "Click an app to open it. Right-click it for more.".into(),
+            None => "Click an app to open it, or type its name. Right-click it for more.".into(),
         };
         let line = rect(p.left + 4.0 * d, p.y, p.right, p.y + 22.0 * d);
-        c.line_in(&words, line, 13.0, false, Align::Left, t.dim)?;
+        // what they all take together, this window too
+        let (count, memory) = (self.running.len(), self.running.values().sum::<u64>());
+        let sum = if count > 0 { format!("{count} running, {}", text::size(memory)) } else { String::new() };
+        let right = line.right - c.measure(&sum, 13.0, false)? - 24.0 * d;
+        c.line_in(&words, rect(line.left, line.top, right, line.bottom), 13.0, false, Align::Left, t.dim)?;
+        c.line_in(&sum, line, 13.0, false, Align::Right, t.dim)?;
         p.y = line.bottom + 8.0 * d;
         let wide = p.right - p.left;
         let columns = ((wide / (120.0 * d)) as usize).clamp(3, 7);
@@ -450,11 +487,30 @@ impl Launcher {
             let name = rect(area.left + 2.0 * d, place.bottom + 8.0 * d, area.right - 2.0 * d, place.bottom + 30.0 * d);
             let ink = if tile.here { t.text } else { t.dim };
             c.line_in(short(tile.app), name, 13.5, tile.here, Align::Centre, ink)?;
+            // a dot below it, as in a dock
+            let runs = c.fade(("runs", i), place, self.running.contains_key(tile.app.exe));
+            if runs > 0.0 {
+                let (y, half) = (name.bottom + 1.0 * d, 2.5 * d);
+                c.round_box(rect(middle - half, y - half, middle + half, y + half), 2.5, t.accent, runs);
+            }
             p.spots.push((area, tile.action));
         }
         p.y = top + tiles.len().div_ceil(columns) as f32 * height;
         self.columns = columns;
         Ok(())
+    }
+
+    /// Finds an app by the letters typed one after the other.
+    fn typed(&mut self, c: char) {
+        if self.typed.1.elapsed() > Duration::from_millis(1200) {
+            self.typed.0.clear();
+        }
+        self.typed.0.extend(c.to_lowercase());
+        self.typed.1 = Instant::now();
+        let names: Vec<&str> = self.tiles().iter().map(|t| short(t.app)).collect();
+        if let Some(at) = find(&names, &self.typed.0) {
+            self.hot = Some(self.tiles()[at].action);
+        }
     }
 
     /// The next icon in this direction. None at the edge.
@@ -701,6 +757,15 @@ impl App for Launcher {
                 self.notice = None;
                 cx.redraw();
             }
+            Event::Char(c) if self.tab == Tab::Apps && !c.is_control() && c != ' ' => {
+                self.typed(c);
+                cx.redraw();
+            }
+            Event::Timer(RUNNING) => {
+                if self.tab == Tab::Apps {
+                    cx.poster.run(look_who_runs);
+                }
+            }
             Event::Timer(SERVICE) => {
                 if !self.service_busy && matches!(self.tab, Tab::Apps | Tab::Search) {
                     cx.poster.run(|| Message::Service(service::state()));
@@ -731,4 +796,20 @@ fn main() {
     };
     let options = Options { name: "Fast Apps", key: KEY, size: (900, 760), smallest: (760, 560), video: false };
     window::run(options, |cx, canvas| Launcher::new(cx, canvas, tab))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn found_by_typing() {
+        let names: Vec<&str> = APPS.iter().map(|a| short(&a.0)).collect();
+        for (typed, wanted) in
+            [("t", "Task"), ("taskb", "Taskbar"), ("note", "Notepad"), ("space", "Disk Space"), ("gis", "Registry")]
+        {
+            assert!(names[find(&names, typed).unwrap()].starts_with(wanted), "{typed}");
+        }
+        assert_eq!(find(&names, "xyz"), None);
+    }
 }

@@ -1099,7 +1099,8 @@ impl App for Tasks {
                     self.scroll.to(at);
                     return cx.redraw();
                 }
-                if self.line.point(x, y) {
+                // the graphs tell what was at the place of the mouse
+                if self.line.point(x, y) || self.tab == Tab::Performance {
                     cx.redraw();
                 }
                 let hot = page::hit(&self.spots, x, y);
@@ -1117,6 +1118,10 @@ impl App for Tasks {
                 self.filter.let_go();
             }
             Event::Leave => {
+                self.mouse = (-1.0, -1.0);
+                if self.tab == Tab::Performance {
+                    cx.redraw();
+                }
                 if self.line.point(-1.0, -1.0) {
                     cx.redraw();
                 }

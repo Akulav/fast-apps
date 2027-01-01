@@ -801,7 +801,10 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             over_button(0);
             let size = size_of::<TRACKMOUSEEVENT>() as u32;
             let mut track = TRACKMOUSEEVENT { cbSize: size, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
-            let _ = unsafe { TrackMouseEvent(&mut track) };
+            // in a test the mouse is somewhere else: the window keeps the place it was told
+            if aside().is_none() {
+                let _ = unsafe { TrackMouseEvent(&mut track) };
+            }
             dispatch(hwnd, Event::Move(x, y));
         }
         WM_MOUSELEAVE => dispatch(hwnd, Event::Leave),

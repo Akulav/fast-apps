@@ -16,7 +16,7 @@ use crate::canvas::{linear, mix};
 use crate::theme::Theme;
 use crate::{pictures, registry};
 
-pub const SIZE: (usize, usize) = (64, 36);
+pub const SIZE: (usize, usize) = (96, 54);
 const COUNT: usize = SIZE.0 * SIZE.1;
 /// Where the last one is kept: a few kilobytes, so that a window has it in its first frame.
 const KEY: &str = "Software\\Akulav\\Fast Apps";
@@ -53,7 +53,7 @@ fn mark(path: &str) -> u64 {
     let file = std::fs::metadata(path).ok();
     let time = file.as_ref().and_then(|f| f.modified().ok()?.duration_since(UNIX_EPOCH).ok());
     let mut hash = DefaultHasher::new();
-    (1u8, path, time, file.map(|f| f.len()), plain()).hash(&mut hash);
+    (2u8, path, time, file.map(|f| f.len()), plain()).hash(&mut hash);
     hash.finish()
 }
 
@@ -114,7 +114,7 @@ fn make(path: &str) -> Option<Soft> {
     // Windows has a small picture of it already, or makes one
     let (w, h, bgra) = unsafe {
         let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
-        let pixels = pictures::preview(path, 256);
+        let pixels = pictures::preview(path, 384);
         if com {
             CoUninitialize();
         }
@@ -191,8 +191,8 @@ fn tint(p: [f32; 3], t: &Theme) -> [f32; 3] {
     let behind = [16, 8, 0].map(|s| (t.background >> s & 255) as f32);
     let grey = 0.3 * p[0] + 0.59 * p[1] + 0.11 * p[2];
     // a blur takes the life out of colours: a little of it comes back
-    let p = p.map(|v| (grey + (v - grey) * 1.35).clamp(0.0, 255.0));
-    let through = if t.dark { 0.27 } else { 0.3 };
+    let p = p.map(|v| (grey + (v - grey) * 1.6).clamp(0.0, 255.0));
+    let through = if t.dark { 0.33 } else { 0.34 };
     let mut c: [f32; 3] = std::array::from_fn(|i| behind[i] + (p[i] - behind[i]) * through);
     // no colour is lost: it only gets darker, or paler
     for _ in 0..40 {
