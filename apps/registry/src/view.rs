@@ -2,10 +2,10 @@
 
 use std::sync::atomic::Ordering::Relaxed;
 
-use fast_common::canvas::{Align, Canvas, Rect, inset, rect};
+use fast_common::canvas::{Align, CARD, CONTROL, Canvas, PANEL, Rect, inset, rect};
 use fast_common::page::{Page, TabItem};
 use fast_common::text;
-use fast_common::window::{BUTTONS, TITLE};
+use fast_common::window::{self, NAME, TITLE};
 use windows::core::Result;
 
 use crate::data::{self, KINDS, Way};
@@ -13,7 +13,7 @@ use crate::{Explorer, Focus, Hit, Panel, Section, counted, find};
 
 const ROW: f32 = 26.0;
 /// The bar with the address, below the title strip.
-const BAR: f32 = 44.0;
+const BAR: f32 = 46.0;
 /// How many texts of one value the panel shows at a time.
 const LINES: usize = 9;
 
@@ -27,9 +27,9 @@ impl Explorer {
         let (d, top) = (c.dpi, (TITLE + BAR) * c.dpi);
         let bottom = c.height - 32.0 * d;
         let side = (c.width * 0.34).clamp(240.0 * d, 460.0 * d).round();
-        self.tree_area = rect(10.0 * d, top, side, bottom);
+        self.tree_area = rect(8.0 * d, top, side, bottom);
         self.paint_tree(c, self.tree_area)?;
-        let list = rect(side + 8.0 * d, top, c.width - 10.0 * d, bottom);
+        let list = rect(side + 8.0 * d, top, c.width - 8.0 * d, bottom);
         if self.search.is_some() {
             self.paint_found(c, list)?
         } else {
@@ -41,27 +41,27 @@ impl Explorer {
 
     fn tool(&mut self, c: &Canvas, symbol: &str, x: f32, y: f32, hit: Hit, on: bool) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        let area = rect(x, y, x + 34.0 * d, y + 32.0 * d);
-        if on {
-            c.round_box(area, 8.0, t.raised, c.fade("tool", area, self.hot.as_ref() == Some(&hit)));
-            self.spots.push((area, hit));
+        let area = rect(x, y, x + 34.0 * d, y + 34.0 * d);
+        if !on {
+            return c.resting(symbol, area, 14.0);
         }
-        c.symbol(symbol, area, 14.0, if on { t.text } else { t.line })
+        c.round_box(area, CONTROL, t.raised, c.fade("tool", area, self.hot.as_ref() == Some(&hit)));
+        self.spots.push((area, hit));
+        c.symbol(symbol, area, 14.0, t.text)
     }
 
     fn paint_bar(&mut self, c: &Canvas) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        let title = rect(18.0 * d, 0.0, c.width - (BUTTONS + 90.0) * d, TITLE * d);
         let name = if self.elevated { "Fast Registry, as administrator" } else { "Fast Registry" };
-        c.line_in(name, title, 13.0, true, Align::Left, t.text)?;
-        let right = c.width - (BUTTONS + 44.0) * d;
-        self.tool(c, "\u{E713}", right, 5.0 * d, Hit::Settings, true)?;
+        window::name(c, name, NAME)?;
+        let right = window::gear(c).left;
+        self.tool(c, "\u{E713}", right, 3.0 * d, Hit::Settings, true)?;
         if !self.elevated {
-            self.tool(c, "\u{EA18}", right - 38.0 * d, 5.0 * d, Hit::Administrator, true)?;
+            self.tool(c, "\u{EA18}", right - 38.0 * d, 3.0 * d, Hit::Administrator, true)?;
         }
 
         let y = TITLE * d + 2.0 * d;
-        let mut x = 10.0 * d;
+        let mut x = 8.0 * d;
         for (symbol, hit, on) in [
             ("\u{E72B}", Hit::Back, !self.back.is_empty()),
             ("\u{E72A}", Hit::Forward, !self.forward.is_empty()),
@@ -74,14 +74,10 @@ impl Explorer {
         self.tool(c, star, x, y, Hit::Star, true)?;
         x += 42.0 * d;
         let search = (c.width * 0.28).clamp(220.0 * d, 340.0 * d);
-        let address = rect(x, y, c.width - search - 18.0 * d, y + 32.0 * d);
-        let words = rect(address.right + 8.0 * d, y, c.width - 10.0 * d, y + 32.0 * d);
+        let address = rect(x, y, c.width - search - 16.0 * d, y + 34.0 * d);
+        let words = rect(address.right + 8.0 * d, y, c.width - 8.0 * d, y + 34.0 * d);
         for (area, focus, hit) in [(address, Focus::Address, Hit::Address), (words, Focus::Search, Hit::Search)] {
-            c.round_box(area, 9.0, t.surface, 1.0);
-            let focused = self.focus == focus && self.panel.is_none();
-            if focused {
-                c.ring(area, 9.0, t.accent, 1.0);
-            }
+            c.field(area, self.focus == focus && self.panel.is_none());
             self.spots.push((area, hit));
         }
         let writing = |focus| self.focus == focus && self.panel.is_none();
@@ -89,8 +85,8 @@ impl Explorer {
         // only below the open key, or everywhere
         let label = if self.here { "In this key" } else { "Everywhere" };
         let wide = c.measure(label, 11.0, true)? + 16.0 * d;
-        let here = rect(words.right - wide - 5.0 * d, y + 5.0 * d, words.right - 5.0 * d, y + 27.0 * d);
-        c.symbol("\u{E721}", rect(words.left + 4.0 * d, y, words.left + 34.0 * d, y + 32.0 * d), 13.0, t.dim)?;
+        let here = rect(words.right - wide - 5.0 * d, y + 5.0 * d, words.right - 5.0 * d, y + 29.0 * d);
+        c.symbol("\u{E721}", rect(words.left + 4.0 * d, y, words.left + 34.0 * d, y + 34.0 * d), 13.0, t.dim)?;
         let field = rect(words.left + 36.0 * d, words.top, here.left - 6.0 * d, words.bottom);
         self.words.draw(c, field, 13.0, writing(Focus::Search), "Search keys, names and texts")?;
         c.round_box(here, 6.0, t.raised, 0.7 + 0.3 * c.fade("here", here, self.hot == Some(Hit::Here)));
@@ -101,7 +97,7 @@ impl Explorer {
 
     fn paint_tree(&mut self, c: &Canvas, area: Rect) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        c.round_box(area, 12.0, t.surface, 1.0);
+        c.card(area, CARD);
         let list = rect(area.left, area.top + 6.0 * d, area.right, area.bottom - 6.0 * d);
         self.tree_fit = (((list.bottom - list.top) / (ROW * d)) as usize).max(1);
         self.tree_scroll = self.tree_scroll.min(self.nodes.len().saturating_sub(self.tree_fit));
@@ -143,7 +139,7 @@ impl Explorer {
 
     fn paint_values(&mut self, c: &Canvas, area: Rect) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        c.round_box(area, 12.0, t.surface, 1.0);
+        c.card(area, CARD);
         if let Some(error) = &self.error {
             let words = if self.elevated { "Not even an administrator may read this key." } else { &error.to_string() };
             self.line.hide();
@@ -192,7 +188,7 @@ impl Explorer {
     /// What a search found, two lines each: the value or the key, and where it is.
     fn paint_found(&mut self, c: &Canvas, area: Rect) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        c.round_box(area, 12.0, t.surface, 1.0);
+        c.card(area, CARD);
         let head = rect(area.left + 16.0 * d, area.top + 8.0 * d, area.right - 12.0 * d, area.top + 38.0 * d);
         let Some(search) = &self.search else { return Ok(()) };
         let (keys, count) = (search.progress.keys.load(Relaxed) as u64, search.found.len());
@@ -288,8 +284,7 @@ impl Explorer {
         };
         let (left, top) = (((c.width - wide) / 2.0).round(), ((c.height - high) / 2.0).round());
         let area = rect(left, top, left + wide, top + high);
-        c.round_box(area, 16.0, t.surface, 1.0);
-        c.ring(area, 16.0, t.line, 1.0);
+        c.panel(area, PANEL);
         let mut p = Page {
             canvas: c,
             hot: self.hot.clone(),

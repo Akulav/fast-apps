@@ -355,12 +355,29 @@ fn buttons(width: f32, d: f32) -> [(u32, Rect, &'static str); 3] {
 /// How much of the title strip the window's buttons take, at 96 dpi.
 pub const BUTTONS: f32 = BUTTON * 3.0;
 
+/// Where the button for the settings is in every window without a side bar for it: next to the window's own.
+pub fn gear(c: &Canvas) -> Rect {
+    let (d, right) = (c.dpi, c.width - (BUTTONS + 8.0) * c.dpi);
+    rect(right - 34.0 * d, 3.0 * d, right, 37.0 * d)
+}
+
+/// The name of an app or a page, in the same place in every window. `left`: after the buttons before it, at 96 dpi.
+pub fn name(c: &Canvas, words: &str, left: f32) -> Result<()> {
+    let area = rect(left * c.dpi, 0.0, gear(c).left - 8.0 * c.dpi, TITLE * c.dpi);
+    c.line_in(words, area, 13.0, true, canvas::Align::Left, c.theme.text)
+}
+
+/// Where the name begins if nothing is before it.
+pub const NAME: f32 = 20.0;
+
 impl<A: App> Window<A> {
     fn draw(&mut self) -> Result<()> {
         let c = &self.canvas;
         c.begin(c.theme.background);
+        c.backdrop();
         self.app.draw(c)?;
         if c.once_more(c.theme.background) {
+            c.backdrop();
             self.app.draw(c)?;
         }
         let (t, look) = (c.theme, self.app.buttons());
@@ -893,7 +910,7 @@ pub fn run_popup<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Ca
 
 /// Where a window opens that is only looked at in a test: there it stays, and never takes the keyboard from the program
 /// in front. `FAST_APPS_ASIDE` is its left and top on the screen, as in `-2500,60`.
-fn aside() -> Option<(i32, i32)> {
+pub fn aside() -> Option<(i32, i32)> {
     let place = std::env::var("FAST_APPS_ASIDE").ok()?;
     let (x, y) = place.split_once(',')?;
     Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
@@ -948,6 +965,10 @@ pub fn rest() {
 
 /// Shows such a window at a place on the screen, already drawn, and gives it the keyboard. Only from `Cx::later`.
 pub fn show_popup(hwnd: HWND, area: RECT) {
+    if let Some((x, y)) = aside() {
+        let (right, bottom) = (x + area.right - area.left, y + area.bottom - area.top);
+        return place_popup(hwnd, RECT { left: x, top: y, right, bottom });
+    }
     unsafe {
         let (w, h) = (area.right - area.left, area.bottom - area.top);
         // twice: on a screen with another scale, Windows changes the size once it is there
@@ -1007,7 +1028,8 @@ fn cloak(hwnd: HWND, on: bool) {
 fn open<A: App>(options: Options, new: impl FnOnce(&Cx<A::Message>, &Canvas) -> A) -> Result<()> {
     KEY.set(options.key);
     SMALLEST.set(options.smallest);
-    let graphics = std::thread::spawn(move || crate::canvas::device(options.video));
+    let small = POPUP.get();
+    let graphics = std::thread::spawn(move || crate::canvas::device(options.video, small));
     let theme = Theme::current();
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();

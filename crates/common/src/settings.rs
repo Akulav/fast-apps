@@ -158,6 +158,16 @@ pub const TASKBAR_PLACE: Setting = Setting {
     choices: &[("Left", 0), ("Middle", 1)],
     ..switch(TASKBAR, "Middle", true, "Where the apps are", "At the left edge, or in the middle.")
 };
+pub const TASKBAR_WHOLE: Setting = Setting {
+    choices: &[("Islands", 0), ("One strip", 1)],
+    ..switch(
+        TASKBAR,
+        "Whole",
+        false,
+        "Look",
+        "Two islands that float over your wallpaper, or a strip from side to side.",
+    )
+};
 pub const TASKBAR_NAMES: Setting = switch(
     TASKBAR,
     "Names",
@@ -175,7 +185,7 @@ pub const ALL: &[(App, &str, &[Setting])] = &[
     (apps::VIDEOS, "Videos", &[GO_ON, LOOP]),
     (apps::TASKS, "Tasks", &[PAUSE, GROUPED, EVERY_THREAD, STAY_ON_TOP]),
     (apps::START, "Start", &[START_ON, START_REPLACES, START_FILES, START_TASKS]),
-    (apps::TASKBAR, "Taskbar", &[TASKBAR_ON, TASKBAR_PLACE, TASKBAR_NAMES, TASKBAR_SECONDS]),
+    (apps::TASKBAR, "Taskbar", &[TASKBAR_ON, TASKBAR_WHOLE, TASKBAR_PLACE, TASKBAR_NAMES, TASKBAR_SECONDS]),
 ];
 
 #[cfg(test)]

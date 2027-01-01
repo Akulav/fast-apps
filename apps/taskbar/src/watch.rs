@@ -347,6 +347,7 @@ pub fn start(hide: bool, tell: impl Fn(&State) + Send + 'static) {
             until: Instant::now(),
         }));
         let _ = RegisterShellHookWindow(hwnd);
+        status::listen();
         SetTimer(Some(hwnd), SECOND, 1000, None);
         SetTimer(Some(hwnd), SOON, 10, None);
         let mut message = MSG::default();

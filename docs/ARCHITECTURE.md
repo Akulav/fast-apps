@@ -99,6 +99,21 @@ An app implements `window::App`: `draw` puts everything on the canvas, `event` c
 
 Idle, no app writes anything. Settings are a few values in the registry, written when one is changed or a window is closed. There are no logs, no caches and no databases: thumbnails come from Windows' own, the index lives in memory only. What is written is what you asked for: a copied file, an archive, a saved picture. There are two exceptions. Fast Documents keeps the text of the documents it read, and writes only when one is new or changed. And files opened from inside an archive: a program can only open what is on the disk, so they are taken out to `%TEMP%\Fast Files`, only the ones you open, and deleted a day later.
 
+### The look
+
+One set of shapes, so that all windows belong together. Nothing in an app draws its own:
+
+| | For |
+| --- | --- |
+| `Canvas::backdrop` | The background with its light in two corners, a picture of 64 × 48 that is stretched. Gradients of Direct2D look the same and took 3.5 MB in every window |
+| `Canvas::card` | What belongs together: lets the background through. Corners: `CARD` |
+| `Canvas::panel` | What lies over the rest: nothing is seen through it. Corners: `PANEL` |
+| `Canvas::field`, `chosen`, `tile`, `resting` | Where one can write; the chosen one of a few; a symbol in its colour; a button with nothing to do. Corners: `CONTROL` |
+| `window::name`, `window::gear` | The name at the top left, the settings next to the window's own buttons |
+| `page::side_bar`, `Page::side_item` | Every side bar |
+
+The accent colour is for what is on, for the main button and for progress, not for what is merely chosen.
+
 ### Themes
 
 System, Light or Dark, one choice for all apps (`Theme` in the registry). A change is announced to all open windows, which redraw at once. In the photo viewer it is for the settings; behind photos it can stay black.
@@ -300,7 +315,7 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 | `old.rs` | Ending Windows' own menu and search window while ours stands in for them |
 | `programs.rs`, `find.rs` | The apps, how often each is used, and which one is meant |
 
-- `fast-start.exe --menu` stays in the background with its window ready but hidden, which is why it opens so quickly. Hidden, it draws nothing and gives its graphics memory back.
+- `fast-start.exe --menu` stays in the background with its window ready but hidden, which is why it opens so quickly. Hidden, it draws nothing and gives its graphics memory back. The processor draws it (`canvas::device`), which saves the 30 MB of a graphics driver at the cost of some processor time while the mouse moves in it.
 - The keyboard is heard on a thread that does nothing else, and only the Windows key matters: no key is kept, written down or sent anywhere. The mouse is only heard while nothing fills the screen.
 - Why that thread does nothing else: every key and every movement of the mouse waits for it, in all programs. One that is too slow is thrown out by Windows without a word.
 - Windows keeps its own Start menu and search window in memory even if nobody opens them. Explorer starts each again when it is ended, but lets it be after about six times, though it can come back hours later. So they are ended until they stay away, and looked for again when another window comes to the front, once a minute at most: a clock would cost something while nobody uses the PC. One that is in front is in use and left alone.
@@ -324,6 +339,9 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 - **End task** never ends Explorer or what Windows can't run without, and looks again that the process is still the same program.
 - **They must come back whatever happens.** A second process (`--guard`) sleeps until the first ends, and shows them. That works even when the first is killed.
 - It lies exactly on Windows' own, so it needs no agreement with Windows about the edge of the screen, which would be left over after a crash.
+- **The processor draws it.** A graphics driver takes about 30 MB for each bar and a tenth of a second at the start; for so small a picture it is not worth it. Measured for the large windows too: there, scrolling takes 40 to 150 times the processor time, so they stay on the graphics card.
+- **The network** is looked at when Windows says that it changed, and every half a minute, not every two seconds.
+- To look at a bar without replacing the one in use, set `FAST_APPS_ASIDE` to a place such as `100,200` and start `fast-taskbar.exe --bar`: it stays there and hides nothing.
 - It saves no memory: Explorer's taskbar stays loaded. It is there for looks and calm.
 - It tells Fast Start where its button is with a property on its window (`FastStartButton`).
 

@@ -43,7 +43,7 @@ No bloat. No telemetry. No ads. No account.
 | <img src="assets/icons/fast-video-viewer.png" width="40" alt=""> | [**Fast Video Viewer**](#fast-video-viewer) | Plays videos on the graphics card. HEVC and Dolby Digital built in |
 | <img src="assets/icons/fast-apps.png" width="40" alt=""> | **Fast Apps** | The launcher: starts them, updates them together, removes the ones you don't want, and has the settings of all in one place. With an icon next to the clock |
 
-Every app has a dark and a light theme, follows Windows or your choice, and is drawn by the graphics card.
+Every app has a dark and a light theme, follows Windows or your choice, and looks the same as the others.
 
 ## ⬇️ Download
 

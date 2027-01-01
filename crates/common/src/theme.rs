@@ -49,7 +49,7 @@ pub struct Theme {
     pub dark: bool,
     /// Behind everything.
     pub background: u32,
-    /// Cards and side bars.
+    /// What lies over everything else. Cards are `Canvas::card`, which looks the same and lets the background through.
     pub surface: u32,
     /// Buttons, what the mouse is over, what is chosen.
     pub raised: u32,
@@ -80,14 +80,14 @@ pub enum Tint {
 
 pub const DARK: Theme = Theme {
     dark: true,
-    background: 0x0a0c11,
-    surface: 0x13161d,
-    raised: 0x262b36,
-    line: 0x1f242e,
-    text: 0xf2f4f8,
-    dim: 0x959cab,
-    accent: 0x2d6fe8,
-    on_accent: 0xffffff,
+    background: 0x0c0c13,
+    surface: 0x181822,
+    raised: 0x2b2b39,
+    line: 0x272734,
+    text: 0xf4f4f9,
+    dim: 0xa0a0b2,
+    accent: 0x8c82ff,
+    on_accent: 0x0e0b22,
     good: 0x3ecf8e,
     bad: 0xff6b6b,
     heart: 0xff5c7a,
@@ -95,13 +95,13 @@ pub const DARK: Theme = Theme {
 
 pub const LIGHT: Theme = Theme {
     dark: false,
-    background: 0xf3f5f9,
-    surface: 0xffffff,
-    raised: 0xe2e7f0,
-    line: 0xdce1ea,
-    text: 0x14171f,
-    dim: 0x586072,
-    accent: 0x2563d9,
+    background: 0xefeef7,
+    surface: 0xfcfbff,
+    raised: 0xe0deec,
+    line: 0xd9d6e6,
+    text: 0x16151f,
+    dim: 0x5a5869,
+    accent: 0x6a4de0,
     on_accent: 0xffffff,
     good: 0x0f7f50,
     bad: 0xc42b2b,
@@ -184,6 +184,12 @@ mod tests {
             for behind in [t.background, t.surface, t.raised] {
                 assert!(contrast(t.text, behind) >= 7.0, "{t:?}");
                 assert!(contrast(t.dim, behind) >= 4.5, "{:x} on {behind:x}: {}", t.dim, contrast(t.dim, behind));
+            }
+            // and where the light in the corners is brightest
+            for [r, g, b, _] in crate::canvas::light_pixels(&t) {
+                let behind = [r, g, b].iter().fold(0, |all, c| all << 8 | (c >> 8) as u32);
+                let (text, dim) = (contrast(t.text, behind), contrast(t.dim, behind));
+                assert!(text >= 7.0 && dim >= 4.5, "on {behind:x}: {text} {dim}");
             }
             assert!(contrast(t.on_accent, t.accent) >= 4.5);
             for ink in [t.good, t.bad] {

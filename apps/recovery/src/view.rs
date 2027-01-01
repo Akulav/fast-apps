@@ -1,9 +1,10 @@
 //! Drawing. Everything that can be pressed goes into `spots` while it is painted.
 
-use fast_common::canvas::{Align, Canvas, Rect, inset, rect};
+use fast_common::canvas::{Align, CARD, CONTROL, Canvas, PANEL, Rect, inset, rect};
 use fast_common::page::{Page, TabItem};
 use fast_common::text;
-use fast_common::window::{BUTTONS, TITLE};
+use fast_common::theme::Tint;
+use fast_common::window::{self, TITLE};
 use fast_recovery::device::{DeviceInfo, PartitionInfo};
 use fast_recovery::kinds::Category;
 use fast_recovery::recover::Layout;
@@ -14,7 +15,7 @@ use crate::preview::Look;
 use crate::results::{Column, Condition};
 use crate::{Hit, Recovery, Screen, Section, work};
 
-const SIDE: f32 = 196.0;
+const SIDE: f32 = 208.0;
 const LOOK: f32 = 300.0;
 const ROW: f32 = 34.0;
 const HEADER: f32 = 34.0;
@@ -86,16 +87,17 @@ impl Recovery {
             buttons.push(("\u{E74E}", Hit::SaveSearch));
         }
         for (symbol, hit) in buttons {
-            self.tool(c, symbol, rect(x, 5.0 * d, x + 34.0 * d, top - 5.0 * d), hit)?;
+            self.tool(c, symbol, rect(x, 3.0 * d, x + 34.0 * d, 37.0 * d), hit)?;
             x += 38.0 * d;
         }
-        let right = c.width - (BUTTONS + 44.0) * d;
-        self.tool(c, "\u{E713}", rect(right, 5.0 * d, right + 34.0 * d, top - 5.0 * d), Hit::Settings)?;
+        let gear = window::gear(c);
+        let right = gear.left;
+        self.tool(c, "\u{E713}", gear, Hit::Settings)?;
         x += 8.0 * d;
         let mut end = right - 10.0 * d;
         if self.screen == Screen::Found {
             let area = rect(end - 240.0 * d, 5.0 * d, end, top - 5.0 * d);
-            c.round_box(area, 8.0, t.surface, 1.0);
+            c.card(area, CONTROL);
             c.outline(area, 8.0, if self.typing { t.accent } else { t.line });
             c.symbol("\u{E721}", rect(area.left + 4.0 * d, area.top, area.left + 30.0 * d, area.bottom), 12.0, t.dim)?;
             let inner = rect(area.left + 34.0 * d, area.top, area.right - 10.0 * d, area.bottom);
@@ -111,9 +113,7 @@ impl Recovery {
     }
 
     fn tool(&mut self, c: &Canvas, symbol: &str, area: Rect, hit: Hit) -> Result<()> {
-        if self.hot.as_ref() == Some(&hit) {
-            c.round_box(area, 8.0, c.theme.raised, 1.0);
-        }
+        c.round_box(area, CONTROL, c.theme.raised, c.fade("tool", area, self.hot.as_ref() == Some(&hit)));
         c.symbol(symbol, area, 14.0, c.theme.text)?;
         self.spots.push((area, hit));
         Ok(())
@@ -143,11 +143,13 @@ impl Recovery {
         for (at, disk) in disks.iter().enumerate() {
             let area = rect(p.left, p.y, p.right, p.y + each - 8.0 * d);
             let hit = Hit::Disk(at);
-            c.round_box(area, 14.0, t.surface, 1.0);
-            c.round_box(area, 14.0, t.raised, c.fade("disk", area, p.is_hot(&hit)));
+            c.card(area, CARD);
+            c.card_shown(area, CARD, c.fade("disk", area, p.is_hot(&hit)));
             let symbol = if disk.removable { "\u{E88E}" } else { "\u{EDA2}" };
-            c.symbol(symbol, rect(area.left + 14.0 * d, area.top, area.left + 58.0 * d, area.bottom), 22.0, t.accent)?;
             let middle = (area.top + area.bottom) / 2.0;
+            let half = if tight { 17.0 } else { 21.0 } * d;
+            let tile = rect(area.left + 37.0 * d - half, middle - half, area.left + 37.0 * d + half, middle + half);
+            c.tile(symbol, tile, t.tint(if disk.removable { Tint::Orange } else { Tint::Sky }))?;
             let line = |from: f32| {
                 rect(area.left + 72.0 * d, middle + from * d, area.right - 20.0 * d, middle + (from + 20.0) * d)
             };
@@ -217,7 +219,7 @@ impl Recovery {
         let first = if places.len() > fit { chosen.saturating_sub(fit / 2).min(places.len() - fit) } else { 0 };
         let shown = places.len().min(fit);
         let area = rect(p.left, p.y, p.right, p.y + (shown as f32 * LINE + 12.0) * d);
-        c.round_box(area, 12.0, t.surface, 1.0);
+        c.card(area, CARD);
         for (i, (part, name, size, system)) in places.into_iter().skip(first).take(shown).enumerate() {
             let y = area.top + (6.0 + i as f32 * LINE) * d;
             let line = rect(area.left + 6.0 * d, y, area.right - 6.0 * d, y + LINE * d);
@@ -302,7 +304,7 @@ impl Recovery {
     fn paint_search(&mut self, c: &Canvas, area: Rect) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
         let Some(search) = &self.search else { return Ok(()) };
-        c.round_box(area, 12.0, t.surface, 1.0);
+        c.card(area, CARD);
         let paused = search.handle.is_paused();
         let title = match search.phase {
             _ if search.handle.is_cancelled() => "Stopping…",
@@ -347,14 +349,14 @@ impl Recovery {
 
     fn paint_kinds(&mut self, c: &Canvas, area: Rect) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        fast_common::page::side_glow(c);
+        fast_common::page::side_bar(c, area);
         let mut p = Page {
             canvas: c,
             hot: self.hot.clone(),
             spots: Vec::new(),
-            left: area.left,
-            right: area.right,
-            y: area.top,
+            left: area.left + 8.0 * d,
+            right: area.right - 8.0 * d,
+            y: area.top + 8.0 * d,
         };
         let all = [(None, "\u{E71D}", "All files", self.list.counts.iter().sum::<u64>())];
         let kinds = KINDS.map(|(kind, symbol, name)| (Some(kind), symbol, name, self.list.counts[kind.index()]));
@@ -410,7 +412,7 @@ impl Recovery {
 
     fn paint_list(&mut self, c: &Canvas, area: Rect) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        c.round_box(area, 12.0, t.surface, 1.0);
+        c.card(area, CARD);
         if self.list.rows.is_empty() {
             let (title, words) = if self.searching() && self.list.counts == [0; 6] {
                 ("Nothing yet", "Files show up here as soon as they are found.")
@@ -528,7 +530,7 @@ impl Recovery {
     /// The file that is chosen.
     fn paint_look(&mut self, c: &Canvas, area: Rect) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        c.round_box(area, 12.0, t.surface, 1.0);
+        c.card(area, CARD);
         let (Some(id), Some(session)) = (self.focus, self.session.clone()) else {
             let middle = rect(area.left, area.top, area.right, area.bottom);
             return c.line_in("Select a file to see it here.", middle, 13.0, false, Align::Centre, t.dim);
@@ -663,7 +665,7 @@ impl Recovery {
     fn paint_job(&mut self, c: &Canvas, area: Rect) -> Result<bool> {
         let (d, t) = (c.dpi, c.theme);
         let Some(job) = &self.job else { return Ok(false) };
-        c.round_box(area, 12.0, t.surface, 1.0);
+        c.card(area, CARD);
         let stopping = job.handle.is_cancelled();
         let edge = area.right - 52.0 * d;
         let line = rect(area.left + 14.0 * d, area.top + 5.0 * d, edge, area.top + 25.0 * d);
@@ -706,8 +708,7 @@ impl Recovery {
         let height = (title + words + (24.0 + 10.0 + 20.0 + 34.0 + 22.0) * d).round();
         let (x, y) = (((c.width - width) / 2.0).round(), ((c.height - height) / 2.0).round());
         let area = rect(x, y, x + width, y + height);
-        c.round_box(area, 16.0, t.surface, 1.0);
-        c.outline(area, 16.0, t.line);
+        c.panel(area, PANEL);
         c.text(&card.title, x + 24.0 * d, y + 22.0 * d, text_width, 18.0, true, t.text)?;
         c.text(&card.words, x + 24.0 * d, y + 32.0 * d + title, text_width, 14.0, false, t.dim)?;
         let mut p = Page { canvas: c, hot: self.hot.clone(), spots: Vec::new(), left: x, right: area.right, y };

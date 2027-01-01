@@ -13,9 +13,9 @@ mod tweaks;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use fast_common::canvas::{Align, Canvas, Image, Rect, inside, rect};
+use fast_common::canvas::{Align, CARD, Canvas, Image, Rect, inside, rect};
 use fast_common::hive;
-use fast_common::page::{self, Page, Spot, TabItem};
+use fast_common::page::{self, Page, Spot, TabItem, WIDE};
 use fast_common::scroll::{Line, Wheel};
 use fast_common::theme::Choice;
 use fast_common::window::{self, App, Button, Cx, Event, Item as Entry, Key, Options, TITLE};
@@ -551,8 +551,8 @@ impl Debloat {
     fn paint_list(&mut self, c: &Canvas, p: &mut Page<Hit>) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
         // wider than the other pages: names and reasons are long
-        p.left = 196.0 * d + 24.0 * d;
-        p.right = c.width - 24.0 * d;
+        p.left = (WIDE + 12.0) * d;
+        p.right = c.width - 16.0 * d;
         let y = p.y;
         let (title, looking, clean, clean_words) = match self.tab {
             Tab::Tweaks => (
@@ -577,7 +577,7 @@ impl Debloat {
         p.title(title)?;
         let list = rect(p.left, p.y, p.right, c.height - 92.0 * d);
         let Some(rows) = &self.lists[self.list()].rows else {
-            c.round_box(list, 12.0, t.surface, 1.0);
+            c.card(list, CARD);
             return c.message(list, "Looking…", looking);
         };
         let advised = if self.tab == Tab::Found { "Tick the sure ones" } else { "Tick what nobody misses" };
@@ -588,7 +588,7 @@ impl Debloat {
             x += p.button_width(advised)? + 10.0 * d;
         }
         p.button("Look again", x, y - 4.0 * d, false, Hit::Again)?;
-        c.round_box(list, 12.0, t.surface, 1.0);
+        c.card(list, CARD);
         if rows.is_empty() {
             return c.message(list, clean, clean_words);
         }
@@ -860,7 +860,7 @@ impl App for Debloat {
         self.notice_area = c.notice_box();
         let tabs =
             TABS.map(|(tab, symbol, name)| TabItem { symbol, name, open: tab == self.tab, action: Hit::Tab(tab) });
-        let mut p = Page::new(c, "Debloat", &tabs, self.hot.clone(), TITLE * c.dpi, None, Hit::Author)?;
+        let mut p = Page::new(c, "Fast Debloat", &tabs, self.hot.clone(), TITLE * c.dpi, None, Hit::Author)?;
         match self.tab {
             Tab::Tweaks | Tab::Apps | Tab::Found => self.paint_list(c, &mut p)?,
             Tab::Kept => p.scrolled("kept", |p| self.paint_kept(p))?,

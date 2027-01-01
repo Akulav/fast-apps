@@ -1,6 +1,6 @@
 //! The settings page. `draw` paints it and returns everything that can be pressed.
 
-use fast_common::canvas::{Align, Image, rect};
+use fast_common::canvas::{Align, CARD, Image, rect};
 use fast_common::page::{Page, Spot, TabItem};
 use fast_common::settings;
 use fast_common::theme::Choice;
@@ -36,6 +36,8 @@ impl Tab {
 pub enum Action {
     /// Not in the settings, but on the page that is there before a picture is.
     Open,
+    /// The same, at the top right.
+    Settings,
     Tab(Tab),
     Close,
     Theme(Choice),
@@ -120,7 +122,7 @@ fn default_app(page: &mut Page<Action>, state: &State) -> Result<()> {
     }
     let buttons = y + 42.0 * d;
     let bottom = if left == 0 { y + 44.0 * d } else { buttons + 50.0 * d };
-    c.round_box(rect(page.left, top, page.right, bottom), 12.0, t.surface, 1.0);
+    c.card(rect(page.left, top, page.right, bottom), CARD);
     c.text("Everyday photos", start, top + 13.0 * d, width, 14.0, true, t.text)?;
     c.text(detail, start, top + 35.0 * d, width, 13.0, false, t.dim)?;
     for (area, extension) in chips {

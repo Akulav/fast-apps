@@ -1,10 +1,10 @@
 //! Draws the window: the folder and the words at the top, the documents on the left, the places in the chosen one on the
 //! right.
 
-use fast_common::canvas::{Align, Canvas, Rect, rect};
+use fast_common::canvas::{Align, CARD, CONTROL, Canvas, Rect, rect};
 use fast_common::page::{Page, TabItem};
 use fast_common::text;
-use fast_common::window::{BUTTONS, TITLE};
+use fast_common::window::{self, NAME, TITLE};
 use windows::core::Result;
 
 use crate::read::{Parts, Problem};
@@ -50,11 +50,11 @@ impl Documents {
         self.paint_bar(c)?;
         let (d, top) = (c.dpi, (TITLE + BAR) * c.dpi);
         let bottom = c.height - 34.0 * d;
-        let whole = rect(10.0 * d, top, c.width - 10.0 * d, bottom);
+        let whole = rect(8.0 * d, top, c.width - 8.0 * d, bottom);
         if self.folder.is_none() {
             self.line.hide();
             self.place_line.hide();
-            c.round_box(whole, 12.0, c.theme.surface, 1.0);
+            c.card(whole, CARD);
             c.message(
                 whole,
                 "Where are your documents?",
@@ -84,11 +84,9 @@ impl Documents {
 
     fn paint_bar(&mut self, c: &Canvas) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        let title = rect(18.0 * d, 0.0, c.width - (BUTTONS + 60.0) * d, TITLE * d);
-        c.line_in("Fast Documents", title, 13.0, true, Align::Left, t.text)?;
-        let right = c.width - (BUTTONS + 44.0) * d;
-        let settings = rect(right, 5.0 * d, right + 34.0 * d, 37.0 * d);
-        c.round_box(settings, 8.0, t.raised, c.fade("settings", settings, self.hot == Some(Hit::Settings)));
+        window::name(c, "Fast Documents", NAME)?;
+        let settings = window::gear(c);
+        c.round_box(settings, CONTROL, t.raised, c.fade("settings", settings, self.hot == Some(Hit::Settings)));
         c.symbol("\u{E713}", settings, 14.0, t.text)?;
         self.spots.push((settings, Hit::Settings));
 
@@ -98,7 +96,7 @@ impl Documents {
             None => "Choose a folder".into(),
         };
         let wide = (c.measure(&name, 13.0, true)? + 74.0 * d).min(c.width * 0.3);
-        let folder = rect(10.0 * d, y, 10.0 * d + wide, y + high);
+        let folder = rect(8.0 * d, y, 8.0 * d + wide, y + high);
         c.round_box(folder, 10.0, t.raised, 0.75 + 0.25 * c.fade("folder", folder, self.hot == Some(Hit::Folder)));
         c.symbol("\u{E8B7}", rect(folder.left + 8.0 * d, y, folder.left + 36.0 * d, y + high), 15.0, t.accent)?;
         let words = rect(folder.left + 40.0 * d, y, folder.right - 28.0 * d, y + high);
@@ -109,9 +107,8 @@ impl Documents {
             return Ok(());
         }
 
-        let area = rect(folder.right + 8.0 * d, y, c.width - 10.0 * d, y + high);
-        c.round_box(area, 10.0, t.surface, 1.0);
-        c.ring(area, 10.0, t.accent, 1.0);
+        let area = rect(folder.right + 8.0 * d, y, c.width - 8.0 * d, y + high);
+        c.field(area, true);
         c.symbol("\u{E721}", rect(area.left + 6.0 * d, y, area.left + 38.0 * d, y + high), 15.0, t.dim)?;
         let end = area.right - 40.0 * d;
         let field = rect(area.left + 42.0 * d, y, end, y + high);
@@ -150,7 +147,7 @@ impl Documents {
 
     fn paint_list(&mut self, c: &Canvas, area: Rect) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        c.round_box(area, 12.0, t.surface, 1.0);
+        c.card(area, CARD);
         let list = rect(area.left, area.top + 6.0 * d, area.right, area.bottom - 6.0 * d);
         self.fit = (((list.bottom - list.top) / (ROW * d)) as usize).max(1);
         let Some(found) = self.found.clone().filter(|f| !f.rows.is_empty()) else {
@@ -205,7 +202,7 @@ impl Documents {
 
     fn paint_places(&mut self, c: &Canvas, area: Rect) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        c.round_box(area, 12.0, t.surface, 1.0);
+        c.card(area, CARD);
         let searched = self.found.as_ref().is_some_and(|f| f.results.is_some());
         let Some(doc) = self.chosen().cloned() else {
             self.place_line.hide();

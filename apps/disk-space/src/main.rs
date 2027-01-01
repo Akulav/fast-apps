@@ -10,13 +10,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
-use fast_common::canvas::{Align, Canvas, Image, Rect, inset, inside, rect};
+use fast_common::canvas::{Align, CARD, CONTROL, Canvas, Image, Rect, inset, inside, rect};
 use fast_common::page::{self, Page, Spot, TabItem};
 use fast_common::scroll::{Line, Wheel};
 use fast_common::search::Node;
 use fast_common::shell::{self, Drive};
-use fast_common::theme::Choice;
-use fast_common::window::{self, App, BUTTONS, Button, Cx, Event, Item, Key, Options, TITLE};
+use fast_common::theme::{Choice, Tint};
+use fast_common::window::{self, App, Button, Cx, Event, Item, Key, Options, TITLE};
 use fast_common::{apps, service, text, update};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -492,15 +492,16 @@ impl DiskSpace {
             buttons.insert(1, ("\u{E74A}", Hit::Up));
         }
         for (symbol, hit) in buttons {
-            let area = rect(x, 5.0 * d, x + 34.0 * d, top - 5.0 * d);
+            let area = rect(x, 3.0 * d, x + 34.0 * d, 37.0 * d);
             self.tool(c, symbol, area, hit)?;
             x += 38.0 * d;
         }
-        let right = c.width - (BUTTONS + 44.0) * d;
-        self.tool(c, "\u{E713}", rect(right, 5.0 * d, right + 34.0 * d, top - 5.0 * d), Hit::Settings)?;
+        let gear = window::gear(c);
+        let right = gear.left;
+        self.tool(c, "\u{E713}", gear, Hit::Settings)?;
         x += 8.0 * d;
         let Some(open) = &self.top else {
-            return c.line_in("Fast Disk Space", rect(x, 0.0, right, top), 13.0, true, Align::Left, t.text);
+            return window::name(c, "Fast Disk Space", x / d);
         };
         // the last folders of the path that fit
         let mut names = vec![open.path.to_string_lossy().into_owned()];
@@ -535,9 +536,7 @@ impl DiskSpace {
     }
 
     fn tool(&mut self, c: &Canvas, symbol: &str, area: Rect, hit: Hit) -> Result<()> {
-        if self.hot.as_ref() == Some(&hit) {
-            c.round_box(area, 8.0, c.theme.raised, 1.0);
-        }
+        c.round_box(area, CONTROL, c.theme.raised, c.fade("tool", area, self.hot.as_ref() == Some(&hit)));
         c.symbol(symbol, area, 14.0, c.theme.text)?;
         self.spots.push((area, hit));
         Ok(())
@@ -556,10 +555,12 @@ impl DiskSpace {
             let area = rect(left, y, left + width, y + 82.0 * d);
             let hit = Hit::Drive(drive.path.clone());
             let hot = self.hot.as_ref() == Some(&hit);
-            c.round_box(area, 14.0, t.surface, 1.0);
-            c.round_box(area, 14.0, t.raised, c.fade("drive", area, hot));
+            c.card(area, CARD);
+            c.card_shown(area, CARD, c.fade("drive", area, hot));
             let symbol = if drive.removable { "\u{E88E}" } else { "\u{EDA2}" };
-            c.symbol(symbol, rect(area.left + 14.0 * d, area.top, area.left + 58.0 * d, area.bottom), 22.0, t.accent)?;
+            let middle = (area.top + area.bottom) / 2.0;
+            let tile = rect(area.left + 16.0 * d, middle - 21.0 * d, area.left + 58.0 * d, middle + 21.0 * d);
+            c.tile(symbol, tile, t.tint(if drive.removable { Tint::Orange } else { Tint::Sky }))?;
             let inner = rect(area.left + 72.0 * d, area.top + 14.0 * d, area.right - 20.0 * d, area.top + 36.0 * d);
             let letter = drive.path.to_string_lossy();
             let name = if drive.label.is_empty() { "Drive" } else { &drive.label };
@@ -568,7 +569,7 @@ impl DiskSpace {
             c.line_in(&free, inner, 13.0, false, Align::Right, t.dim)?;
             let used = 1.0 - drive.free as f32 / drive.total.max(1) as f32;
             let bar = rect(inner.left, area.top + 52.0 * d, inner.right, area.top + 60.0 * d);
-            c.round_box(bar, 4.0, if hot { t.background } else { t.raised }, 1.0);
+            c.round_box(bar, 4.0, t.raised, 1.0);
             let full = rect(bar.left, bar.top, bar.left + ((bar.right - bar.left) * used).max(8.0 * d), bar.bottom);
             c.round_box(full, 4.0, if used > 0.9 { t.bad } else { t.accent }, 1.0);
             spots.push((area, hit));
@@ -584,7 +585,7 @@ impl DiskSpace {
         let whole = rect(area.left, area.top, c.width - 10.0 * d, area.bottom);
         let Some(top) = &self.top else { return Ok(()) };
         let Some(open) = top.open() else {
-            c.round_box(whole, 12.0, t.surface, 1.0);
+            c.card(whole, CARD);
             if self.reading {
                 let (files, bytes) = (self.progress.files.load(Relaxed), self.progress.bytes.load(Relaxed));
                 let title = format!("Reading {}", top.path.display());
@@ -594,7 +595,7 @@ impl DiskSpace {
             return c.message(whole, "This folder can't be read", "It is gone, or it belongs to another user.");
         };
         if open.children.is_empty() {
-            c.round_box(whole, 12.0, t.surface, 1.0);
+            c.card(whole, CARD);
             return c.message(whole, "Nothing here takes space", "The folder is empty, or closed to you.");
         }
         if self.stale || self.area != area {
@@ -674,7 +675,7 @@ impl DiskSpace {
             return Ok(());
         };
         let area = rect(c.width - SIDE * d, TITLE * d + 4.0 * d, c.width - 10.0 * d, c.height - 34.0 * d);
-        c.round_box(area, 12.0, t.surface, 1.0);
+        c.card(area, CARD);
         let (left, right) = (area.left + 16.0 * d, area.right - 16.0 * d);
         let mut y = area.top + 14.0 * d;
         c.text(&text::size(open.size), left, y, right - left, 24.0, true, t.text)?;

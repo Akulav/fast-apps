@@ -3,17 +3,17 @@
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
-use fast_common::canvas::{Align, Canvas, Rect, rect};
+use fast_common::canvas::{Align, CARD, CONTROL, Canvas, PANEL, Rect, rect};
 use fast_common::page::{self, Page, TabItem};
 use fast_common::text;
-use fast_common::window::{BUTTONS, TITLE};
+use fast_common::window::{self, NAME, TITLE};
 use windows::core::Result;
 
 use crate::erase::plain;
 use crate::write::Passes;
 use crate::{Eraser, HELD, Hit, Screen, Section};
 
-const SIDE: f32 = 196.0;
+const SIDE: f32 = page::WIDE;
 const ROW: f32 = 40.0;
 
 impl Eraser {
@@ -46,26 +46,22 @@ impl Eraser {
 
     /// The strip at the top, and the two things it can do on the left.
     fn paint_frame(&mut self, c: &Canvas) -> Result<()> {
-        let (d, t) = (c.dpi, c.theme);
+        let d = c.dpi;
         let top = TITLE * d;
-        let right = c.width - (BUTTONS + 44.0) * d;
-        let gear = rect(right, 5.0 * d, right + 34.0 * d, top - 5.0 * d);
-        if self.hot == Some(Hit::Settings) {
-            c.round_box(gear, 8.0, t.raised, 1.0);
-        }
-        c.symbol("\u{E713}", gear, 14.0, t.text)?;
-        self.spots.push((gear, Hit::Settings));
-        c.line_in("Fast Disk Eraser", rect(20.0 * d, 0.0, right, top), 13.0, true, Align::Left, t.text)?;
+        window::name(c, "Fast Disk Eraser", NAME)?;
 
         let screens = [(Screen::Files, "\u{E8A5}", "Files and folders"), (Screen::Space, "\u{EDA2}", "Free space")];
-        fast_common::page::side_glow(c);
+        let bar = rect(8.0 * d, top + 4.0 * d, (SIDE - 4.0) * d, c.height - 8.0 * d);
+        page::side_bar(c, bar);
         let mut p = Page { canvas: c, hot: self.hot, spots: Vec::new(), left: 0.0, right: 0.0, y: 0.0 };
         for (i, (screen, symbol, name)) in screens.into_iter().enumerate() {
-            let y = top + (8.0 + 40.0 * i as f32) * d;
-            let area = rect(10.0 * d, y, SIDE * d, y + 36.0 * d);
+            let y = bar.top + (8.0 + 42.0 * i as f32) * d;
+            let area = rect(bar.left + 8.0 * d, y, bar.right - 8.0 * d, y + 38.0 * d);
             let open = self.screen == screen;
             p.side_item(area, &TabItem { symbol, name, open, action: Hit::Screen(screen) })?;
         }
+        let foot = rect(bar.left + 8.0 * d, bar.bottom - 46.0 * d, bar.right - 8.0 * d, bar.bottom - 8.0 * d);
+        p.side_item(foot, &TabItem { symbol: "\u{E713}", name: "Settings", open: false, action: Hit::Settings })?;
         // one thing at a time
         if self.job.is_none() {
             self.spots.extend(p.spots);
@@ -100,7 +96,7 @@ impl Eraser {
         self.rows = ((room - 12.0 * d) / (ROW * d)).max(2.0) as usize;
         self.first = self.first.min(self.entries.len().saturating_sub(self.rows));
         let area = rect(p.left, p.y, p.right, p.y + (self.rows as f32 * ROW + 12.0) * d);
-        c.round_box(area, 12.0, t.surface, 1.0);
+        c.card(area, CARD);
         if empty {
             let words = if self.adding > 0 { "Looking at the files…" } else { "Drop files and folders here" };
             let middle = (area.top + area.bottom) / 2.0;
@@ -197,7 +193,7 @@ impl Eraser {
         let width = p.button_width(&words)?.max(160.0 * d).min(p.right - p.left);
         let area = rect(p.left, y, p.left + width, y + 38.0 * d);
         if target.is_none() {
-            c.round_box(area, 10.0, t.surface, 1.0);
+            c.card(area, CONTROL);
             return c.line_in(&words, area, 13.0, true, Align::Centre, t.dim);
         }
         p.ring(area, 10.0, &Hit::Erase);
@@ -226,7 +222,7 @@ impl Eraser {
         let first = if drives.len() > fit { chosen.saturating_sub(fit / 2).min(drives.len() - fit) } else { 0 };
         let shown = drives.len().clamp(1, fit);
         let area = rect(p.left, p.y, p.right, p.y + (shown as f32 * LINE + 12.0) * d);
-        c.round_box(area, 12.0, t.surface, 1.0);
+        c.card(area, CARD);
         if drives.is_empty() {
             let words = if self.drives.is_none() { "Looking for drives…" } else { "There is no drive to write to" };
             c.line_in(words, area, 14.0, false, Align::Centre, t.dim)?;
@@ -286,7 +282,7 @@ impl Eraser {
         };
         Self::head(p, title, words)?;
         let area = rect(p.left, p.y, p.right, p.y + 104.0 * d);
-        c.round_box(area, 12.0, t.surface, 1.0);
+        c.card(area, CARD);
         let line = |top: f32| {
             rect(area.left + 18.0 * d, area.top + top * d, area.right - 18.0 * d, area.top + (top + 20.0) * d)
         };
@@ -332,7 +328,7 @@ impl Eraser {
             self.first = self.first.min(report.failures.len().saturating_sub(self.rows));
             let shown = report.failures.len().min(self.rows);
             let area = rect(p.left, p.y, p.right, p.y + (shown as f32 * ROW + 12.0) * d);
-            c.round_box(area, 12.0, t.surface, 1.0);
+            c.card(area, CARD);
             for (i, failure) in report.failures.iter().skip(self.first).take(shown).enumerate() {
                 let y = area.top + (6.0 + i as f32 * ROW) * d;
                 let line = |top: f32| {
@@ -365,8 +361,7 @@ impl Eraser {
         let height = (title + words + (24.0 + 10.0 + 20.0 + 34.0 + 22.0) * d).round();
         let (x, y) = (((c.width - width) / 2.0).round(), ((c.height - height) / 2.0).round());
         let area: Rect = rect(x, y, x + width, y + height);
-        c.round_box(area, 16.0, t.surface, 1.0);
-        c.outline(area, 16.0, t.line);
+        c.panel(area, PANEL);
         c.text(&card.title, x + 24.0 * d, y + 22.0 * d, text_width, 18.0, true, t.text)?;
         c.text(&card.words, x + 24.0 * d, y + 32.0 * d + title, text_width, 14.0, false, t.dim)?;
         let mut p = Page { canvas: c, hot: self.hot, spots: Vec::new(), left: x, right: area.right, y };

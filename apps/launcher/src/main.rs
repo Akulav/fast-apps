@@ -6,7 +6,7 @@ mod tray;
 
 use std::path::PathBuf;
 
-use fast_common::canvas::{Align, Canvas, Image, rect};
+use fast_common::canvas::{Align, Canvas, Image, PANEL, rect};
 use fast_common::page::{self, Page, Spot, TabItem};
 use fast_common::theme::Choice;
 use fast_common::update::{self, State};
@@ -435,8 +435,8 @@ impl Launcher {
         for (i, tile) in tiles.iter().enumerate() {
             let (x, y) = (p.left + (i % columns) as f32 * width, top + (i / columns) as f32 * height);
             let area = rect(x + 4.0 * d, y + 2.0 * d, x + width - 4.0 * d, y + height - 6.0 * d);
-            c.round_box(area, 16.0, t.surface, c.fade(("tile", i), area, p.is_hot(&tile.action)));
-            p.ring(area, 16.0, &tile.action);
+            c.card_shown(area, PANEL, 1.4 * c.fade(("tile", i), area, p.is_hot(&tile.action)));
+            p.ring(area, PANEL, &tile.action);
             let (middle, half) = (((area.left + area.right) / 2.0).round(), (32.0 * d).round());
             let icon = area.top + 12.0 * d;
             let place = rect(middle - half, icon.round(), middle + half, icon.round() + 2.0 * half);

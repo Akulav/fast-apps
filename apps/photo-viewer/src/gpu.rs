@@ -66,7 +66,7 @@ impl Texture {
 impl Device {
     pub fn new() -> Result<Self> {
         Ok(Device {
-            d3d: canvas::device(false)?,
+            d3d: canvas::device(false, false)?,
             window: AtomicIsize::new(0),
             screen: Mutex::new(None),
             hdr: AtomicBool::new(true),
@@ -274,6 +274,9 @@ impl Canvas {
     /// `plain`: in the theme's colour, even if pictures are on black.
     pub fn begin(&self, plain: bool) {
         self.base.begin(if plain { self.theme.background } else { self.background() });
+        if plain {
+            self.base.backdrop();
+        }
     }
 
     fn background(&self) -> u32 {
@@ -457,7 +460,8 @@ mod tests {
         canvas.compose_hdr(None).unwrap();
         canvas.begin(false);
         unsafe { canvas.context.EndDraw(None, None).unwrap() };
-        assert_eq!(read(&canvas, DXGI_FORMAT_B8G8R8A8_UNORM)[..3], [0x11 as f32, 0x0c as f32, 0x0a as f32]);
+        let [blue, green, red, _] = DARK.background.to_le_bytes().map(|b| b as f32);
+        assert_eq!(read(&canvas, DXGI_FORMAT_B8G8R8A8_UNORM)[..3], [blue, green, red]);
     }
 
     /// The matrix must put every pixel where the `image` crate's own orientation code puts it.

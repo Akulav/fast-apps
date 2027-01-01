@@ -1,9 +1,9 @@
 //! Draws the window: the sections on the left, the search at the top, the lines below.
 
-use fast_common::canvas::{Align, Canvas, Rect, rect};
+use fast_common::canvas::{Align, CARD, CONTROL, Canvas, Rect, rect};
 use fast_common::page::{self, Page as Paper, TabItem};
 use fast_common::text;
-use fast_common::window::{BUTTONS, TITLE};
+use fast_common::window::{self, BUTTONS, NAME, TITLE};
 use windows::core::Result;
 
 use crate::catalog::Entry;
@@ -11,7 +11,7 @@ use crate::facts::Section;
 use crate::own::Kind;
 use crate::{Hit, Page, Row, Source, System};
 
-const SIDE: f32 = 214.0;
+const SIDE: f32 = 220.0;
 const BAR: f32 = 54.0;
 const ROW: f32 = 40.0;
 
@@ -22,7 +22,7 @@ impl System {
         self.paint_side(c)?;
         self.paint_bar(c)?;
         let d = c.dpi;
-        let area = rect(SIDE * d, (TITLE + BAR) * d, c.width - 10.0 * d, c.height - 10.0 * d);
+        let area = rect(SIDE * d, (TITLE + BAR) * d, c.width - 8.0 * d, c.height - 8.0 * d);
         if !self.searching() && matches!(self.page, Page::Settings | Page::About) {
             self.line.hide();
             return self.paint_settings(c, area);
@@ -33,18 +33,18 @@ impl System {
     fn paint_side(&mut self, c: &Canvas) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
         let back = self.page.back();
-        let left = if back.is_some() { 48.0 } else { 20.0 } * d;
         if let Some(page) = back {
-            let (area, hit) = (rect(10.0 * d, 4.0 * d, 42.0 * d, TITLE * d - 4.0 * d), Hit::Page(page));
-            c.round_box(area, 9.0, t.raised, c.fade("back", area, self.hot == Some(hit)));
-            c.symbol("\u{E72B}", area, 13.0, t.text)?;
+            let (area, hit) = (rect(8.0 * d, 3.0 * d, 42.0 * d, 37.0 * d), Hit::Page(page));
+            c.round_box(area, CONTROL, t.raised, c.fade("back", area, self.hot == Some(hit)));
+            c.symbol("\u{E72B}", area, 14.0, t.text)?;
             self.spots.push((area, hit));
         }
         let about_pc = self.page.about_pc();
         let title = if about_pc { "This PC" } else { "Fast Settings" };
-        c.line_in(title, rect(left, 0.0, SIDE * d, TITLE * d), 13.0, true, Align::Left, t.text)?;
-        let mut p = Paper { canvas: c, hot: self.hot, spots: Vec::new(), left: 0.0, right: 0.0, y: (TITLE + 3.0) * d };
-        page::side_glow(c);
+        window::name(c, title, if back.is_some() { 52.0 } else { NAME })?;
+        let bar = rect(8.0 * d, (TITLE + 4.0) * d, (SIDE - 8.0) * d, c.height - 8.0 * d);
+        let mut p = Paper { canvas: c, hot: self.hot, spots: Vec::new(), left: 0.0, right: 0.0, y: bar.top + 8.0 * d };
+        page::side_bar(c, bar);
         let sections = Section::ALL.map(|s| (Page::Section(s), s.look().1, s.look().0));
         let pc = [(Page::Top, "\u{E734}", "At a glance")].into_iter().chain(sections);
         let pages: Vec<(Page, &str, &str)> = if about_pc {
@@ -61,7 +61,7 @@ impl System {
         let now = if matches!(self.page, Page::Group(_)) { Page::Windows } else { self.page };
         let searching = self.searching();
         let item = |p: &mut Paper<Hit>, (page, symbol, name): (Page, &str, &str), y: f32| {
-            let area = rect(10.0 * d, y, (SIDE - 10.0) * d, y + 38.0 * d);
+            let area = rect(16.0 * d, y, (SIDE - 16.0) * d, y + 38.0 * d);
             let open = !searching && page == now;
             p.side_item(area, &TabItem { symbol, name, open, action: Hit::Page(page) })
         };
@@ -70,8 +70,8 @@ impl System {
             item(&mut p, one, y)?;
             p.y += 42.0 * d;
         }
-        let y = c.height - 92.0 * d;
-        item(&mut p, (Page::Settings, "\u{E115}", "Settings of this app"), y)?;
+        let y = c.height - 96.0 * d;
+        item(&mut p, (Page::Settings, "\u{E115}", "This app"), y)?;
         item(&mut p, (Page::About, "\u{EB52}", "About"), y + 42.0 * d)?;
         self.spots.extend(p.spots);
         Ok(())
@@ -81,15 +81,14 @@ impl System {
         let (d, t) = (c.dpi, c.theme);
         let (y, high) = (TITLE * d + 3.0 * d, 42.0 * d);
         let pc = self.page.about_pc();
-        let more = rect(c.width - 52.0 * d, y, c.width - 10.0 * d, y + high);
+        let more = rect(c.width - 50.0 * d, y, c.width - 8.0 * d, y + high);
         if pc {
             c.round_box(more, 10.0, t.raised, 0.75 + 0.25 * c.fade("more", more, self.hot == Some(Hit::More)));
             c.symbol("\u{E8C8}", more, 15.0, t.text)?;
             self.spots.push((more, Hit::More));
         }
         let area = rect(SIDE * d, y, if pc { more.left - 8.0 * d } else { more.right }, y + high);
-        c.round_box(area, 10.0, t.surface, 1.0);
-        c.ring(area, 10.0, t.accent, 1.0);
+        c.field(area, true);
         c.symbol("\u{E721}", rect(area.left + 6.0 * d, y, area.left + 38.0 * d, y + high), 15.0, t.dim)?;
         let end = area.right - 40.0 * d;
         let field = rect(area.left + 42.0 * d, y, end, y + high);
@@ -112,7 +111,7 @@ impl System {
 
     fn paint_list(&mut self, c: &Canvas, area: Rect) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        c.round_box(area, 12.0, t.surface, 1.0);
+        c.card(area, CARD);
         self.list_area = rect(area.left, area.top + 8.0 * d, area.right, area.bottom - 8.0 * d);
         let list = self.list_area;
         let row_high = ROW * d;
@@ -277,14 +276,8 @@ impl System {
 
     fn paint_settings(&mut self, c: &Canvas, area: Rect) -> Result<()> {
         let d = c.dpi;
-        let mut p = Paper {
-            canvas: c,
-            hot: self.hot,
-            spots: Vec::new(),
-            left: area.left + 8.0 * d,
-            right: (area.right - 8.0 * d).min(area.left + 640.0 * d),
-            y: area.top + 12.0 * d,
-        };
+        let (left, right) = page::middle(c, SIDE * d, 720.0);
+        let mut p = Paper { canvas: c, hot: self.hot, spots: Vec::new(), left, right, y: area.top + 12.0 * d };
         if self.page == Page::Settings {
             p.title("Settings of this app")?;
             p.theme(Hit::Theme)?;

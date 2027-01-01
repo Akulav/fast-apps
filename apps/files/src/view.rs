@@ -4,11 +4,11 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-use fast_common::canvas::{Align, Canvas, Rect, inset, inside, rect};
+use fast_common::canvas::{Align, CARD, CONTROL, Canvas, PANEL, Rect, inset, inside, rect};
 use fast_common::glow::Look;
-use fast_common::page::{Page, TabItem, side_glow};
+use fast_common::page::{Page, TabItem, side_bar};
 use fast_common::theme::Tint;
-use fast_common::window::{BUTTONS, TITLE};
+use fast_common::window::{self, TITLE};
 use fast_common::{service, text};
 use windows::core::Result;
 
@@ -22,7 +22,7 @@ use crate::settings;
 use crate::tab::{Place, name_of};
 use crate::{Drag, Editing, Files, Hit, KEYS};
 
-const SIDE: f32 = 212.0;
+const SIDE: f32 = 224.0;
 const BAR: f32 = 48.0;
 const HEADER: f32 = 34.0;
 const ROW: f32 = 32.0;
@@ -139,8 +139,8 @@ impl Files {
         self.way = self.preferences.way(self.tab().place.folder());
         let bottom = if self.pick.is_some() { PICK } else { 8.0 };
         let content = rect(SIDE * d, (TITLE + BAR) * d, c.width - 8.0 * d, c.height - bottom * d);
-        c.round_box(content, 12.0, t.surface, 1.0);
-        self.side(c)?;
+        c.card(content, CARD);
+        self.side(c, content.bottom)?;
         self.tab_strip(c)?;
         self.toolbar(c)?;
         self.pick_bar(c, content)?;
@@ -256,8 +256,7 @@ impl Files {
         let (width, height) = ((width * d).min(c.width - 32.0 * d), (height * d).min(c.height - 32.0 * d));
         let (x, y) = (((c.width - width) / 2.0).round(), ((c.height - height) / 2.0).round());
         let card = rect(x, y, x + width, y + height);
-        c.round_box(card, 16.0, c.theme.surface, 1.0);
-        c.outline(card, 16.0, c.theme.line);
+        c.panel(card, PANEL);
         self.spots.push((card, Hit::Card));
         inset(card, 24.0 * d)
     }
@@ -473,27 +472,28 @@ impl Files {
         // it grows from the middle
         let shown = c.fade("button", area, enabled && self.hot.as_ref() == Some(&hit));
         c.round_box(inset(area, 4.0 * (1.0 - shown) * c.dpi), 8.0, t.raised, shown);
-        c.symbol(symbol, area, 14.0, if enabled { t.text } else { t.raised })?;
-        if enabled {
-            self.spots.push((area, hit));
+        if !enabled {
+            return c.resting(symbol, area, 14.0);
         }
+        c.symbol(symbol, area, 14.0, t.text)?;
+        self.spots.push((area, hit));
         Ok(())
     }
 
     fn tab_strip(&mut self, c: &Canvas) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        let room = c.width - (BUTTONS + 60.0) * d;
+        let room = window::gear(c).left - 44.0 * d;
         let width = (room / self.tabs.len() as f32).min(220.0 * d).max(44.0 * d);
         let mut x = 8.0 * d;
         c.glow("tabs", (0.0, 0.0), Look { rgb: t.raised, alpha: 0.6, line: false, bouncy: false });
         for i in 0..self.tabs.len() {
-            let area = rect(x, 6.0 * d, x + width - 4.0 * d, 38.0 * d);
+            let area = rect(x, 4.0 * d, x + width - 4.0 * d, 36.0 * d);
             let open = i == self.at;
             let (hot, on_close) = (self.hot == Some(Hit::Tab(i)), self.hot == Some(Hit::CloseTab(i)));
             if hot || on_close {
                 c.light("tabs", (0.0, 0.0), area, 9.0);
             }
-            c.round_box(area, 9.0, t.surface, c.fade("tab", area, open));
+            c.card_shown(area, CONTROL, 1.6 * c.fade("tab", area, open));
             let tab = &self.tabs[i];
             let name = if tab.searching() { format!("“{}”", tab.search.text()) } else { tab.place.name() };
             let ink = if open { t.text } else { t.dim };
@@ -530,7 +530,8 @@ impl Files {
             }
             x += width;
         }
-        self.button(c, rect(x, 8.0 * d, x + 30.0 * d, 36.0 * d), "\u{E710}", true, Hit::NewTab)
+        self.button(c, window::gear(c), "\u{E713}", true, Hit::Settings)?;
+        self.button(c, rect(x, 5.0 * d, x + 30.0 * d, 35.0 * d), "\u{E710}", true, Hit::NewTab)
     }
 
     fn toolbar(&mut self, c: &Canvas) -> Result<()> {
@@ -549,9 +550,9 @@ impl Files {
             self.button(c, rect(x, top, x + 36.0 * d, bottom), symbol, enabled, hit)?;
             x += 38.0 * d;
         }
-        let mut right = c.width - 10.0 * d;
+        let mut right = c.width - 8.0 * d;
         let view = if self.way.large { "\u{E8FD}" } else { "\u{E80A}" };
-        for (symbol, hit) in [("\u{E713}", Hit::Settings), (view, Hit::View), ("\u{E8A1}", Hit::Preview)] {
+        for (symbol, hit) in [(view, Hit::View), ("\u{E8A1}", Hit::Preview)] {
             self.button(c, rect(right - 36.0 * d, top, right, bottom), symbol, true, hit)?;
             right -= 38.0 * d;
         }
@@ -559,8 +560,7 @@ impl Files {
         let width = ((c.width / d - SIDE) * 0.34).clamp(170.0, 340.0) * d;
         let search = rect(right - width - 4.0 * d, top, right - 4.0 * d, bottom);
         let typing = matches!(self.editing, Editing::Search);
-        c.round_box(search, 9.0, t.surface, 1.0);
-        c.outline(search, 9.0, if typing { t.accent } else { t.line });
+        c.field(search, typing);
         c.symbol("\u{E721}", rect(search.left + 4.0 * d, top, search.left + 32.0 * d, bottom), 13.0, t.dim)?;
         self.spots.push((search, Hit::Search));
         let mut end = search.right - 8.0 * d;
@@ -575,8 +575,7 @@ impl Files {
         // the address
         let address = rect(SIDE * d, top, search.left - 10.0 * d, bottom);
         let editing = matches!(self.editing, Editing::Address(_));
-        c.round_box(address, 9.0, t.surface, 1.0);
-        c.outline(address, 9.0, if editing { t.accent } else { t.line });
+        c.field(address, editing);
         self.spots.push((address, Hit::Address));
         self.layout.address = rect(address.left + 12.0 * d, top, address.right - 10.0 * d, bottom);
         if let Editing::Address(field) = &self.editing {
@@ -666,7 +665,7 @@ impl Files {
         Ok(())
     }
 
-    fn side(&mut self, c: &Canvas) -> Result<()> {
+    fn side(&mut self, c: &Canvas, content_bottom: f32) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
         let mut places = vec![("\u{E80F}", "Home".to_string(), Place::Home, None, Tint::Orange)];
         for (name, symbol, path) in &self.known {
@@ -684,15 +683,17 @@ impl Files {
         let here = self.tab().place.clone();
         let hot = self.hot.clone();
         let mut page = Page { canvas: c, hot, spots: Vec::new(), left: 0.0, right: 0.0, y: (TITLE + BAR) * d };
-        let bottom = c.height - 52.0 * d;
-        side_glow(c);
+        let bar = rect(8.0 * d, (TITLE + BAR) * d, (SIDE - 8.0) * d, content_bottom);
+        side_bar(c, bar);
+        page.y = bar.top + 8.0 * d;
+        let bottom = bar.bottom - 48.0 * d;
         let first_drive = places.iter().position(|p| p.3.is_some());
         for (i, (symbol, name, place, drive, tint)) in places.iter().enumerate() {
             if i > 0 && (i == 1 || Some(i) == first_drive || i == 1 + self.known.len()) {
                 page.y += 9.0 * d;
             }
             let height = if drive.is_some() { 44.0 } else { 34.0 } * d;
-            let area = rect(8.0 * d, page.y, (SIDE - 8.0) * d, page.y + height);
+            let area = rect(16.0 * d, page.y, (SIDE - 16.0) * d, page.y + height);
             if area.bottom > bottom {
                 break;
             }
@@ -718,7 +719,7 @@ impl Files {
             }
             page.y += height + 2.0 * d;
         }
-        let foot = rect(8.0 * d, c.height - 44.0 * d, (SIDE - 8.0) * d, c.height - 10.0 * d);
+        let foot = rect(16.0 * d, bar.bottom - 42.0 * d, (SIDE - 16.0) * d, bar.bottom - 8.0 * d);
         let open = here == Place::Bin || self.marked == Some(Place::Bin);
         let bin = TabItem { symbol: "\u{E74D}", name: crate::bin::NAME, open, action: Hit::Go(Place::Bin) };
         // nothing in the bin can be opened, so while a file is chosen for another program this has its place
@@ -749,8 +750,7 @@ impl Files {
             self.card(c, card, Hit::Go(Place::Folder(path.clone())), &path);
             let chip = rect(x + 12.0 * d, top + 12.0 * d, x + 48.0 * d, top + 48.0 * d);
             let colour = t.tint(colours::known(name));
-            c.round_box(chip, 10.0, colour, 0.18);
-            c.symbol(symbol, chip, 17.0, colour)?;
+            c.tile(symbol, chip, colour)?;
             let words = rect(x + 60.0 * d, top, card.right - 8.0 * d, card.bottom);
             c.line_in(name, words, 14.0, true, Align::Left, t.text)?;
         }
@@ -797,12 +797,11 @@ impl Files {
             let (column, row) = (i as f32 % across, (i as f32 / across).floor());
             let (x, top) = (area.left + column * (width + gap), y + row * 72.0 * d);
             let card = rect(x, top, x + width, top + 60.0 * d);
-            c.round_box(card, 12.0, t.background, 1.0);
-            c.round_box(card, 12.0, t.raised, c.fade("network", card, self.hot.as_ref() == Some(&hit)));
+            c.card(card, CARD);
+            c.card_shown(card, CARD, c.fade("network", card, self.hot.as_ref() == Some(&hit)));
             let chip = rect(x + 12.0 * d, top + 12.0 * d, x + 48.0 * d, top + 48.0 * d);
             let colour = t.tint(Tint::Green);
-            c.round_box(chip, 10.0, colour, 0.18);
-            c.symbol(symbol, chip, 17.0, colour)?;
+            c.tile(symbol, chip, colour)?;
             let words = |from: f32, to: f32| rect(x + 60.0 * d, top + from * d, card.right - 8.0 * d, top + to * d);
             c.line_in(name, words(10.0, 31.0), 14.0, true, Align::Left, t.text)?;
             c.line_in(about, words(30.0, 50.0), 12.0, false, Align::Left, t.dim)?;
@@ -815,9 +814,9 @@ impl Files {
         let t = c.theme;
         let hot = self.hot.as_ref() == Some(&hit);
         let marked = self.marked.as_ref().and_then(Place::folder) == Some(folder);
-        c.round_box(area, 12.0, t.background, 1.0);
-        c.round_box(area, 12.0, t.raised, c.fade("card", area, hot || marked));
-        c.ring(area, 12.0, t.accent, c.fade("marked", area, marked));
+        c.card(area, CARD);
+        c.card_shown(area, CARD, c.fade("card", area, hot || marked));
+        c.ring(area, CARD, t.accent, c.fade("marked", area, marked));
         self.drops.areas.lock().unwrap().push((area, 12.0, folder.into()));
         self.spots.push((area, hit));
     }
@@ -1129,7 +1128,7 @@ impl Files {
             let width = ((left - content.left) * 0.38).min(c.measure(&name, 12.0, false)? + 48.0 * d);
             let area = rect(left - width, top, left, top + 34.0 * d);
             let hot = c.fade("filter", area, self.hot == Some(Hit::Filter));
-            c.round_box(area, 9.0, t.surface, 1.0);
+            c.card(area, CONTROL);
             c.round_box(area, 9.0, t.raised, hot);
             let words = rect(area.left + 12.0 * d, area.top, area.right - 28.0 * d, area.bottom);
             c.line_in(&name, words, 12.0, false, Align::Left, t.text)?;
@@ -1147,7 +1146,7 @@ impl Files {
             let path = chosen.or(self.tab().place.folder().map(Into::into)).unwrap_or_default();
             return c.line_in(&path.to_string_lossy(), inner, 13.0, false, Align::Left, t.text);
         }
-        c.round_box(area, 9.0, t.surface, 1.0);
+        c.card(area, CONTROL);
         c.outline(area, 9.0, if writing { t.accent } else { t.line });
         self.spots.push((area, Hit::Name));
         self.pick.as_ref().map_or(Ok(()), |p| p.name.draw(c, inner, 13.0, writing, "Name"))

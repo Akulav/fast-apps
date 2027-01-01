@@ -1,9 +1,10 @@
 //! What stands on the right: the volume, the network, the battery and the language of the keyboard.
 
 use std::cell::RefCell;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
+use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, HANDLE, NO_ERROR};
 use windows::Win32::Globalization::*;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
@@ -72,8 +73,39 @@ pub fn mute() {
     with_sound(|s| unsafe { s.SetMute(!s.GetMute()?.as_bool(), std::ptr::null()) });
 }
 
-/// The best way out: something that is up and leads further.
+/// The network as it was last, when that was, and when Windows said that something about it changed.
+static NETWORK: Mutex<(Network, Option<Instant>, Option<Instant>)> = Mutex::new((Network::None, None, None));
+
+/// Windows says when a network or an address comes or goes.
+pub fn listen() {
+    unsafe extern "system" fn news(
+        _: *const core::ffi::c_void,
+        _: *const MIB_IPINTERFACE_ROW,
+        _: MIB_NOTIFICATION_TYPE,
+    ) {
+        NETWORK.lock().unwrap().2 = Some(Instant::now());
+        crate::watch::look_now();
+    }
+    let mut handle = HANDLE::default();
+    let _ = unsafe { NotifyIpInterfaceChange(AF_UNSPEC, Some(news), None, 0, &mut handle) };
+}
+
+/// Looking is a lot of work for Windows, and hardly ever anything is different. The way out can come a little after the
+/// news, so it is looked at for a while then.
 fn network() -> Network {
+    let (known, looked, news) = *NETWORK.lock().unwrap();
+    let within = |at: Option<Instant>, seconds| at.is_some_and(|a| a.elapsed() < Duration::from_secs(seconds));
+    if within(looked, 30) && !within(news, 10) {
+        return known;
+    }
+    let now = look_at_network();
+    let mut known = NETWORK.lock().unwrap();
+    (known.0, known.1) = (now, Some(Instant::now()));
+    now
+}
+
+/// The best way out: something that is up and leads further.
+fn look_at_network() -> Network {
     let mut data = vec![0u64; 4 << 10];
     let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_ANYCAST;
     for _ in 0..3 {

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::sync::{LazyLock, Mutex};
 
-use fast_common::canvas::{Align, Canvas, Rect, inset, rect};
+use fast_common::canvas::{Align, CARD, Canvas, Rect, inset, rect};
 use fast_common::page::{self, Spot};
 use fast_common::pictures::{self, Pictures};
 use fast_common::shell::Pixels;
@@ -105,6 +105,8 @@ struct Bar {
     seconds: u32,
     /// How many of `shown` have room.
     room: usize,
+    /// Where the two islands end and begin, as they were drawn last.
+    islands: (f32, f32, f32),
     /// The edges of the Start button, for Fast Start.
     start: (f32, f32),
 }
@@ -173,6 +175,7 @@ impl Bar {
             clock: status::clock(settings::TASKBAR_SECONDS.on()),
             seconds: 0,
             room: usize::MAX,
+            islands: (0.0, 0.0, 0.0),
             start: (0.0, 0.0),
         };
         cx.timer(TIME, 1000);
@@ -227,7 +230,11 @@ impl Bar {
     fn place(&mut self, cx: Context) {
         let Some(own) = self.state.own.get(self.at).copied() else { return };
         let hidden = self.state.filled.contains(&own.screen) || (self.at == 0 && self.state.peek);
-        let wanted = (!hidden).then_some(own.area);
+        let mut area = own.area;
+        if let Some((x, y)) = window::aside() {
+            area = RECT { left: x, top: y, right: x + area.right - area.left, bottom: y + area.bottom - area.top };
+        }
+        let wanted = (!hidden).then_some(area);
         // something else may have moved or hidden it
         let visible = unsafe { IsWindowVisible(cx.hwnd) }.as_bool();
         if wanted == self.placed && visible == wanted.is_some() {
@@ -538,8 +545,11 @@ impl Bar {
     fn right_side(&mut self, c: &Canvas) -> Result<f32> {
         let (d, t) = (c.dpi, c.theme);
         let mut right = c.width;
+        if !settings::TASKBAR_WHOLE.on() {
+            right -= 6.0 * d; // the edge of the island
+        }
         // a thin strip in the corner, where the mouse can be thrown
-        let corner = rect(right - 6.0 * d, 0.0, right, c.height);
+        let corner = rect(c.width - 6.0 * d, 0.0, c.width, c.height);
         if self.hot == Some(Hit::Desktop) {
             c.fill(corner, t.raised, 1.0);
         }
@@ -617,7 +627,7 @@ impl Bar {
         }
         self.start = (area.left, area.right);
         // to the very edge, if it is there
-        let spot = rect(if left < 10.0 * d { 0.0 } else { area.left }, 0.0, area.right, c.height);
+        let spot = rect(if left < 14.0 * d { 0.0 } else { area.left }, 0.0, area.right, c.height);
         self.spots.push((spot, Hit::Start));
         area.right + 2.0 * d
     }
@@ -669,12 +679,24 @@ impl Bar {
     fn paint(&mut self, c: &Canvas) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
         self.spots.clear();
-        c.fill(rect(0.0, 0.0, c.width, c.height), t.surface, 1.0);
-        c.fill(rect(0.0, 0.0, c.width, 1.0), t.line, 1.0);
-        let end = self.right_side(c)? - 6.0 * d;
+        let whole = settings::TASKBAR_WHOLE.on();
+        if whole {
+            c.fill(rect(0.0, 0.0, c.width, c.height), t.surface, 1.0);
+            c.fill(rect(0.0, 0.0, c.width, 1.0), t.line, 1.0);
+        } else {
+            let (from, to, next) = self.islands;
+            for (left, right) in [(from, to), (next, c.width - 6.0 * d)] {
+                if right > left {
+                    c.panel(rect(left, 2.0 * d, right, c.height - 2.0 * d), CARD);
+                }
+            }
+        }
+        let edge = if whole { 0.0 } else { 6.0 * d };
+        let next = self.right_side(c)?;
+        let end = next - 6.0 * d - 2.0 * edge;
         let (middle, names) = (settings::TASKBAR_PLACE.on(), settings::TASKBAR_NAMES.on());
         let named = |app: &Shown| names && !app.windows.is_empty();
-        let begin = 6.0 * d + (WIDE + 2.0) * d;
+        let begin = 6.0 * d + edge + (WIDE + 2.0) * d;
         let room = end - begin;
         // first the titles get shorter, then the buttons narrower, and what is left goes into a menu
         let many = self.shown.iter().filter(|a| named(a)).count() as f32;
@@ -701,8 +723,9 @@ impl Bar {
             used += width(app) + gap;
             self.room += 1;
         }
-        let whole = (WIDE + 2.0) * d + used;
-        let left = if middle { ((c.width - whole) / 2.0).min(end - whole).max(6.0 * d) } else { 6.0 * d };
+        let long = (WIDE + 2.0) * d + used;
+        let first = 6.0 * d + edge;
+        let left = if middle { ((c.width - long) / 2.0).min(end - long).max(first) } else { first };
         let mut x = self.start_button(c, left.round());
         for at in 0..self.room {
             let wide = width(&self.shown[at]);
@@ -716,6 +739,12 @@ impl Bar {
             c.round_box(area, 8.0, t.raised, c.fade("more", area, self.hot == Some(Hit::More)));
             c.symbol("\u{E712}", area, 14.0, t.text)?;
             self.spots.push((area, Hit::More));
+            x = area.right;
+        }
+        // they are drawn below what is on them, so where they end is known for the next frame
+        let islands = (left.round() - edge, x.round() + edge, next.round() - edge);
+        if islands != std::mem::replace(&mut self.islands, islands) && !whole {
+            c.keep_moving();
         }
         Ok(())
     }
@@ -840,7 +869,8 @@ pub fn run(hide: bool) {
         }
     });
     let show = |at: usize| {
-        let options = Options { name: "Fast Taskbar Bar", key: KEY, size: (1200, 48), smallest: (1, 1), video: false };
+        let name = if window::aside().is_some() { "Fast Taskbar Test" } else { "Fast Taskbar Bar" };
+        let options = Options { name, key: KEY, size: (1200, 48), smallest: (1, 1), video: false };
         window::run_popup(options, move |cx, _| Bar::new(cx, at))
     };
     for at in 1..count {

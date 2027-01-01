@@ -2,9 +2,9 @@
 
 use std::time::Instant;
 
-use fast_common::canvas::{Align, Canvas, Rect, inset, inside, rect};
+use fast_common::canvas::{Align, CONTROL, Canvas, Rect, inset, inside, rect};
 use fast_common::glow::Look;
-use fast_common::page::{Page, TabItem};
+use fast_common::page::{self, Page, TabItem};
 use fast_common::theme::Theme;
 use fast_common::window::TITLE;
 use fast_common::{settings, text};
@@ -17,7 +17,7 @@ use crate::table::{COLUMNS, Column, Pick, Row, duration, percent, rate, status_o
 use crate::{Device, Hit, Past, ROW, TABS, Tab, Tasks};
 
 /// The side bar of every page (`Page::new`).
-const SIDE: f32 = 196.0;
+const SIDE: f32 = page::WIDE;
 /// The headings of the list, with what all processes take together.
 const HEAD: f32 = 46.0;
 
@@ -155,7 +155,7 @@ impl Tasks {
     pub fn paint(&mut self, c: &Canvas) -> Result<()> {
         let tabs =
             TABS.map(|(tab, symbol, name)| TabItem { symbol, name, open: self.tab == tab, action: Hit::Tab(tab) });
-        let mut p = Page::new(c, "Task Manager", &tabs, self.hot.clone(), TITLE * c.dpi, None, Hit::Author)?;
+        let mut p = Page::new(c, "Fast Task Manager", &tabs, self.hot.clone(), TITLE * c.dpi, None, Hit::Author)?;
         self.listed = false;
         match self.tab {
             Tab::Settings => p.scrolled("settings", |p| self.paint_settings(p))?,
@@ -168,7 +168,7 @@ impl Tasks {
             )?,
             _ => {
                 // these use all of the room
-                (p.left, p.right) = ((SIDE + 20.0) * c.dpi, c.width - 20.0 * c.dpi);
+                (p.left, p.right) = ((SIDE + 12.0) * c.dpi, c.width - 20.0 * c.dpi);
                 p.y = TITLE * c.dpi + 4.0 * c.dpi;
                 match self.tab {
                     Tab::Processes => self.paint_processes(&mut p)?,
@@ -190,7 +190,7 @@ impl Tasks {
         let (c, d, t) = (p.canvas, p.canvas.dpi, p.canvas.theme);
         let width = ((p.right - p.left) * 0.4).min(320.0 * d);
         let area = rect(p.left, p.y, p.left + width, p.y + 34.0 * d);
-        c.round_box(area, 10.0, t.surface, 1.0);
+        c.card(area, CONTROL);
         c.outline(area, 10.0, if self.filter.is_empty() { t.line } else { t.accent });
         c.symbol("\u{E721}", rect(area.left + 6.0 * d, area.top, area.left + 32.0 * d, area.bottom), 13.0, t.dim)?;
         let inner = rect(area.left + 36.0 * d, area.top, area.right - 10.0 * d, area.bottom);
@@ -455,7 +455,7 @@ impl Tasks {
             let area = rect(p.left, y, p.left + wide, y + height);
             let (hit, open) = (Hit::Device(device), self.device == device);
             if open {
-                c.round_box(area, 10.0, t.surface, 1.0);
+                c.card(area, CONTROL);
                 c.round_box(
                     rect(area.left, area.top + 14.0 * d, area.left + 3.0 * d, area.bottom - 14.0 * d),
                     1.5,

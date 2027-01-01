@@ -27,9 +27,14 @@ use windows::core::{BOOL, Interface, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::glow::{self, Glow, Look};
-use crate::theme::Theme;
+use crate::theme::{Theme, Tint};
 
 pub type Rect = D2D_RECT_F;
+
+/// How round things are, at 96 dpi: cards, what lies over a window, and what can be pressed or written in.
+pub const CARD: f32 = 14.0;
+pub const PANEL: f32 = 18.0;
+pub const CONTROL: f32 = 10.0;
 
 pub fn rect(left: f32, top: f32, right: f32, bottom: f32) -> Rect {
     Rect { left, top, right, bottom }
@@ -59,8 +64,10 @@ pub fn color(rgb: u32, a: f32) -> D2D1_COLOR_F {
 }
 
 /// The graphics device. The software renderer is for PCs without a usable graphics driver.
+/// `small`: for a small window that is there all the time, such as the taskbar. The processor draws it as fast, without the
+/// 30 MB and the tenth of a second that a graphics driver takes in every program.
 /// `video`: it also decodes films, which happens on other threads.
-pub fn device(video: bool) -> Result<ID3D11Device> {
+pub fn device(video: bool, small: bool) -> Result<ID3D11Device> {
     let create = |kind, more| {
         let mut device = None;
         let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
@@ -72,6 +79,9 @@ pub fn device(video: bool) -> Result<ID3D11Device> {
         Ok::<ID3D11Device, windows::core::Error>(device.unwrap())
     };
     let none = D3D11_CREATE_DEVICE_FLAG(0);
+    if small && let Ok(device) = create(D3D_DRIVER_TYPE_WARP, none) {
+        return Ok(device);
+    }
     if video && let Ok(device) = create(D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_VIDEO_SUPPORT) {
         let _ = unsafe { device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true) };
         return Ok(device);
@@ -204,6 +214,8 @@ pub struct Canvas {
     composed: Option<(IDCompositionDevice, IDCompositionTarget, IDCompositionVisual)>,
     write: IDWriteFactory,
     brush: ID2D1SolidColorBrush,
+    /// The light in the corners, and the background it is made for.
+    light: RefCell<Option<(u32, ID2D1Bitmap1)>>,
     formats: RefCell<HashMap<Font, IDWriteTextFormat>>,
     dots: RefCell<HashMap<Font, IDWriteInlineObject>>,
     /// Lines of text drawn lately. Most of them are the same in the next frame, and laying them out takes longest.
@@ -309,6 +321,7 @@ impl Canvas {
                 composed,
                 write,
                 brush,
+                light: Default::default(),
                 formats: Default::default(),
                 dots: Default::default(),
                 lines: Default::default(),
@@ -618,6 +631,77 @@ impl Canvas {
         self.smooth(|| unsafe { self.context.FillRoundedRectangle(&shape, self.paint(rgb, a)) });
     }
 
+    /// The colours behind everything: a soft light in two corners. Without it a window is one flat colour.
+    pub fn backdrop(&self) {
+        if self.composed.is_some() || self.white.is_some() {
+            return;
+        }
+        let mut light = self.light.borrow_mut();
+        if light.as_ref().is_none_or(|l| l.0 != self.theme.background) {
+            let (w, h) = LIGHT_SIZE;
+            // finer steps than a screen has: none of them can be seen once it is stretched
+            let format = DXGI_FORMAT_R16G16B16A16_UNORM;
+            let props = bitmap_properties(format, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BITMAP_OPTIONS_NONE);
+            let (size, pixels) = (D2D_SIZE_U { width: w, height: h }, light_pixels(&self.theme));
+            let made = unsafe { self.context.CreateBitmap(size, Some(pixels.as_ptr().cast()), w * 8, &props) };
+            let Ok(bitmap) = made else { return };
+            *light = Some((self.theme.background, bitmap));
+        }
+        let Some((_, bitmap)) = &*light else { return };
+        let (area, mode) = (rect(0.0, 0.0, self.width, self.height), D2D1_INTERPOLATION_MODE_LINEAR);
+        unsafe { self.context.DrawBitmap(bitmap, Some(&area), 1.0, mode, None, None) };
+    }
+
+    /// A card: a little lighter than what is behind it, with a thin edge.
+    pub fn card(&self, r: Rect, radius: f32) {
+        self.card_shown(r, radius, 1.0);
+    }
+
+    /// The same for one that comes and goes, such as with the mouse.
+    pub fn card_shown(&self, r: Rect, radius: f32, shown: f32) {
+        if shown > 0.0 {
+            let (veil, edge) = if self.theme.dark { (0.055, (0xffffff, 0.06)) } else { (0.66, (0x2a2550, 0.07)) };
+            self.round_box(r, radius, 0xffffff, veil * shown);
+            self.edge(r, radius, edge.0, edge.1 * shown);
+        }
+    }
+
+    /// Something that lies over the rest of the window: nothing of that can be seen through it.
+    pub fn panel(&self, r: Rect, radius: f32) {
+        self.round_box(r, radius, self.theme.surface, 1.0);
+        self.edge(r, radius, self.theme.text, 0.12);
+    }
+
+    /// The chosen one of a few things next to each other, on a box in `raised`.
+    pub fn chosen(&self, r: Rect, radius: f32, shown: f32) {
+        if shown > 0.0 {
+            self.round_box(r, radius, 0xffffff, if self.theme.dark { 0.15 } else { 0.95 } * shown);
+            self.edge(r, radius, self.theme.text, 0.07 * shown);
+        }
+    }
+
+    /// Where something can be written.
+    pub fn field(&self, r: Rect, writing: bool) {
+        self.card(r, CONTROL);
+        if writing {
+            self.ring(r, CONTROL, self.theme.accent, 1.0);
+        }
+    }
+
+    /// A symbol on a small box in its own colour.
+    pub fn tile(&self, symbol: &str, r: Rect, rgb: u32) -> Result<()> {
+        let side = (r.bottom - r.top) / self.dpi;
+        self.round_box(r, side * 0.28, rgb, if self.theme.dark { 0.18 } else { 0.14 });
+        self.symbol(symbol, r, side * 0.47, rgb)
+    }
+
+    /// A line one pixel wide, just inside a box.
+    pub fn edge(&self, r: Rect, radius: f32, rgb: u32, a: f32) {
+        let (r, radius) = (inset(r, 0.5), radius * self.dpi - 0.5);
+        let shape = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+        self.smooth(|| unsafe { self.context.DrawRoundedRectangle(&shape, self.paint(rgb, a), 1.0, None) });
+    }
+
     /// A thin outline around a box.
     pub fn outline(&self, r: Rect, radius: f32, rgb: u32) {
         self.ring(r, radius, rgb, 1.0);
@@ -859,6 +943,12 @@ impl Canvas {
         Ok((m.width.ceil(), m.height.ceil()))
     }
 
+    /// A symbol of a button that has nothing to do just now.
+    pub fn resting(&self, symbol: &str, area: Rect, size: f32) -> Result<()> {
+        let t = self.theme;
+        self.symbol(symbol, area, size, mix(t.background, t.dim, 0.45))
+    }
+
     /// One of Windows' own symbols, in the middle of a box.
     pub fn symbol(&self, symbol: &str, r: Rect, size: f32, rgb: u32) -> Result<()> {
         let width = r.right - r.left;
@@ -898,8 +988,7 @@ impl Canvas {
         let height = rows.len() as f32 * line + 2.0 * pad;
         let (x, y) = (((self.width - width) / 2.0).round(), ((self.height - height) / 2.0).round());
         let card = rect(x, y, x + width, y + height);
-        self.round_box(card, 16.0, self.theme.surface, 0.97);
-        self.outline(card, 16.0, self.theme.line);
+        self.panel(card, PANEL);
         for (i, (key, what)) in rows.iter().enumerate() {
             let y = y + pad + i as f32 * line;
             let middle = x + pad + column * d;
@@ -927,8 +1016,8 @@ impl Canvas {
         let more = (self.measure(text, 13.0, true)? + 48.0 * self.dpi - (area.right - area.left)).max(0.0) / 2.0;
         area.left = (area.left - more).max(16.0 * self.dpi).round();
         area.right = (area.right + more).min(self.width - 16.0 * self.dpi).round();
-        self.round_box(area, 19.0, self.theme.accent, 0.97);
-        self.line_in(text, inset(area, 6.0 * self.dpi), 13.0, true, Align::Centre, self.theme.on_accent)
+        self.panel(area, 19.0);
+        self.line_in(text, inset(area, 6.0 * self.dpi), 13.0, true, Align::Centre, self.theme.text)
     }
 
     // ---- small pictures ----
@@ -967,6 +1056,42 @@ impl Canvas {
             if same { D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
         unsafe { self.context.DrawBitmap(&image.bitmap, Some(&area), opacity, mode, None, None) };
     }
+}
+
+/// A colour between two others.
+fn mix(from: u32, to: u32, share: f32) -> u32 {
+    (0..3).fold(0, |all, at| {
+        let of = |rgb: u32| ((rgb >> (at * 8)) & 255) as f32;
+        all | (((of(from) + (of(to) - of(from)) * share).round() as u32) << (at * 8))
+    })
+}
+
+/// The light in the corners is a tiny picture that is stretched: brushes for it take megabytes in every window.
+const LIGHT_SIZE: (u32, u32) = (64, 48);
+
+/// Red, green, blue and alpha for each.
+pub fn light_pixels(theme: &Theme) -> Vec<[u16; 4]> {
+    let strength = if theme.dark { 0.13 } else { 0.2 };
+    let lights = [(0.06, 0.0, theme.accent), (1.0, 1.0, theme.tint(Tint::Sky))];
+    let channel = |rgb: u32, at: u32| ((rgb >> (at * 8)) & 255) as f32;
+    let mut pixels = Vec::new();
+    for y in 0..LIGHT_SIZE.1 {
+        for x in 0..LIGHT_SIZE.0 {
+            let (x, y) = ((x as f32 + 0.5) / LIGHT_SIZE.0 as f32, (y as f32 + 0.5) / LIGHT_SIZE.1 as f32);
+            let mut colour = [2, 1, 0].map(|at| channel(theme.background, at));
+            for (left, top, rgb) in lights {
+                // it fades like light does, not in a straight line: no edge where it ends
+                let away = ((x - left) / 0.75).hypot((y - top) / 0.85).min(1.0);
+                let share = strength * (1.0 - away) * (1.0 - away);
+                for (value, at) in colour.iter_mut().zip([2, 1, 0]) {
+                    *value += (channel(rgb, at) - *value) * share;
+                }
+            }
+            let [r, g, b] = colour.map(|v| (v * 257.0).round() as u16);
+            pixels.push([r, g, b, u16::MAX]);
+        }
+    }
+    pixels
 }
 
 pub fn metrics(layout: &IDWriteTextLayout) -> Result<DWRITE_TEXT_METRICS> {

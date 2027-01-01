@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use fast_common::canvas::{Align, Canvas, Rect, rect};
+use fast_common::canvas::{Align, CARD, CONTROL, Canvas, Rect, rect};
 use fast_common::page::{Page, TabItem};
 use fast_common::window::TITLE;
 use windows::core::Result;
@@ -135,7 +135,7 @@ impl Network {
         p.y += 22.0 * d;
         let area = rect(p.left, p.y, p.right, p.y + 40.0 * d);
         let focused = self.focus == Some(focus);
-        c.round_box(area, 10.0, t.surface, 1.0);
+        c.card(area, CONTROL);
         c.ring(area, 10.0, if focused { t.accent } else { t.line }, 1.0);
         let field = match (self.tab, focus) {
             (Tab::Connect, Focus::User) => &self.connecting.user,
@@ -185,7 +185,7 @@ impl Network {
         let (c, d, t) = (p.canvas, p.canvas.dpi, p.canvas.theme);
         let high = 42.0 * d;
         let shown = rows.len().min(most);
-        c.round_box(rect(p.left, p.y, p.right, p.y + shown as f32 * high + 8.0 * d), 12.0, t.surface, 1.0);
+        c.card(rect(p.left, p.y, p.right, p.y + shown as f32 * high + 8.0 * d), CARD);
         p.y += 4.0 * d;
         for (symbol, name, chosen, hit) in rows.iter().take(shown) {
             let row = rect(p.left + 4.0 * d, p.y, p.right - 4.0 * d, p.y + high);
@@ -438,7 +438,7 @@ impl Network {
     fn line_of(&self, p: &Paper, label: &str, words: &str, right: f32) -> Result<Rect> {
         let (c, d, t) = (p.canvas, p.canvas.dpi, p.canvas.theme);
         let area = rect(p.left, p.y, p.right, p.y + 38.0 * d);
-        c.round_box(area, 10.0, t.surface, 1.0);
+        c.card(area, CONTROL);
         c.line_in(
             label,
             rect(area.left + 14.0 * d, area.top, area.left + 100.0 * d, area.bottom),

@@ -70,8 +70,13 @@ enum Hit {
     Launcher,
 }
 
-const ALL: [settings::Setting; 4] =
-    [settings::TASKBAR_ON, settings::TASKBAR_PLACE, settings::TASKBAR_NAMES, settings::TASKBAR_SECONDS];
+const ALL: [settings::Setting; 5] = [
+    settings::TASKBAR_ON,
+    settings::TASKBAR_WHOLE,
+    settings::TASKBAR_PLACE,
+    settings::TASKBAR_NAMES,
+    settings::TASKBAR_SECONDS,
+];
 
 struct Settings {
     tab: Tab,
@@ -121,7 +126,7 @@ impl App for Settings {
     fn draw(&mut self, c: &Canvas) -> Result<()> {
         let tab = |tab, symbol, name| TabItem { symbol, name, open: self.tab == tab, action: Hit::Tab(tab) };
         let tabs = [tab(Tab::Settings, "\u{E713}", "Settings"), tab(Tab::About, "\u{EB52}", "About")];
-        let mut p = Page::new(c, "Taskbar", &tabs, self.hot.clone(), TITLE * c.dpi, None, Hit::Author)?;
+        let mut p = Page::new(c, "Fast Taskbar", &tabs, self.hot.clone(), TITLE * c.dpi, None, Hit::Author)?;
         p.scrolled(self.tab as u32, |p| {
         match self.tab {
             Tab::Settings => {
@@ -194,6 +199,9 @@ fn main() {
     let mut arguments = std::env::args().skip(1);
     match arguments.next().unwrap_or_default().as_str() {
         "--bar" => {
+            if window::aside().is_some() {
+                return bar::run(false); // only looked at in a test, next to the one in use
+            }
             // the setup starts it too, and doesn't know what the user chose
             if (!settings::TASKBAR_ON.on() && update::installed_in().is_some()) || !own::fits() {
                 return;

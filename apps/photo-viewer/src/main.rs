@@ -30,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
 use edit::{Area, Grip};
-use fast_common::canvas::Image;
+use fast_common::canvas::{CONTROL, Image, rect};
 use fast_common::menu;
 use fast_common::page::{self, Spot};
 use fast_common::scroll::Wheel;
@@ -637,6 +637,12 @@ impl App {
                 let words = ("Fast Photo Viewer", "Open a picture, or drop one here. F1 shows all keys.");
                 let button = ("Open a picture", Action::Open, self.hot == Some(Action::Open));
                 page::start(canvas, &mut spots, self.icon.as_ref(), words, button)?;
+                let (d, right) = (canvas.dpi, canvas.width - 8.0 * canvas.dpi);
+                let gear = rect(right - 34.0 * d, 8.0 * d, right, 42.0 * d);
+                let shown = canvas.fade("gear", gear, self.hot == Some(Action::Settings));
+                canvas.round_box(gear, CONTROL, canvas.theme.raised, shown);
+                canvas.symbol("\u{E713}", gear, 14.0, canvas.theme.text)?;
+                spots.push((gear, Action::Settings));
             }
             None => {}
         }
@@ -866,6 +872,9 @@ fn press(hwnd: HWND, action: Action) {
     };
     match action {
         Action::Open => return run(hwnd, Command::Open),
+        Action::Settings => {
+            with(|a| a.show_settings(Some(Tab::Viewing)));
+        }
         Action::Tab(tab) => {
             with(|a| a.settings = Some(tab));
         }
@@ -1263,7 +1272,9 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             }
         }
         WM_LBUTTONDOWN if with(|a| a.starts() && page::hit(&a.spots, lx as f32, ly as f32).is_some()) == Some(true) => {
-            press(hwnd, Action::Open);
+            if let Some(action) = with(|a| page::hit(&a.spots, lx as f32, ly as f32)).flatten() {
+                press(hwnd, action);
+            }
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             with(|a| {

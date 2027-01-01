@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
-use fast_common::canvas::{Align, Canvas, Image, Rect, inset, inside, rect};
+use fast_common::canvas::{Align, CONTROL, Canvas, Image, PANEL, Rect, inset, inside, rect};
 use fast_common::glow::Look;
 use fast_common::page::{self, Spot};
 use fast_common::pictures::{self, Pictures};
@@ -16,6 +16,7 @@ use fast_common::scroll::Line as Scroll;
 use fast_common::search::{self, Reply, Request, Sort};
 use fast_common::shell::{self, Pixels};
 use fast_common::text::{Edited, Field};
+use fast_common::theme;
 use fast_common::window::{self, App, Button, Buttons, Cx, Event, Item, Key, Options};
 use fast_common::{apps, registry, text};
 use windows::Win32::Foundation::*;
@@ -162,22 +163,22 @@ struct Colours {
 }
 
 const DARK: Colours = Colours {
-    panel: 0x242424,
-    edge: 0x474747,
-    hover: 0x383838,
-    line: 0x3a3a3a,
-    field: 0x2e2e2e,
-    text: 0xffffff,
-    dim: 0xa6a6a6,
+    panel: theme::DARK.surface,
+    edge: 0x3a3a4a,
+    hover: theme::DARK.raised,
+    line: theme::DARK.line,
+    field: 0x232330,
+    text: theme::DARK.text,
+    dim: theme::DARK.dim,
 };
 const LIGHT: Colours = Colours {
-    panel: 0xf3f3f3,
-    edge: 0xc4c4c4,
-    hover: 0xe3e3e3,
-    line: 0xdcdcdc,
-    field: 0xffffff,
-    text: 0x1a1a1a,
-    dim: 0x5f5f5f,
+    panel: theme::LIGHT.background,
+    edge: 0xcbc8da,
+    hover: theme::LIGHT.raised,
+    line: theme::LIGHT.line,
+    field: theme::LIGHT.surface,
+    text: theme::LIGHT.text,
+    dim: theme::LIGHT.dim,
 };
 
 /// One line of a list.
@@ -925,7 +926,7 @@ impl Menu {
     /// Lights what the mouse is on.
     fn light(&self, c: &Canvas, hit: &Hit, area: Rect) {
         if self.hot.as_ref() == Some(hit) {
-            c.light("start", (0.0, 0.0), area, 5.0);
+            c.light("start", (0.0, 0.0), area, CONTROL);
         }
     }
 
@@ -1062,16 +1063,19 @@ impl Menu {
             c.height - (SHADOW * d).round(),
         );
         (self.panel, self.dpi) = (panel, d);
-        // a soft shadow, a little lower than the panel
-        for i in 1..=(14.0 * d) as i32 {
+        // a soft shadow, a little lower than the panel: one line next to the other, as nothing is seen below the panel
+        let (lower, wide) = ((3.0 * d).round(), (14.0 * d).round());
+        let mut shade = 0.0;
+        for i in (1 - lower as i32..=wide as i32).rev() {
             let i = i as f32;
-            let away = i / (14.0 * d);
-            let around = rect(panel.left - i, panel.top - i + 3.0 * d, panel.right + i, panel.bottom + i + 3.0 * d);
-            let around = rect(around.left, around.top, around.right, around.bottom.min(c.height));
-            c.round_box(around, 8.0 + i / d, 0x000000, 0.035 * (1.0 - away));
+            if i >= 1.0 {
+                shade += (1.0 - shade) * 0.035 * (1.0 - i / wide);
+            }
+            let around = rect(panel.left - i, panel.top - i + lower, panel.right + i, panel.bottom + i + lower);
+            c.edge(around, PANEL + i / d, 0x000000, shade);
         }
-        c.round_box(panel, 8.0, k.panel, 1.0);
-        c.outline(panel, 8.0, k.edge);
+        c.round_box(panel, PANEL, k.panel, 1.0);
+        c.outline(panel, PANEL, k.edge);
         c.glow("start", (0.0, 0.0), Look { rgb: k.hover, alpha: 1.0, line: false, bouncy: false });
 
         let mut spots = Vec::new();
@@ -1153,13 +1157,8 @@ impl Menu {
         // the strip at the bottom
         let (top, bottom) = (strip + 10.0 * d, panel.bottom - 12.0 * d);
         let field = rect(panel.left + 12.0 * d, top, split - pad, bottom);
-        c.round_box(field, 5.0, k.field, 1.0);
-        c.outline(field, 5.0, k.edge);
-        c.fill(
-            rect(field.left + 3.0 * d, field.bottom - 2.0 * d, field.right - 3.0 * d, field.bottom),
-            c.theme.accent,
-            1.0,
-        );
+        c.round_box(field, CONTROL, k.field, 1.0);
+        c.ring(field, CONTROL, c.theme.accent, 1.0);
         c.symbol("\u{E721}", rect(field.left + 4.0 * d, top, field.left + 30.0 * d, bottom), 12.0, k.dim)?;
         let inner = rect(field.left + 33.0 * d, top, field.right - 8.0 * d, bottom);
         self.field.draw(c, inner, 13.0, true, "Search programs and files")?;

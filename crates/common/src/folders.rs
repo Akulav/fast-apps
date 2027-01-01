@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::Result;
 
-use crate::canvas::{Align, Canvas, Rect, rect};
+use crate::canvas::{Align, CONTROL, Canvas, PANEL, Rect, rect};
 use crate::page::{self, Page, Spot};
 use crate::scroll::{Line, Wheel};
 use crate::shell;
@@ -559,8 +559,7 @@ impl Chooser {
         let high = (c.height - TITLE * d - 28.0 * d).min(600.0 * d);
         let (left, top) = (((c.width - wide) / 2.0).round(), ((c.height + TITLE * d - high) / 2.0).round());
         let card = rect(left, top, left + wide, top + high);
-        c.round_box(card, 14.0, t.background, 1.0);
-        c.ring(card, 14.0, t.line, 1.0);
+        c.panel(card, PANEL);
         let mut p = Page {
             canvas: c,
             hot: self.hot.clone(),
@@ -605,8 +604,7 @@ impl Chooser {
         }
         self.address(&mut p, rect(body.left + side, body.top, body.right, body.top + 30.0 * d))?;
         let field = rect(body.left + side, body.top + 36.0 * d, body.right, body.top + 72.0 * d);
-        c.round_box(field, 9.0, t.surface, 1.0);
-        c.ring(field, 9.0, t.accent, 1.0);
+        c.field(field, true);
         let find = rect(field.left + 4.0 * d, field.top, field.left + 34.0 * d, field.bottom);
         c.symbol("\u{E721}", find, 14.0, t.dim)?;
         p.spots.push((field, Hit::Field));
@@ -688,7 +686,7 @@ impl Chooser {
 
     fn list(&mut self, p: &mut Page<Hit>, area: Rect) -> Result<()> {
         let (c, d, t) = (p.canvas, p.canvas.dpi, p.canvas.theme);
-        c.round_box(area, 10.0, t.surface, 1.0);
+        c.card(area, CONTROL);
         let inner = rect(area.left, area.top + 4.0 * d, area.right, area.bottom - 4.0 * d);
         self.fit = (((inner.bottom - inner.top) / (ROW * d)) as usize).max(1);
         let (count, new) = (self.count(), self.new_name());

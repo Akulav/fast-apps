@@ -11,10 +11,10 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use fast_common::canvas::{Align, Canvas, Image, Rect, inside, rect};
+use fast_common::canvas::{Align, CONTROL, Canvas, Image, Rect, inside, rect};
 use fast_common::page::{self, Page, Spot, TabItem};
 use fast_common::theme::Choice;
-use fast_common::window::{self, App, BUTTONS, Button, Buttons, Cx, Event, Item, Key, Options, TITLE};
+use fast_common::window::{self, App, BUTTONS, Button, Buttons, Cx, Event, Item, Key, NAME, Options, TITLE};
 use fast_common::{apps, dialog, registry, settings, shell, update};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
@@ -718,7 +718,11 @@ impl Viewer {
             c.round_box(area, 8.0, t.raised, c.fade("button", area, self.hot == Some(hit)));
             self.spots.push((area, hit));
         }
-        c.symbol(symbol, area, 15.0, if enabled { t.text } else { t.line })?;
+        if enabled {
+            c.symbol(symbol, area, 15.0, t.text)?
+        } else {
+            c.resting(symbol, area, 15.0)?
+        }
         Ok(area.right + 2.0 * d)
     }
 
@@ -830,13 +834,14 @@ impl Viewer {
     }
 
     fn paint_start(&mut self, c: &Canvas, title: &str, words: &str) -> Result<()> {
-        let (d, t) = (c.dpi, c.theme);
+        let t = c.theme;
         let hot = self.hot == Some(Hit::Open);
         let button = ("Open a video", Hit::Open, hot);
         page::start(c, &mut self.spots, self.icon.as_ref(), (title, words), button)?;
-        let gear = rect(16.0 * d, c.height - 52.0 * d, 52.0 * d, c.height - 16.0 * d);
-        c.round_box(gear, 8.0, t.raised, c.fade("gear", gear, self.hot == Some(Hit::Settings)));
-        c.symbol("\u{E713}", gear, 15.0, t.dim)?;
+        window::name(c, "Fast Video Viewer", NAME)?;
+        let gear = window::gear(c);
+        c.round_box(gear, CONTROL, t.raised, c.fade("gear", gear, self.hot == Some(Hit::Settings)));
+        c.symbol("\u{E713}", gear, 14.0, t.text)?;
         self.spots.push((gear, Hit::Settings));
         Ok(())
     }

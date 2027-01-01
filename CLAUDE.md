@@ -29,7 +29,7 @@ Small, fast apps for Windows x64: Rust, Win32, Direct3D 11 / Direct2D, no UI fra
 - Anything that shows another window, a menu or a dialog, or resizes this one, runs through `cx.later` (in the photo viewer's `main.rs`: outside `with(...)`): Windows calls back into the window procedure.
 - **A folder is chosen inside the window that needs it** (`crates/common/src/folders.rs`), never in a second one, and with as few clicks as possible.
 - **Every page is left the same way**: the arrow at the top left (`Page::new`), the mouse's back button and `Esc`. Nothing behind a page or a panel answers. What can be longer than the window goes into `Page::scrolled`.
-- Colours come from the theme, and everything is checked in dark and in light.
+- Colours come from the theme, shapes from `Canvas` (`card`, `panel`, `field`, `chosen`, `tile`) and places from `window::name`, `window::gear` and `page::side_bar`: no app has a look of its own. Everything is checked in dark and in light.
 - Removing an app (`apps/launcher/src/remove.rs`) leaves nothing of it: what a new feature writes down must be deleted there and in the uninstaller.
 - A new photo extension goes into `EXTENSIONS` in `apps/photo-viewer/src/decode.rs` **and** `installer/fast-apps.iss` (a test compares them).
 - Plain language in the UI and docs. Never change the setup's AppId or the names of the release files.
