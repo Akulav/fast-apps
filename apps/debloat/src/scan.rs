@@ -13,6 +13,8 @@ use windows::Win32::UI::Shell::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
+    /// It belonged to what was removed here just now.
+    Fresh,
     /// In Windows' list of installed apps, but gone.
     Listed,
     Startup,
@@ -27,6 +29,7 @@ pub enum Kind {
 impl Kind {
     pub fn title(self) -> &'static str {
         match self {
+            Kind::Fresh => "Left by what you just removed",
             Kind::Listed => "Still in the list of installed apps",
             Kind::Startup => "Would start with Windows, but is gone",
             Kind::Shortcut => "Shortcuts that lead nowhere",
@@ -68,7 +71,7 @@ impl Item {
     }
 }
 
-const UNINSTALL: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+pub const UNINSTALL: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
 const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const APP_PATHS: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths";
 /// What was used within this time belongs to somebody.
@@ -76,18 +79,18 @@ const QUIET: Duration = Duration::from_secs(90 * 86400);
 const TICKS: u64 = 10_000_000;
 
 /// For the two halves of the registry: programs with 64 and with 32 bits.
-fn both(path: &str) -> [Place; 3] {
+pub fn both(path: &str) -> [Place; 3] {
     let old = path.replacen("Software\\", "Software\\WOW6432Node\\", 1);
     [Place::new(USER, path), Place::new(MACHINE, path), Place::new(MACHINE, &old)]
 }
 
-fn text(place: &Place, name: &str) -> Option<String> {
+pub fn text(place: &Place, name: &str) -> Option<String> {
     let value = hive::value(place, name)?;
     let text = hive::text_in(&value.data)?.trim().to_string();
     (!text.is_empty()).then(|| filled_in(&text))
 }
 
-fn number(place: &Place, name: &str) -> Option<u32> {
+pub fn number(place: &Place, name: &str) -> Option<u32> {
     Some(u32::from_le_bytes(hive::value(place, name)?.data.try_into().ok()?))
 }
 
@@ -344,8 +347,44 @@ pub fn never(name: &str) -> bool {
     name.starts_with('.') || name.starts_with('{') || driver || NEVER.contains(&whole.as_str())
 }
 
+/// An app that was removed here, and under which names it may have left something.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trace {
+    pub app: String,
+    /// As `plain` has them.
+    names: HashSet<String>,
+}
+
+impl Trace {
+    pub fn new(app: &str, publisher: &str, id: &str, folder: Option<&Path>) -> Self {
+        // "Name 1.2 (x64)" is "Name" in a folder
+        let first = app.split(['(', '[']).next().unwrap_or(app);
+        let words = first.split_whitespace();
+        let bare: Vec<&str> =
+            words.take_while(|w| !w.trim_start_matches('v').starts_with(|c: char| c.is_numeric())).collect();
+        let maker = publisher.split([',', '(']).next().unwrap_or(publisher);
+        let maker: Vec<&str> = maker
+            .split_whitespace()
+            .filter(|w| {
+                !["inc", "inc.", "ltd", "ltd.", "llc", "gmbh", "corp.", "corporation", "ab", "s.r.o.", "team"]
+                    .contains(&w.to_lowercase().as_str())
+            })
+            .collect();
+        let folder = folder.and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let all = [app, first, &bare.join(" "), publisher, &maker.join(" "), id, &folder].map(plain);
+        let says_something = |n: &String| {
+            n.chars().count() >= 3 && !COMMON.contains(&n.as_str()) && !PLACES.contains(&n.as_str()) && !never(n)
+        };
+        Trace { app: app.into(), names: all.into_iter().filter(says_something).collect() }
+    }
+
+    fn left(&self, name: &str) -> bool {
+        self.names.contains(&plain(name))
+    }
+}
+
 /// The keys in a list, with their place.
-fn below(place: &Place) -> Vec<(String, Place)> {
+pub fn below(place: &Place) -> Vec<(String, Place)> {
     let names = hive::keys(place).unwrap_or_default();
     names.into_iter().map(|n| (n.clone(), place.join(&n))).collect()
 }
@@ -518,7 +557,7 @@ struct Inside {
 
 /// How large a folder is, and when something in it was changed last. None if it can't be seen completely, or if it was
 /// used lately: then it doesn't matter.
-fn look_into(folder: &Path, now: SystemTime) -> Option<Inside> {
+fn look_into(folder: &Path, now: SystemTime, quiet: Duration) -> Option<Inside> {
     let mut saves = false;
     let (mut size, mut last) = (0, std::fs::symlink_metadata(folder).ok()?.modified().ok()?);
     let mut folders = vec![folder.to_path_buf()];
@@ -538,13 +577,13 @@ fn look_into(folder: &Path, now: SystemTime) -> Option<Inside> {
                 size += about.len();
                 last = last.max(about.modified().ok()?);
             }
-            if now.duration_since(last).unwrap_or_default() < QUIET {
+            if now.duration_since(last).unwrap_or_default() < quiet {
                 return None;
             }
         }
     }
     let since = now.duration_since(last).unwrap_or_default();
-    (since >= QUIET).then_some(Inside { size, since, saves })
+    (since >= quiet).then_some(Inside { size, since, saves })
 }
 
 fn months(since: Duration) -> String {
@@ -552,7 +591,7 @@ fn months(since: Duration) -> String {
     if months >= 24 { format!("{} years", months / 12) } else { format!("{months} months") }
 }
 
-fn folders(known: &Known, found: &mut Vec<Item>) {
+fn folders(known: &Known, traces: &[Trace], found: &mut Vec<Item>) {
     let now = SystemTime::now();
     let (roots, mut wanted) = (roots(), Vec::new());
     for (root, words) in &roots {
@@ -574,15 +613,21 @@ fn folders(known: &Known, found: &mut Vec<Item>) {
                 while let Some((path, name, words)) =
                     wanted.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
                 {
-                    let Some(Inside { size, since, saves }) = look_into(path, now) else { continue };
+                    // what was just removed was used until just now
+                    let trace = traces.iter().find(|t| t.left(name));
+                    let quiet = if trace.is_some() { Duration::ZERO } else { QUIET };
+                    let Some(Inside { size, since, saves }) = look_into(path, now, quiet) else { continue };
                     let since = months(since);
                     let careful = if saves { "There may be saved games in it! " } else { "" };
-                    let why = format!(
-                        "{careful}{words}. No installed app has this name, and nothing in it changed for {since}."
-                    );
+                    let why = match trace {
+                        Some(trace) => format!("{careful}{words}. {} was removed.", trace.app),
+                        None => format!(
+                            "{careful}{words}. No installed app has this name, and nothing in it changed for {since}."
+                        ),
+                    };
                     let (what, name) = (What::Path(path.clone()), name.clone());
                     done.lock().unwrap().push(Item {
-                        kind: Kind::Folder,
+                        kind: if trace.is_some() { Kind::Fresh } else { Kind::Folder },
                         what,
                         name,
                         why,
@@ -607,7 +652,7 @@ fn last_change(place: &Place, deeper: u32) -> Option<u64> {
     Some(last)
 }
 
-fn settings(known: &Known, found: &mut Vec<Item>) {
+fn settings(known: &Known, traces: &[Trace], found: &mut Vec<Item>) {
     let now = shell::now();
     for list in both("Software\\") {
         for (name, key) in below(&list) {
@@ -616,6 +661,11 @@ fn settings(known: &Known, found: &mut Vec<Item>) {
             }
             // a folder of someone who made several apps: is one of them there?
             if below(&key).iter().any(|(n, _)| !never(n) && known.has(n)) {
+                continue;
+            }
+            if let Some(trace) = traces.iter().find(|t| t.left(&name)) {
+                let why = format!("Settings. {} was removed.", trace.app);
+                found.push(Item { kind: Kind::Fresh, what: What::Key(key), name, why, sure: false, size: None });
                 continue;
             }
             let Some(since) = last_change(&key, 3).map(|t| Duration::from_secs(now.saturating_sub(t) / TICKS)) else {
@@ -630,16 +680,16 @@ fn settings(known: &Known, found: &mut Vec<Item>) {
     }
 }
 
-/// Looks everywhere. Takes a second or a few, most of it for the folders.
-pub fn scan() -> Vec<Item> {
+/// Looks everywhere. Takes a second or a few, most of it for the folders. `traces`: what was removed just now.
+pub fn scan(traces: &[Trace]) -> Vec<Item> {
     let (mut known, mut found, fixed) = (Known::default(), Vec::new(), fixed_disks());
     others(&mut known);
     listed(&mut known, &fixed, &mut found);
     startup(&mut known, &fixed, &mut found);
     commands(&mut known, &fixed, &mut found);
     shortcuts(&mut known, &fixed, &mut found);
-    folders(&known, &mut found);
-    settings(&known, &mut found);
+    folders(&known, traces, &mut found);
+    settings(&known, traces, &mut found);
     found.sort_by_cached_key(|i| (i.kind, std::cmp::Reverse(i.size), i.name.to_lowercase(), i.place()));
     // HKCU\Software and HKLM\Software are the same for some programs
     found.dedup_by(|a, b| a.what == b.what);
@@ -680,6 +730,23 @@ mod tests {
         }
         assert!(known.uses(Path::new("d:\\tools\\some vendor")) && !known.uses(Path::new("D:\\Tools\\Some")));
         assert!(never("Microsoft") && never("NVIDIA Corporation") && never(".cargo") && !never("Winamp"));
+    }
+
+    #[test]
+    fn what_an_app_may_have_left() {
+        let folder = Path::new("C:\\Program Files\\OBS");
+        let trace = Trace::new("Obsolete Player 30.1 (64-bit)", "Example Makers, Inc.", "{1-2}", Some(folder));
+        for name in ["Obsolete Player", "obsolete-player", "Example Makers", "OBS"] {
+            assert!(trace.left(name), "{name}: {trace:?}");
+        }
+        for name in ["Obsolete", "Example", "Player", "Other"] {
+            assert!(!trace.left(name), "{name}");
+        }
+        // names that say nothing find nothing
+        let trace = Trace::new("Game Launcher", "Microsoft Corporation", "Setup", Some(Path::new("C:\\Program Files")));
+        for name in ["Microsoft", "Launcher", "Program Files", "Setup"] {
+            assert!(!trace.left(name), "{name}");
+        }
     }
 
     #[test]

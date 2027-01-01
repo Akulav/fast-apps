@@ -4,13 +4,10 @@
 
 mod actions;
 mod disk;
-mod gpu;
 mod nt;
 mod processes;
 mod sampler;
 mod sensors;
-mod services;
-mod startup;
 mod system;
 mod table;
 mod view;
@@ -35,10 +32,10 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::Result;
 
 use actions::Failed;
+use fast_common::services::{self, By, Job, Service, When};
+use fast_common::startup::{self, Entry};
 use processes::{Id, Kind, Process};
 use sampler::{Early, Sampler, Snapshot};
-use services::{By, Job, Service, When};
-use startup::Entry;
 use table::{COLUMNS, Column, Pick, Row, USUAL, View};
 
 const KEY: &str = "Software\\Akulav\\Fast Task Manager";

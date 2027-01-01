@@ -4,6 +4,29 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.13.0] - 2027-01-01
+
+### Added
+
+- **Fast Settings changes most of it right here now**, old Control Panel included: screens (resolution, refresh rate, scale, orientation, HDR, the main one), what plays sound and how loud, DNS, private or public networks, wireless, a proxy, time zone and formats, programs that start with Windows, notifications, what each app may see and hear, larger text, colour filters, printers, power plans, the PC's name, environment variables, and when services start. A new picture on a screen goes back by itself unless you say that you can see it. `Ctrl+Z` works for these too.
+- **Fast Debloat is far more detailed:** about 90 things in nine groups, from printing and Wi-Fi to games and companies' extras. It looks at this PC first and says what nobody needs here, and what is in use. And it uninstalls programs, then looks for what they leave behind.
+- **Fast Taskbar on several screens:** each bar opens its own windows on its own screen, the icons next to the clock are on all of them, and you choose which bar shows which apps.
+- Fast Taskbar: **how busy the PC is**, as three small numbers for the processor, graphics card and memory. Off at first; a right click on the bar turns it on.
+- The launcher chooses what is behind the windows: calm colours, or your wallpaper.
+
+### Changed
+
+- **New colours** in all apps: warm charcoal in the dark, soft light in the light.
+- **The search updates itself** after an update of the apps. Windows asks for permission once, and only if the search really changed.
+- Files are chosen inside the window: in Fast Photo Viewer, Fast Video Viewer, Fast Notepad, Fast Registry, Fast Disk Eraser and Fast File Recovery.
+- Fast Notepad: closing the last tab closes the app.
+- Menus no longer repeat the name of the app at the top.
+
+### Fixed
+
+- **Fast Files: archives could not be deleted** if they were not a ZIP, and deleting, copying, moving or renaming several treated an archive as if it was something inside of one. They are files like any other now, also when one is picked in an Open window.
+- Fast Taskbar: icons dragged onto the bar stayed there, pale, after their app was closed. They go with the app and come back with it.
+
 ## [2.12.1] - 2027-01-01
 
 ### Changed

@@ -826,8 +826,7 @@ impl Canvas {
         self.smooth(|| unsafe { self.context.FillRoundedRectangle(&shape, self.paint(rgb, a)) });
     }
 
-    /// The colours behind everything: the wallpaper behind frosted glass, or a soft light in two corners as long as none is
-    /// known. Without it a window is one flat colour.
+    /// The colours behind everything: our own, or the wallpaper behind frosted glass. Without it a window is one flat colour.
     pub fn backdrop(&self) {
         if self.composed.is_some() || self.white.is_some() {
             return;
@@ -1044,6 +1043,8 @@ impl Canvas {
             let part = |v: i32, from: i32| (v - from) as f32;
             area =
                 rect(part(s.left, corner.x), part(s.top, corner.y), part(s.right, corner.x), part(s.bottom, corner.y));
+        } else {
+            area.top = area.top.min(self.height - LIGHT_HIGH * self.dpi);
         }
         draw(&bitmap, area);
     }
@@ -1138,7 +1139,7 @@ impl Canvas {
             if self.theme.dark {
                 self.rim(r, radius, 0.15 * shown);
             } else {
-                self.edge(r, radius, 0x2a2550, 0.07 * shown);
+                self.edge(r, radius, 0x1c1a1f, 0.07 * shown);
             }
         }
     }
@@ -1206,7 +1207,7 @@ impl Canvas {
     pub fn switch(&self, r: Rect, way: f32) {
         let (d, t) = (self.dpi, self.theme);
         let half = (r.bottom - r.top) / 2.0;
-        self.round_box(r, half / d, if t.dark { 0xffffff } else { 0x2a2550 }, if t.dark { 0.17 } else { 0.16 });
+        self.round_box(r, half / d, if t.dark { 0xffffff } else { 0x1c1a1f }, if t.dark { 0.17 } else { 0.16 });
         self.round_box(r, half / d, t.accent, way);
         let (x, y) = (r.left + half + (r.right - r.left - 2.0 * half) * way, r.top + half);
         let knob = |more: f32, down: f32, rgb: u32, a: f32| {
@@ -1686,7 +1687,7 @@ impl Canvas {
 
 /// The veil that `raised` is drawn as, and how much of it.
 pub fn veil(dark: bool) -> (u32, f32) {
-    if dark { (0xffffff, 0.09) } else { (0x2a2550, 0.1) }
+    if dark { (0xffffff, 0.09) } else { (0x1c1a1f, 0.1) }
 }
 
 /// A colour between two others.
@@ -1697,28 +1698,35 @@ pub fn mix(from: u32, to: u32, share: f32) -> u32 {
     })
 }
 
-/// The light in the corners is a tiny picture that is stretched: brushes for it take megabytes in every window.
-const LIGHT_SIZE: (u32, u32) = (64, 48);
+/// What is behind everything is a tiny picture that is stretched: brushes for it take megabytes in every window.
+const LIGHT_SIZE: (u32, u32) = (32, 48);
+/// So much of a window it is meant for at least, at 96 dpi: one that is as thin as the taskbar shows only its lower end.
+const LIGHT_HIGH: f32 = 420.0;
 
-/// Red, green, blue and alpha for each.
+/// Red, green, blue and alpha for each: warm and dark at the top, a soft light below it, and calm charcoal from there on.
 pub fn light_pixels(theme: &Theme) -> Vec<[u16; 4]> {
-    let strength = if theme.dark { 0.13 } else { 0.2 };
-    let lights = [(0.06, 0.0, theme.accent), (1.0, 1.0, theme.tint(Tint::Sky))];
+    // how far down, and which colour is there
+    let (steps, light) = if theme.dark {
+        ([(0.0, 0x1a0e14), (0.14, 0x231a1d), (0.45, 0x231d1f), (1.0, theme.background)], (0x4a2f2c, 0.42))
+    } else {
+        ([(0.0, 0xf5e9ec), (0.14, 0xf6eff0), (0.45, 0xf5f1f2), (1.0, theme.background)], (0xffe4da, 0.55))
+    };
     let channel = |rgb: u32, at: u32| ((rgb >> (at * 8)) & 255) as f32;
     let mut pixels = Vec::new();
     for y in 0..LIGHT_SIZE.1 {
         for x in 0..LIGHT_SIZE.0 {
             let (x, y) = ((x as f32 + 0.5) / LIGHT_SIZE.0 as f32, (y as f32 + 0.5) / LIGHT_SIZE.1 as f32);
-            let mut colour = [2, 1, 0].map(|at| channel(theme.background, at));
-            for (left, top, rgb) in lights {
-                // it fades like light does, not in a straight line: no edge where it ends
-                let away = ((x - left) / 0.75).hypot((y - top) / 0.85).min(1.0);
-                let share = strength * (1.0 - away) * (1.0 - away);
-                for (value, at) in colour.iter_mut().zip([2, 1, 0]) {
-                    *value += (channel(rgb, at) - *value) * share;
-                }
-            }
-            let [r, g, b] = colour.map(|v| (v * 257.0).round() as u16);
+            let below = steps.iter().position(|s| s.0 >= y).unwrap_or(steps.len() - 1).max(1);
+            let (from, to) = (steps[below - 1], steps[below]);
+            let way = ((y - from.0) / (to.0 - from.0)).clamp(0.0, 1.0);
+            // it fades like light does, not in a straight line: no edge where it ends
+            let way = way * way * (3.0 - 2.0 * way);
+            let away = ((x - 0.34) / 0.8).hypot((y - 0.24) / 0.42).min(1.0);
+            let share = light.1 * (1.0 - away * away).powi(2);
+            let [r, g, b] = [2, 1, 0].map(|at| {
+                let base = channel(from.1, at) + (channel(to.1, at) - channel(from.1, at)) * way;
+                ((base + (channel(light.0, at) - base) * share) * 257.0).round() as u16
+            });
             pixels.push([r, g, b, u16::MAX]);
         }
     }

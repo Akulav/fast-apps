@@ -1,14 +1,46 @@
 //! The search service seen from the apps: is it there, does it run, and the buttons to change that. Starting and
 //! stopping need no administrator (the service allows it when it is installed); installing and removing do.
 
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::System::Services::*;
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::core::w;
 
+use crate::registry::{self, SUITE};
 use crate::search::{self, Status};
+use crate::update::numbers;
 use crate::{apps, shell};
 
 /// The service's name in Windows. Also in the setup script.
 pub const NAME: windows::core::PCWSTR = w!("AkulavFastSearch");
+
+/// The oldest service that does all that today's does. Updates of the apps that change nothing in it leave it alone. A test
+/// in `apps/search` says when this has to go up.
+pub const SINCE: &str = "2.10.0";
+
+/// Does the service have to be replaced by the one that came with the apps?
+pub fn is_old(status: &Status) -> bool {
+    numbers(&status.version) < numbers(SINCE)
+}
+
+/// After an update of the apps: the service follows by itself if it is too old for them. Windows asks for permission, as the
+/// service runs as part of Windows, from a folder only administrators can write to. It is asked only once for each version;
+/// who says no finds the button on the page about the search. Waits until it is done.
+pub fn keep_up() {
+    const ASKED: &str = "ServiceAsked";
+    let State::Running(status) = state() else { return };
+    let asked = || registry::read_text(SUITE, ASKED).is_some_and(|a| numbers(&a) >= numbers(SINCE));
+    if !is_old(&status) || crate::window::aside().is_some() || asked() {
+        return;
+    }
+    // the setup starts two programs that both look: the first one does it. Windows frees it when the program ends.
+    let first = unsafe { CreateMutexW(None, false, w!("Local\\Akulav.FastApps.Service")) };
+    if first.is_err() || unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return;
+    }
+    registry::write_text(SUITE, ASKED, SINCE);
+    let _ = run(Job::Install);
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
@@ -106,4 +138,16 @@ fn wait(done: impl Fn(&State) -> bool) -> Result<(), String> {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     Err("The service did not answer in time.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_old_ones_are_replaced() {
+        let old = |version: &str| is_old(&Status { version: version.into(), ..Status::default() });
+        assert!(old("2.9.0") && old("1.12.3") && old("?"), "one that can't say its version is old");
+        assert!(!old(SINCE) && !old(crate::VERSION) && !old("10.0.0"));
+    }
 }

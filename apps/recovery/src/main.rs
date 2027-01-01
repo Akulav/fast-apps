@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use fast_common::canvas::{Canvas, Image, Rect, inside};
-use fast_common::folders::{self, Ask, Folders, Step};
+use fast_common::folders::{self, Ask, Files, Folders, Step};
 use fast_common::page::{self, Spot};
 use fast_common::scroll::Wheel;
 use fast_common::shell::{self, Taskbar};
@@ -38,6 +38,8 @@ const KEY: &str = "Software\\Akulav\\Fast File Recovery";
 const NOTICE: usize = 1;
 const LIST: usize = 2;
 const IMAGES: dialog::Kinds<'static> = &[("Disk images", "*.img;*.dd;*.raw;*.bin;*.iso;*.vhd"), ("All files", "*.*")];
+const IMAGE: &[&str] = &["img", "dd", "raw", "bin", "iso", "vhd"];
+const SEARCH: &[&str] = &["ffrscan"];
 const SEARCHES: dialog::Kinds<'static> = &[("Saved searches", "*.ffrscan")];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -132,7 +134,8 @@ struct Card {
 type Context<'a> = &'a Cx<Message>;
 
 struct Recovery {
-    folders: Folders<Shared>,
+    /// Where the files of this search go, or without one: which file to open.
+    folders: Folders<Option<Shared>>,
     screen: Screen,
     section: Option<Section>,
     /// None until they were read.
@@ -434,8 +437,16 @@ impl Recovery {
             // it could be made on the disk that is searched
             create: false,
             before: Vec::new(),
+            files: None,
         };
-        self.folders.ask(cx, Message::Folders, ask, session);
+        self.folders.ask(cx, Message::Folders, ask, Some(session));
+    }
+
+    fn chosen(&mut self, cx: Context, path: PathBuf, session: Option<Shared>) {
+        match session {
+            Some(session) => self.chose_where(cx, session, path),
+            None => Self::open(&cx.poster, path),
+        }
     }
 
     fn chose_where(&mut self, cx: Context, session: Shared, to: PathBuf) {
@@ -645,16 +656,14 @@ impl Recovery {
                 }
             }
             Hit::OpenImage | Hit::OpenSearch => {
-                let (title, kinds, start) = match hit {
-                    Hit::OpenImage => ("Open a disk image", IMAGES, None),
-                    _ => ("Open a saved search", SEARCHES, work::notes().filter(|n| n.exists())),
+                let (title, what, kinds, start) = match hit {
+                    Hit::OpenImage => ("Open a disk image", "disk images", IMAGE, None),
+                    _ => ("Open a saved search", "saved searches", SEARCH, work::notes().filter(|n| n.exists())),
                 };
-                let poster = cx.poster.clone();
-                cx.later(move |hwnd| {
-                    if let Some(path) = dialog::file(hwnd, title, start.as_deref(), kinds) {
-                        Self::open(&poster, path);
-                    }
-                });
+                let files = Some(Files { what, kinds, previews: false });
+                let ask = Ask { title, button: "Open", start, create: false, before: Vec::new(), files };
+                self.hot = None;
+                self.folders.ask(cx, Message::Folders, ask, None);
             }
             Hit::SaveSearch => self.save_search(cx),
             Hit::Part(part) => self.part = part,
@@ -957,7 +966,12 @@ impl Recovery {
                     self.look = Some((id, look, None));
                 }
             }
-            Message::Folders(message) => return self.folders.receive(message, cx, Message::Folders),
+            Message::Folders(message) => {
+                if let Step::Chosen(path, session) = self.folders.receive(message, cx, Message::Folders) {
+                    self.chosen(cx, path, session);
+                }
+                return;
+            }
             Message::To(_, Some(objection)) => self.say(
                 "Not there",
                 objection,
@@ -1011,7 +1025,7 @@ impl App for Recovery {
         let event = match self.folders.event(event, cx, Message::Folders) {
             Step::App(event) => event,
             Step::Taken => return,
-            Step::Chosen(to, session) => return self.chose_where(cx, session, to),
+            Step::Chosen(to, session) => return self.chosen(cx, to, session),
         };
         match event {
             Event::Key(key) => self.key(cx, key),

@@ -211,3 +211,28 @@ pub fn run() -> Res<()> {
     ];
     unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) }.map_err(said("Only Windows starts the service this way"))
 }
+
+#[cfg(test)]
+mod tests {
+    /// Whoever changes the service sees this fail, and decides: does the one that runs on everybody's PC have to be
+    /// replaced? Then `SINCE` becomes the version this is released with. In any case the number here is the new one.
+    #[test]
+    fn a_changed_service_gets_a_new_number() {
+        const KNOWN: u32 = 0x63c5_ee49;
+        let sources = [
+            include_str!("drives.rs"),
+            include_str!("index.rs"),
+            include_str!("indexer.rs"),
+            include_str!("ntfs.rs"),
+            include_str!("server.rs"),
+            include_str!("service.rs").split("#[cfg(test)]").next().unwrap(),
+            include_str!("walk.rs"),
+            include_str!("../../../crates/common/src/query.rs"),
+            include_str!("../../../crates/common/src/search.rs"),
+        ];
+        // how the lines end, and where they are broken, makes no difference
+        let letters = sources.iter().flat_map(|s| s.bytes()).filter(|b| !b.is_ascii_whitespace());
+        let now = letters.fold(0x811c_9dc5u32, |all, b| (all ^ b as u32).wrapping_mul(0x0100_0193));
+        assert_eq!(now, KNOWN, "see service::SINCE in crates/common: {now:#x}");
+    }
+}

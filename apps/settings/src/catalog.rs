@@ -12,6 +12,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{GUID, HSTRING, Interface, Result, w};
 
+use crate::live::Live;
 use crate::own::{self, Own};
 
 /// What a click on it does.
@@ -19,6 +20,8 @@ use crate::own::{self, Own};
 pub enum Opens {
     /// Changed right here: its number in `own::ALL`.
     Own(usize),
+    /// Changed here too, and only on this PC like that.
+    Live(Live),
     /// A page of Windows' settings, and the setting on it.
     Page(String, String),
     /// Something in the Control Panel, by the name Windows has for it.
@@ -50,6 +53,10 @@ impl Entry {
         if let Opens::Own(at) = self.opens { own::ALL.get(at) } else { None }
     }
 
+    pub fn live(&self) -> Option<&Live> {
+        if let Opens::Live(live) = &self.opens { Some(live) } else { None }
+    }
+
     /// Is it a whole page or window, not one setting?
     pub fn whole(&self) -> bool {
         match &self.opens {
@@ -70,7 +77,7 @@ impl Entry {
             ways.into_iter().max().unwrap_or(0)
         })?;
         // what can be changed at once comes first, and a whole page before the parts of it
-        Some(sum + if self.own().is_some() { 20 } else { 3 * u32::from(self.whole()) })
+        Some(sum + if matches!(self.opens, Opens::Own(_) | Opens::Live(_)) { 20 } else { 3 * u32::from(self.whole()) })
     }
 }
 
@@ -79,7 +86,7 @@ pub fn open(opens: &Opens) -> bool {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         match opens {
-            Opens::Own(_) => Ok(()),
+            Opens::Own(_) | Opens::Live(_) => Ok(()),
             Opens::Page(page, target) => open_page(page, target),
             Opens::Panel(name) => open_panel(name),
             Opens::Tool(program, arguments) => return run(program, arguments),
@@ -142,6 +149,11 @@ fn run(program: &str, arguments: &str) -> bool {
 pub fn own() -> Vec<Entry> {
     let one = |(at, own): (usize, &Own)| Entry::new(own.name, own.group, own.words, Opens::Own(at));
     own::ALL.iter().enumerate().filter(|o| o.1.read().is_some()).map(one).collect()
+}
+
+pub fn live(all: &[Live]) -> Vec<Entry> {
+    let one = |l: &Live| Entry::new(&l.name, &l.head, &format!("{} {}", l.words, l.group), Opens::Live(l.clone()));
+    all.iter().map(one).collect()
 }
 
 pub const TOOLS: [&str; 4] =

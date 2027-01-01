@@ -456,10 +456,13 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
             self.reading(status)?;
         }
         if let State::Running(status) = state
-            && status.version != VERSION
+            && service::is_old(status)
             && !busy
         {
-            let detail = format!("The service is version {}, the apps are {VERSION}.", status.version);
+            let detail = format!(
+                "The service is version {}, and the apps need a newer one. Windows asks for your permission.",
+                status.version
+            );
             self.card_buttons("Update the service", &detail, &[b("Update", true, Job::Install)])?;
         }
         Ok(())

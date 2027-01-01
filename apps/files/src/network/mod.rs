@@ -411,6 +411,7 @@ impl Network {
             start: self.sharing.folder.clone(),
             create: true,
             before: Vec::new(),
+            files: None,
         };
         self.hot = None;
         self.folders.ask(cx, Message::Folders, ask, ());
@@ -590,7 +591,10 @@ impl Network {
                 }
             }
             Message::SignedIn(..) | Message::Connected(..) => return,
-            Message::Folders(message) => return self.folders.receive(message, cx, Message::Folders),
+            Message::Folders(message) => {
+                self.folders.receive(message, cx, Message::Folders);
+                return;
+            }
             Message::Letter(letter) => self.connecting.letter = letter,
             Message::Shared(result) => {
                 self.busy = false;

@@ -681,13 +681,13 @@ impl Menu {
     fn context_menu(&mut self, cx: Context, hit: Hit) {
         let (id, items) = match &hit {
             Hit::Program(id) | Hit::Documents(id) => {
-                let Some(p) = self.program(id) else { return };
+                if self.program(id).is_none() {
+                    return;
+                }
                 let at = self.pinned.iter().position(|q| q == id);
                 let words = if at.is_some() { "Unpin from Start" } else { "Pin to Start" };
                 let store = id.contains('!');
                 let mut items = vec![
-                    Item::info(p.name.replace('&', "&&")),
-                    Item::line(),
                     Item::new("Open", Choice::Open(false)).symbol("\u{E8A7}"),
                     Item::new("Run as administrator", Choice::Open(true)).symbol("\u{E7EF}").when(!store),
                     Item::new("Show its file", Choice::ShowFile).symbol("\u{E838}").when(!store),

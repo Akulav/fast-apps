@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 use fast_common::canvas::{Canvas, Image, Rect, inside};
+use fast_common::folders::{self, Ask, Files, Folders, Step};
 use fast_common::hive::{self, Error, Place, ROOTS, Tree, Value};
 use fast_common::page::{self, Spot};
 use fast_common::scroll::{Line, Wheel};
@@ -102,6 +103,7 @@ enum Command {
 }
 
 enum Message {
+    Folders(folders::Message),
     /// The keys in some keys, and with `Some` the one to show.
     Read {
         number: u64,
@@ -222,6 +224,7 @@ struct Explorer {
     hot: Option<Hit>,
     mouse: (f32, f32),
     icon: Option<Image>,
+    folders: Folders<()>,
     notice: Option<(String, bool)>,
     notice_area: Rect,
     elevated: bool,
@@ -299,6 +302,7 @@ impl Explorer {
             hot: None,
             mouse: (-1.0, -1.0),
             icon: canvas.icon(include_bytes!("../../../assets/icons/fast-registry.ico")),
+            folders: Folders::default(),
             notice: None,
             notice_area: canvas.notice_box(),
             elevated: shell::elevated(),
@@ -635,13 +639,16 @@ impl Explorer {
                 });
             }
             Command::Import => {
-                let poster = cx.poster.clone();
-                cx.later(move |hwnd| {
-                    let kinds = [("Registry file", "*.reg")];
-                    if let Some(file) = dialog::file(hwnd, "Read a registry file", None, &kinds) {
-                        poster.post(Message::ImportFrom(file));
-                    }
-                });
+                let ask = Ask {
+                    title: "Read a registry file",
+                    button: "Read",
+                    start: None,
+                    create: false,
+                    before: Vec::new(),
+                    files: Some(Files { what: "registry files", kinds: &["reg"], previews: false }),
+                };
+                self.hot = None;
+                self.folders.ask(cx, Message::Folders, ask, ());
             }
             Command::Again => self.again(cx),
             Command::AddFavourite => {
@@ -681,6 +688,11 @@ impl Explorer {
 
     fn receive(&mut self, cx: Context, message: Message) {
         match message {
+            Message::Folders(message) => {
+                if let Step::Chosen(file, ()) = self.folders.receive(message, cx, Message::Folders) {
+                    self.receive(cx, Message::ImportFrom(file));
+                }
+            }
             Message::Read { number, keys, open } => {
                 if number != self.number && open.is_some() {
                     return;
@@ -1229,13 +1241,18 @@ impl App for Explorer {
     fn draw(&mut self, c: &Canvas) -> Result<()> {
         self.notice_area = c.notice_box();
         self.paint(c)?;
-        match &self.notice {
-            Some((words, _)) => c.notice(words),
-            None => Ok(()),
+        if let Some((words, _)) = &self.notice {
+            c.notice(words)?;
         }
+        self.folders.draw(c)
     }
 
     fn event(&mut self, event: Event<Message>, cx: &Cx<Message>) {
+        let event = match self.folders.event(event, cx, Message::Folders) {
+            Step::App(event) => event,
+            Step::Taken => return,
+            Step::Chosen(file, ()) => return self.receive(cx, Message::ImportFrom(file)),
+        };
         match event {
             Event::Message(message) => self.receive(cx, message),
             Event::Key(key) => self.key(cx, key),

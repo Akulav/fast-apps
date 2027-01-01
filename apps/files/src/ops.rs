@@ -668,7 +668,7 @@ pub const TO_SHARE: &str = "";
 /// As in Explorer: on the same drive files are moved, to another one copied; Ctrl copies, Shift moves.
 fn copies(files: &[PathBuf], to: &Path, keys: MODIFIERKEYS_FLAGS) -> bool {
     // nothing leaves an archive, or the disk for an archive, by being dragged
-    if to == Path::new(TO_SHARE) || archive::is_inside(to) || files.first().is_some_and(|f| archive::is_inside(f)) {
+    if to == Path::new(TO_SHARE) || archive::is_inside(to) || files.first().is_some_and(|f| archive::is_entry(f)) {
         return true;
     }
     if keys.contains(MK_CONTROL) || keys.contains(MK_SHIFT) {

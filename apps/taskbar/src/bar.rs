@@ -4,8 +4,10 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::process::Command as Run;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use fast_common::canvas::{Align, CONTROL, Canvas, Image, Rect, inset, rect};
 use fast_common::page::{self, Spot};
@@ -24,11 +26,16 @@ use crate::drag::Ghost;
 use crate::kept::{self, Kept, Now};
 use crate::pins::{self, Pin};
 use crate::status::{self, Network};
+use crate::usage::{self, Usage};
 use crate::watch::{self, Program, State, Win};
-use crate::{KEY, end, flyout, own, tip, tray};
+use crate::{KEY, end, flyout, own, panels, tip, tray};
 
 /// The bars that want to hear what the watcher sees, and what it saw last, for a bar that comes later.
 static BARS: LazyLock<Mutex<(Vec<Poster<Message>>, State)>> = LazyLock::new(Default::default);
+/// The bar on the main screen: Windows' own taskbar there knows the icons of other programs, for every bar.
+static FIRST: AtomicIsize = AtomicIsize::new(0);
+/// When Windows was last asked which of them there are.
+static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
 const TIME: usize = 1;
 const TIP: usize = 2;
 /// An app's button, at 96 dpi, and how narrow it may get.
@@ -53,6 +60,7 @@ enum Hit {
     Peek,
     /// One of the icons next to the arrow.
     Kept(usize),
+    Usage,
     Language,
     Status,
     Volume,
@@ -89,6 +97,8 @@ pub enum Do {
     /// The program is ended without being asked.
     End(Vec<isize>, String),
     Tasks,
+    /// The small numbers on the right, or no longer.
+    Usage,
     Settings,
     Own,
 }
@@ -107,6 +117,9 @@ pub enum Message {
     Keep(String, i32),
     Beside(Vec<Kept>, Now),
     Running(Now),
+    Usage(Option<Usage>),
+    /// The buttons were put into another order on one of the bars.
+    Order(Vec<String>),
     /// Icons for the menus.
     Small(Vec<(Arc<str>, Pixels)>),
     /// Something went wrong.
@@ -154,15 +167,16 @@ struct Bar {
     drag: Option<Drag>,
     /// Where the app that is dragged would be dropped.
     to: usize,
-    /// Icons of other programs that stay here, and how they look.
+    /// Icons of other programs that stay here, whether or not these run.
+    kept: Vec<Kept>,
+    /// Those whose programs run, and how they look. Only they are shown.
     beside: Vec<Kept>,
     looks: Vec<Option<(Image, f32)>>,
     /// The programs that run, for those icons.
     running: HashSet<String>,
     /// Is an icon behind the arrow? There is no arrow otherwise.
     behind: bool,
-    /// Windows is being asked for that.
-    asking: bool,
+    usage: Option<Usage>,
     /// An icon is held over the bar here.
     coming: Option<f32>,
     /// Where those icons end on the right.
@@ -205,6 +219,21 @@ fn in_order(mut shown: Vec<Shown>, order: &[String]) -> Vec<Shown> {
         shown.insert(like.map_or(shown.len(), |l| l + 1), app);
     }
     shown
+}
+
+/// Every few seconds, for all bars at once: which programs run, and if an icon is behind the arrow.
+fn look_beside() {
+    let mut asked = ASKED.lock().unwrap();
+    if asked.is_some_and(|a| a.elapsed() < Duration::from_millis(4500)) {
+        return;
+    }
+    *asked = Some(Instant::now());
+    std::thread::spawn(|| {
+        let now = kept::now();
+        for bar in BARS.lock().unwrap().0.iter() {
+            bar.post(Message::Running(now.clone()));
+        }
+    });
 }
 
 fn load_beside() -> Message {
@@ -281,19 +310,21 @@ impl Bar {
             order: Vec::new(),
             drag: None,
             to: 0,
+            kept: Vec::new(),
             beside: Vec::new(),
             looks: Vec::new(),
             running: HashSet::new(),
             behind: false,
-            asking: false,
+            usage: None,
             coming: None,
             beside_end: 0.0,
             small: HashMap::new(),
             asked: HashSet::new(),
         };
         if at == 0 {
-            cx.poster.run(load_beside);
+            FIRST.store(cx.hwnd.0 as isize, Relaxed);
         }
+        cx.poster.run(load_beside);
         cx.timer(TIME, 1000);
         cx.poster.run(load_pins);
         let mut bars = BARS.lock().unwrap();
@@ -302,10 +333,16 @@ impl Bar {
         bar
     }
 
-    /// The windows this bar shows: the first one has all of them, the others those of their screen.
+    /// The windows this bar shows: unless the user wants it otherwise, the first one has all of them, the others those of
+    /// their screen.
     fn arrange(&mut self, cx: Context) {
         let screen = self.state.own.get(self.at).map(|o| o.screen);
-        let mine = |w: &&Win| self.at == 0 || Some(w.screen) == screen;
+        let all = match settings::TASKBAR_SCREENS.value() {
+            1 => true,
+            2 => self.state.own.len() < 2,
+            _ => self.at == 0,
+        };
+        let mine = |w: &&Win| all || Some(w.screen) == screen;
         let mut shown: Vec<Shown> = Vec::new();
         for pin in &self.pins {
             let icon = pin.place.as_str().into();
@@ -445,20 +482,31 @@ impl Bar {
                 let at = self.beside_slot((x - self.placed.map_or(0, |p| p.left)) as f32, self.beside.len());
                 let mut ids: Vec<String> = self.beside.iter().map(|k| k.id.clone()).collect();
                 ids.insert(at, id);
-                self.keep(cx, ids);
+                self.keep(ids);
             }
             Message::Beside(beside, running) => {
                 self.looks.clear();
-                (self.beside, self.running, self.behind) = (beside, running.running, running.behind);
+                (self.kept, self.running, self.behind) = (beside, running.running, running.behind);
+                self.beside = self.running_ones();
             }
             Message::Running(Now { running, behind }) => {
-                self.asking = false;
-                let dim = |s: &Self, r| s.beside.iter().map(|k| k.runs(r)).collect::<Vec<_>>();
-                let same = dim(self, &running) == dim(self, &self.running) && behind == self.behind;
-                (self.running, self.behind) = (running, behind);
-                if same {
+                self.running = running;
+                let beside = self.running_ones();
+                if beside == self.beside && behind == self.behind {
                     return;
                 }
+                self.looks.clear();
+                (self.beside, self.behind) = (beside, behind);
+            }
+            Message::Usage(usage) => {
+                if usage == self.usage {
+                    return;
+                }
+                self.usage = usage;
+            }
+            Message::Order(order) => {
+                self.order = order;
+                self.arrange(cx);
             }
             Message::Chose(Some(what)) => self.carry_out(cx, what),
             Message::Chose(None) => {
@@ -487,15 +535,28 @@ impl Bar {
         });
     }
 
+    /// An icon goes when its program does, and has its place again when that is back.
+    fn running_ones(&self) -> Vec<Kept> {
+        self.kept.iter().filter(|k| k.runs(&self.running)).cloned().collect()
+    }
+
     /// Other icons of other programs stay on the bar, or in another order.
-    fn keep(&mut self, cx: Context, ids: Vec<String>) {
+    fn keep(&mut self, ids: Vec<String>) {
+        // those that can't be seen now keep their places
+        let all: Vec<String> = self.kept.iter().map(|k| k.id.clone()).collect();
+        let seen: Vec<&String> = self.beside.iter().map(|k| &k.id).collect();
+        let ids = kept::merged(&all, &seen, ids);
         // in the right order at once; what is new needs a moment
         self.looks.clear();
         self.beside.retain(|k| ids.contains(&k.id));
         self.beside.sort_by_key(|k| ids.iter().position(|i| *i == k.id));
-        cx.poster.run(move || {
+        // every bar has them
+        std::thread::spawn(move || {
             kept::save(&ids);
-            load_beside()
+            let (beside, now) = (kept::load(), kept::now());
+            for bar in BARS.lock().unwrap().0.iter() {
+                bar.post(Message::Beside(beside.clone(), now.clone()));
+            }
         });
     }
 
@@ -514,6 +575,11 @@ impl Bar {
         let app = self.shown.remove(from);
         self.shown.insert(to, app);
         self.order = self.shown.iter().map(|s| s.key.clone()).collect();
+        for (at, bar) in BARS.lock().unwrap().0.iter().enumerate() {
+            if at != self.at {
+                bar.post(Message::Order(self.order.clone()));
+            }
+        }
         let mut pins: Vec<Pin> = Vec::new();
         for pin in self.shown.iter().filter_map(|s| s.pin.as_ref()) {
             if !pins.contains(pin) {
@@ -568,7 +634,7 @@ impl Bar {
             if !drag.out {
                 ids.insert(self.beside_slot(x, ids.len()), drag.key);
             }
-            self.keep(cx, ids);
+            self.keep(ids);
         }
     }
 
@@ -582,13 +648,9 @@ impl Bar {
 
     fn kept_clicked(&self, cx: Context, at: usize, right: bool) {
         let Some(kept) = self.beside.get(at) else { return };
-        let (program, name, poster) =
-            (kept.program.to_string_lossy().into_owned(), kept.name.clone(), cx.poster.clone());
-        if !kept.runs(&self.running) && !right {
-            return open(program, false);
-        }
+        let (name, poster) = (kept.name.clone(), cx.poster.clone());
         cx.later(tip::hide);
-        tray::click_kept(cx.hwnd.0 as isize, kept.id.clone(), right, move || {
+        tray::click_kept(FIRST.load(Relaxed), kept.id.clone(), right, move || {
             poster.post(Message::Words(format!("{name} has no icon there now. It may not be running.")));
         });
     }
@@ -618,6 +680,7 @@ impl Bar {
                     }
                 });
             }
+            Do::Usage => settings::TASKBAR_USAGE.set(!settings::TASKBAR_USAGE.on() as u32),
             Do::Tasks => {
                 if !apps::TASKS.start(None::<&str>) {
                     let _ = Run::new("taskmgr.exe").spawn();
@@ -677,14 +740,18 @@ impl Bar {
 
     fn app_menu(&self, cx: Context, at: usize) {
         let Some(app) = self.shown.get(at) else { return };
-        let mut items = vec![Item::info(app.name.replace('&', "&&")), Item::line()];
-        items.extend(app.windows.iter().take(MOST).map(|w| self.line_of(app, w)));
+        // the windows say which app it is, and without any the first line does
+        let mut items: Vec<Item<Do>> = app.windows.iter().take(MOST).map(|w| self.line_of(app, w)).collect();
         if !app.windows.is_empty() {
             items.push(Item::line());
         }
         let place = app.icon.to_string();
-        let words = if app.windows.is_empty() { "Open" } else { "Open another one" };
-        items.push(Item::new(words, Do::Open(place.clone(), false)).symbol("\u{E8A7}").when(!place.is_empty()));
+        let (words, picture) = match app.windows[..] {
+            [] => (format!("Open {}", app.name.replace('&', "&&")), self.small.get(&app.icon).cloned()),
+            _ => ("Open another one".into(), None),
+        };
+        let open = Item::new(words, Do::Open(place.clone(), false)).symbol("\u{E8A7}").picture(picture);
+        items.push(open.when(!place.is_empty()));
         if !place.starts_with(pins::APPS) {
             let administrator = Item::new("Run as administrator", Do::Open(place.clone(), true));
             items.push(administrator.symbol("\u{EA18}").when(!place.is_empty()));
@@ -715,6 +782,7 @@ impl Bar {
         let items = vec![
             Item::new("Task manager", Do::Tasks).symbol("\u{E9D9}"),
             Item::new("Windows’ own taskbar for a moment", Do::Own).symbol("\u{E70E}"),
+            Item::new("Show how busy the PC is", Do::Usage).symbol("\u{E9D2}").marked(settings::TASKBAR_USAGE.on()),
             Item::line(),
             Item::new("Settings", Do::Settings).symbol("\u{E713}"),
         ];
@@ -772,14 +840,24 @@ impl Bar {
             Hit::Peek => {
                 let poster = cx.poster.clone();
                 let here = self.beside.iter().map(|k| k.id.clone()).collect();
-                tray::open(cx.hwnd.0 as isize, here, move |icons, chosen| {
+                tray::open(FIRST.load(Relaxed), here, move |icons, chosen| {
                     poster.post(Message::Icons(icons, chosen));
                 });
             }
+            Hit::Usage => self.carry_out(cx, Do::Tasks),
             Hit::Language => press(&[VK_LWIN, VK_SPACE]),
-            Hit::Status | Hit::Volume => press(&[VK_LWIN, VK_A]),
-            Hit::Clock => press(&[VK_LWIN, VK_N]),
+            Hit::Status | Hit::Volume => self.panel(VK_A),
+            Hit::Clock => self.panel(VK_N),
             Hit::Desktop => press(&[VK_LWIN, VK_D]),
+        }
+    }
+
+    /// One of Windows' panels, on the screen of this bar.
+    fn panel(&self, key: VIRTUAL_KEY) {
+        let front = unsafe { GetForegroundWindow() }.0 as isize;
+        press(&[VK_LWIN, key]);
+        if let Some(place) = self.placed.filter(|_| self.state.own.len() > 1) {
+            panels::bring(front, place);
         }
     }
 
@@ -816,10 +894,8 @@ impl Bar {
                 }
             }
             Hit::Peek => "Icons of other programs".into(),
-            Hit::Kept(at) => self.beside.get(at).map_or(String::new(), |k| match k.runs(&self.running) {
-                true => k.name.clone(),
-                false => format!("{} is not running", k.name),
-            }),
+            Hit::Kept(at) => self.beside.get(at).map_or(String::new(), |k| k.name.clone()),
+            Hit::Usage => self.usage.map_or(String::new(), |u| u.words()),
             Hit::Language => "Language of the keyboard".into(),
             Hit::Desktop => "Desktop".into(),
             Hit::Start | Hit::More => String::new(),
@@ -900,15 +976,33 @@ impl Bar {
             right = next;
         }
         self.beside_end = right;
-        if self.at == 0 {
-            right = self.beside(c, right);
-            if self.behind {
-                let (area, next) = self.item(c, right, 26.0, Hit::Peek);
-                c.symbol("\u{E70E}", area, 10.0, t.dim)?;
-                right = next;
-            }
+        right = self.beside(c, right);
+        if self.behind {
+            let (area, next) = self.item(c, right, 26.0, Hit::Peek);
+            c.symbol("\u{E70E}", area, 10.0, t.dim)?;
+            right = next;
+        }
+        if let Some(usage) = self.usage {
+            right = self.usage_cells(c, right, usage)?;
         }
         Ok(right)
+    }
+
+    /// Small and pale: there to be looked at, not to be seen.
+    fn usage_cells(&mut self, c: &Canvas, right: f32, usage: Usage) -> Result<f32> {
+        const CELL: f32 = 34.0;
+        let (d, t) = (c.dpi, c.theme);
+        let cells = usage.cells();
+        let (area, next) = self.item(c, right - 4.0 * d, cells.len() as f32 * CELL + 6.0, Hit::Usage);
+        let middle = (area.top + area.bottom) / 2.0;
+        for (at, (name, part)) in cells.into_iter().enumerate() {
+            let left = area.left + (3.0 + at as f32 * CELL) * d;
+            let line = |top: f32, high: f32| rect(left, middle + top * d, left + CELL * d, middle + (top + high) * d);
+            let ink = if part >= 90 { t.bad } else { t.dim };
+            c.line_in(name, line(-14.0, 12.0), 8.5, false, Align::Centre, t.dim)?;
+            c.line_in(&format!("{part}%"), line(-3.0, 16.0), 11.0, false, Align::Centre, ink)?;
+        }
+        Ok(next)
     }
 
     /// The icons of other programs that stay here, with room for the one that is held over them.
@@ -943,9 +1037,8 @@ impl Bar {
                 * d
                 * (1.0 + 0.06 * hot - 0.14 * held)
                 * (0.6 + 0.4 * c.arrives(id("beside new", &kept.id), self.seconds == 0));
-            let shown = 0.4 + 0.6 * c.fade_of(id("beside runs", &kept.id), kept.runs(&self.running));
             match &self.looks[at] {
-                Some(look) => flyout::draw_icon(c, look, middle, half, shown),
+                Some(look) => flyout::draw_icon(c, look, middle, half, 1.0),
                 None => drop(c.symbol("\u{ECAA}", area, 15.0, c.theme.text)),
             }
             self.spots.push((cell(to), hit));
@@ -1221,9 +1314,13 @@ impl App for Bar {
                 if self.seconds == 10 {
                     cx.later(|_| window::rest());
                 }
-                if self.at == 0 && self.seconds.is_multiple_of(5) && self.placed.is_some() && !self.asking {
-                    self.asking = true;
-                    cx.poster.run(|| Message::Running(kept::now()));
+                if self.placed.is_some() {
+                    look_beside();
+                    usage::look(|usage| {
+                        for bar in BARS.lock().unwrap().0.iter() {
+                            bar.post(Message::Usage(usage));
+                        }
+                    });
                 }
             }
             Event::Settings => {

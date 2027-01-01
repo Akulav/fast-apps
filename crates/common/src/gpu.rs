@@ -152,13 +152,26 @@ fn adapters() -> Vec<Adapter> {
     found
 }
 
-impl Gpus {
-    pub fn new() -> Self {
+impl Default for Gpus {
+    fn default() -> Self {
         Gpus { adapters: adapters(), asked: Instant::now(), listed: Instant::now() }
+    }
+}
+
+impl Gpus {
+    /// How busy the busiest card was since the last time, in percent, and nothing else: that is asked again and again.
+    pub fn busiest(&mut self) -> Option<f32> {
+        self.look(false);
+        self.adapters.iter().map(|a| a.gpu.load).reduce(f32::max)
     }
 
     /// How the cards are now, and what they did since the last time.
     pub fn measure(&mut self) -> Vec<Gpu> {
+        self.look(true);
+        self.adapters.iter().map(|a| a.gpu.clone()).collect()
+    }
+
+    fn look(&mut self, all: bool) {
         let time = self.asked.elapsed().as_nanos() as f32 / 100.0;
         self.asked = Instant::now();
         let mut gone = false;
@@ -175,6 +188,9 @@ impl Gpus {
             }
             gone |= answers == 0 && !a.nodes.is_empty();
             a.gpu.load = kinds.iter().copied().fold(0.0, f32::max);
+            if !all {
+                continue;
+            }
             a.gpu.engines = a.kinds.iter().cloned().zip(kinds).collect();
             (a.gpu.memory, a.gpu.shared) = (0, 0);
             for (number, shared) in a.segments.iter().enumerate() {
@@ -189,9 +205,8 @@ impl Gpus {
         }
         // a new driver gives the cards new numbers, and some cards can be pulled out
         if gone && self.listed.elapsed() > Duration::from_secs(5) {
-            *self = Gpus::new();
+            *self = Gpus::default();
         }
-        self.adapters.iter().map(|a| a.gpu.clone()).collect()
     }
 
     /// What a process does on all cards. None if it does nothing there, or Windows doesn't let us ask.

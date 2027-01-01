@@ -7,6 +7,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::Power::*;
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, REG_DWORD};
 use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{GUID, HSTRING};
@@ -52,10 +53,14 @@ const WINDOWS: &str = "Windows on the screen";
 const POWER: &str = "Power";
 const GAMES: &str = "Games";
 const SYSTEM: &str = "System";
+const PRIVACY: &str = "Privacy";
+const SEE: &str = "Easier to see";
+const HEAR: &str = "Easier to hear and to press";
 
 const THEME: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 const RECENT: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer";
+const CONTENT: &str = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
 const OLD_MENU: &str = r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}";
 
 const AGAIN: &str = "after signing in again";
@@ -709,6 +714,197 @@ pub static ALL: &[Own] = &[
             Machine(r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation", "RealTimeIsUniversal", 0),
         ),
     ),
+    own(
+        PRIVACY,
+        "ad-number",
+        "A number for advertisements",
+        "advertising id personalised ads tracking",
+        ON,
+        User(r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 1),
+    ),
+    own(
+        PRIVACY,
+        "language-list",
+        "Websites see your languages",
+        "language list accept locally relevant content",
+        NOT,
+        User(r"Control Panel\International\User Profile", "HttpAcceptLanguageOptOut", 0),
+    ),
+    own(
+        PRIVACY,
+        "start-tracking",
+        "Windows remembers which programs you start",
+        "track app launches most used search",
+        ON,
+        User(ADVANCED, "Start_TrackProgs", 1),
+    ),
+    own(
+        PRIVACY,
+        "settings-suggestions",
+        "Suggestions in Windows’ settings",
+        "ads suggested content tips",
+        ON,
+        User(CONTENT, "SubscribedContent-338393Enabled", 1),
+    ),
+    own(
+        PRIVACY,
+        "tailored",
+        "Tips that use your diagnostic data",
+        "tailored experiences personalised offers",
+        ON,
+        User(r"Software\Microsoft\Windows\CurrentVersion\Privacy", "TailoredExperiencesWithDiagnosticDataEnabled", 1),
+    ),
+    own(
+        PRIVACY,
+        "typing-data",
+        "Microsoft learns how you write",
+        "inking typing personalization diagnostics",
+        ON,
+        User(r"Software\Microsoft\Input\TIPC", "Enabled", 0),
+    ),
+    own(
+        PRIVACY,
+        "speech-online",
+        "Speech is understood online",
+        "voice speech recognition microphone cloud",
+        ON,
+        User(r"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", "HasAccepted", 0),
+    ),
+    own(
+        PRIVACY,
+        "web-search",
+        "Results from the internet in Windows’ search",
+        "bing web search start menu",
+        ON,
+        User(r"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled", 1),
+    ),
+    noted(
+        AGAIN,
+        own(
+            SEE,
+            "text-size",
+            "Size of texts",
+            "larger text scale font bigger accessibility",
+            Pick(&[
+                (100, "As usual"),
+                (110, "110 %"),
+                (120, "120 %"),
+                (130, "130 %"),
+                (150, "150 %"),
+                (175, "175 %"),
+                (200, "200 %"),
+                (225, "225 %"),
+            ]),
+            User(r"Software\Microsoft\Accessibility", "TextScaleFactor", 100),
+        ),
+    ),
+    noted(
+        AGAIN,
+        own(
+            SEE,
+            "colour-filter",
+            "Colour filter",
+            "color blind filter greyscale invert accessibility",
+            ON,
+            User(r"Software\Microsoft\ColorFiltering", "Active", 0),
+        ),
+    ),
+    noted(
+        AGAIN,
+        own(
+            SEE,
+            "colour-filter-kind",
+            "What the colour filter does",
+            "color blind greyscale invert deuteranopia protanopia tritanopia",
+            Pick(&[
+                (0, "Only greys"),
+                (1, "Turned around"),
+                (2, "Greys, turned around"),
+                (3, "For weak green"),
+                (4, "For weak red"),
+                (5, "For weak blue and yellow"),
+            ]),
+            User(r"Software\Microsoft\ColorFiltering", "FilterType", 0),
+        ),
+    ),
+    own(
+        SEE,
+        "cursor-width",
+        "Width of the line where you write",
+        "text cursor caret thickness accessibility",
+        Pick(&[(1, "As usual"), (2, "2"), (3, "3"), (5, "5"), (10, "10"), (20, "20")]),
+        Code(|| spi(SPI_GETCARETWIDTH), |v| spi_pointer(SPI_SETCARETWIDTH, v)),
+    ),
+    own(
+        SEE,
+        "message-time",
+        "How long notifications stay",
+        "toast duration seconds dismiss accessibility",
+        Pick(&[
+            (5, "5 seconds"),
+            (7, "7 seconds"),
+            (15, "15 seconds"),
+            (30, "30 seconds"),
+            (60, "1 minute"),
+            (300, "5 minutes"),
+        ]),
+        Code(|| spi(SPI_GETMESSAGEDURATION), |v| spi_pointer(SPI_SETMESSAGEDURATION, v)),
+    ),
+    own(
+        SEE,
+        "scroll-bars",
+        "Scroll bars stay as wide as they are",
+        "always show scrollbars hide dynamic accessibility",
+        NOT,
+        User(r"Control Panel\Accessibility", "DynamicScrollbars", 1),
+    ),
+    own(
+        HEAR,
+        "one-ear",
+        "The same sound in both ears",
+        "mono audio stereo hearing accessibility",
+        ON,
+        User(r"Software\Microsoft\Multimedia\Audio", "AccessibilityMonoMixState", 0),
+    ),
+    own(
+        HEAR,
+        "flash",
+        "Flash when Windows makes a sound",
+        "visual alert sound sentry deaf hearing accessibility",
+        ON,
+        Code(|| spi(SPI_GETSHOWSOUNDS), |v| spi_number(SPI_SETSHOWSOUNDS, v)),
+    ),
+    own(
+        HEAR,
+        "click-lock",
+        "Drag without holding the button",
+        "clicklock mouse hold accessibility",
+        ON,
+        Code(|| spi(SPI_GETMOUSECLICKLOCK), |v| spi_pointer(SPI_SETMOUSECLICKLOCK, v)),
+    ),
+    own(
+        HEAR,
+        "double-click",
+        "Time for a double click",
+        "mouse double click speed slower faster",
+        Pick(&[(250, "Short"), (400, "A little shorter"), (500, "As usual"), (700, "Longer"), (900, "Longest")]),
+        Code(|| Some(unsafe { GetDoubleClickTime() }), |v| spi_number(SPI_SETDOUBLECLICKTIME, v)),
+    ),
+    own(
+        HEAR,
+        "key-sound",
+        "A sound for Caps Lock, Num Lock and Scroll Lock",
+        "toggle keys beep accessibility",
+        ON,
+        Code(
+            || toggle_keys().map(|k| (k.dwFlags & 1 != 0) as u32),
+            |on| {
+                let Some(mut keys) = toggle_keys() else { return false };
+                keys.dwFlags = keys.dwFlags & !1 | on;
+                set(SPI_SETTOGGLEKEYS, size_of::<TOGGLEKEYS>() as u32, (&raw mut keys).cast())
+            },
+        ),
+    ),
 ];
 
 const GRAPHICS: &str = r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers";
@@ -828,6 +1024,14 @@ fn sticky() -> Option<STICKYKEYS> {
     let mut keys = STICKYKEYS { cbSize: size, ..Default::default() };
     let none = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
     unsafe { SystemParametersInfoW(SPI_GETSTICKYKEYS, size, Some((&raw mut keys).cast()), none) }.ok()?;
+    Some(keys)
+}
+
+fn toggle_keys() -> Option<TOGGLEKEYS> {
+    let size = size_of::<TOGGLEKEYS>() as u32;
+    let mut keys = TOGGLEKEYS { cbSize: size, ..Default::default() };
+    let none = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
+    unsafe { SystemParametersInfoW(SPI_GETTOGGLEKEYS, size, Some((&raw mut keys).cast()), none) }.ok()?;
     Some(keys)
 }
 

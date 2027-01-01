@@ -52,6 +52,20 @@ pub fn save(ids: &[String]) {
     registry::write_text(KEY, VALUE, &ids.join("\n"));
 }
 
+/// The order of all of them, after those that are `seen` were put into the order `now`. One that can't be seen stays
+/// behind the one it was behind.
+pub fn merged(all: &[String], seen: &[&String], now: Vec<String>) -> Vec<String> {
+    let mut ids = now;
+    for (at, id) in all.iter().enumerate() {
+        if seen.contains(&id) || ids.contains(id) {
+            continue;
+        }
+        let before = all[..at].iter().rev().find_map(|b| ids.iter().position(|i| i == b));
+        ids.insert(before.map_or(0, |b| b + 1), id.clone());
+    }
+    ids
+}
+
 /// Windows writes its own folders as a number: `{6D809377-…}\App\app.exe`.
 fn whole(path: &str) -> PathBuf {
     let whole = path.strip_prefix('{').and_then(|p| p.split_once("}\\")).and_then(|(id, rest)| {
@@ -76,7 +90,7 @@ pub fn load() -> Vec<Kept> {
 }
 
 /// What runs now.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Now {
     /// The files of all programs, in small letters.
     pub running: HashSet<String>,
@@ -233,6 +247,22 @@ mod tests {
         assert_eq!(parse("12\n34\n12\n\nx\\..\\y\n-5\n7"), ["12", "34", "7"]);
         assert_eq!(parse(&(0..99).map(|i| format!("{i}\n")).collect::<String>()).len(), MOST);
         assert!(parse("").is_empty());
+    }
+
+    #[test]
+    fn places_of_those_that_are_closed() {
+        let list = |text: &str| text.chars().map(String::from).collect::<Vec<_>>();
+        let all = list("abcde");
+        let change = |seen: &str, now: &str| {
+            let seen = list(seen);
+            merged(&all, &seen.iter().collect::<Vec<_>>(), list(now)).concat()
+        };
+        assert_eq!(change("ace", "ace"), "abcde");
+        assert_eq!(change("ace", "eac"), "eabcd", "b and d stay behind a and c");
+        assert_eq!(change("ace", "ae"), "abde", "c was taken away");
+        assert_eq!(change("ace", "acxe"), "abcdxe", "x is new");
+        assert_eq!(change("ace", "acbe"), "acdbe", "b came back just now");
+        assert_eq!(change("", ""), "abcde");
     }
 
     #[test]

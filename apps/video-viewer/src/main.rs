@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use fast_common::canvas::{Align, CONTROL, Canvas, Image, Rect, inside, rect};
+use fast_common::folders::{self, Ask, Files, Folders, Step};
 use fast_common::page::{self, Page, Spot, TabItem};
 use fast_common::theme::Choice;
 use fast_common::window::{self, App, BUTTONS, Button, Buttons, Cx, Event, Item, Key, NAME, Options, TITLE};
-use fast_common::{apps, dialog, registry, settings, shell, update};
+use fast_common::{apps, registry, settings, shell, update};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER;
@@ -90,6 +91,7 @@ enum Hit {
 }
 
 enum Message {
+    Folders(folders::Message),
     News(u32, News),
     Open(PathBuf),
     Files(PathBuf, Vec<PathBuf>),
@@ -110,6 +112,7 @@ enum Stage {
 }
 
 struct Viewer {
+    folders: Folders<()>,
     device: ID3D11Device,
     player: Option<Player>,
     /// News about an older file are not wanted anymore.
@@ -180,16 +183,12 @@ fn clock(seconds: f64) -> String {
     }
 }
 
-fn choose(hwnd: HWND) -> Option<PathBuf> {
-    let videos = EXTENSIONS.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";");
-    dialog::file(hwnd, "Open a video", None, &[("Videos", &videos), ("All files", "*.*")])
-}
-
 impl Viewer {
     fn new(cx: Context, canvas: &Canvas, start: Option<PathBuf>, report: Option<Report>) -> Self {
         let device = unsafe { canvas.swapchain.GetDevice() }.expect("the window is drawn with it");
         let volume = registry::read_number(KEY, "Volume").unwrap_or(100).min(100) as f32 / 100.0;
         let mut viewer = Viewer {
+            folders: Folders::default(),
             device,
             player: None,
             number: 0,
@@ -403,13 +402,24 @@ impl Viewer {
         cx.redraw();
     }
 
-    fn ask(&self, cx: Context) {
-        let poster = cx.poster.clone();
-        cx.later(move |hwnd| {
-            if let Some(path) = choose(hwnd) {
-                poster.post(Message::Open(path));
-            }
-        });
+    fn ask(&mut self, cx: Context) {
+        self.play(false);
+        self.hot = None;
+        let here = self.path.as_ref().and_then(|p| p.parent());
+        let ask = Ask {
+            title: "Open a video",
+            button: "Open",
+            start: folders::start(here, KEY, "Videos"),
+            create: false,
+            before: Vec::new(),
+            files: Some(Files { what: "videos", kinds: EXTENSIONS, previews: true }),
+        };
+        self.folders.ask(cx, Message::Folders, ask, ());
+    }
+
+    fn chosen(&mut self, cx: Context, path: PathBuf) {
+        folders::keep(KEY, &path);
+        self.open(cx, path);
     }
 
     fn press(&mut self, cx: Context, hit: Hit) {
@@ -505,7 +515,11 @@ impl Viewer {
 
     /// The controls are there while something is to be done with them.
     fn controls(&self) -> bool {
-        self.stage != Stage::Open || !self.playing() || self.held.is_some() || self.moved.elapsed() < STAY
+        self.folders.is_open()
+            || self.stage != Stage::Open
+            || !self.playing()
+            || self.held.is_some()
+            || self.moved.elapsed() < STAY
     }
 
     fn point(&mut self, cx: Context) {
@@ -622,7 +636,15 @@ impl Viewer {
         match message {
             Message::News(number, news) if number == self.number => self.news(cx, news),
             Message::News(..) => {}
-            Message::Open(path) => self.open(cx, path),
+            Message::Open(path) => {
+                self.folders.close();
+                self.open(cx, path);
+            }
+            Message::Folders(message) => {
+                if let Step::Chosen(path, ()) = self.folders.receive(message, cx, Message::Folders) {
+                    self.chosen(cx, path);
+                }
+            }
             Message::Files(film, files) => {
                 if Some(&film) == self.path.as_ref() {
                     self.files = files;
@@ -983,10 +1005,15 @@ impl App for Viewer {
         if self.section.is_none() && (self.playing() || waits) {
             let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) }; // the next picture
         }
-        Ok(())
+        self.folders.draw(c)
     }
 
     fn event(&mut self, event: Event<Message>, cx: &Cx<Message>) {
+        let event = match self.folders.event(event, cx, Message::Folders) {
+            Step::App(event) => event,
+            Step::Taken => return,
+            Step::Chosen(path, ()) => return self.chosen(cx, path),
+        };
         match event {
             Event::Key(key) => self.key(cx, key),
             Event::Move(x, y) => {
@@ -1068,6 +1095,7 @@ impl App for Viewer {
 
     fn buttons(&self) -> Buttons {
         match self.section {
+            _ if self.folders.is_open() => Buttons::Clear,
             Some(_) => Buttons::Solid,
             None if self.controls() => Buttons::Clear,
             None => Buttons::Hidden,

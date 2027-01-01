@@ -1,5 +1,5 @@
 //! Fast Settings: every setting of Windows and everything about the PC, found as you type. `own.rs` has the settings that
-//! are changed right here, `catalog.rs` knows where all others are, and opens them. `gather.rs`, `devices.rs` and
+//! are changed right here and are the same on any PC, `live` those that depend on what this one has, `catalog.rs` knows where all others are, and opens them. `gather.rs`, `devices.rs` and
 //! `smbios.rs` find out about the PC, which only looks, and `facts.rs` is what they found. `find.rs` is the search in all
 //! of it. This file and `view.rs` are the window.
 #![windows_subsystem = "windows"]
@@ -9,6 +9,7 @@ mod devices;
 mod facts;
 mod find;
 mod gather;
+mod live;
 mod look;
 mod own;
 mod smbios;
@@ -17,6 +18,7 @@ mod view;
 use std::path::PathBuf;
 
 use fast_common::canvas::{Canvas, Image, Rect, inside};
+use fast_common::folders::{self, Ask, Files, Folders, Step};
 use fast_common::page::{self, Spot};
 use fast_common::scroll::Line;
 use fast_common::text::{Edited, Field};
@@ -29,15 +31,21 @@ use windows::core::Result;
 use catalog::{Entry, Opens};
 use facts::{Fact, Section};
 use find::{Care, Question};
+use live::{Live, Part};
 use own::Kind;
 
 const KEY: &str = "Software\\Akulav\\Fast Settings";
 const NOTICE: usize = 1;
+const KEEP: usize = 2;
+/// So many seconds a new picture on a screen has to be confirmed. Otherwise the old one comes back.
+const TRY: u32 = 15;
+/// More choices than that are searched, not picked from a menu.
+const MANY: usize = 24;
 
 /// What is shown in the middle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Page {
-    /// What is changed right here: one of `System::kinds`.
+    /// What is changed right here: one of `look::TOPICS_HERE`.
     Own(usize),
     /// The pages of Windows' settings app.
     Windows,
@@ -77,13 +85,19 @@ enum Hit {
     /// Copies the value of a line.
     Copy(usize),
     More,
+    /// In what lies over the page: the field, one of the choices, and the buttons.
+    Typing,
+    Choose(usize),
+    Save,
+    No,
+    Keep,
     Theme(Choice),
     Author,
     Project,
     Launcher,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Command {
     Value(usize),
     Whole(usize),
@@ -94,6 +108,8 @@ enum Command {
     Again,
     /// Sets one of `own::ALL` to a value.
     Set(usize, u32),
+    /// The same for one of `live`, by its id.
+    SetLive(String, String),
     Edit(VIRTUAL_KEY),
 }
 
@@ -103,6 +119,10 @@ enum Message {
     /// One of `own::ALL` was changed: its number, and if it is as wanted.
     /// What it was before comes last.
     Changed(usize, bool, Option<u32>),
+    Live(Part, Vec<Live>),
+    /// What it is called, its id, and what takes it back, or why it is as before.
+    LiveDone(String, String, std::result::Result<(String, String), String>),
+    Folders(folders::Message),
     Chose(Command),
     Told(String),
     SaveTo(PathBuf, bool),
@@ -113,6 +133,7 @@ enum Message {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Source {
     Own,
+    Live,
     Tools,
     Panel,
     Windows,
@@ -131,6 +152,31 @@ enum Row {
 
 type Context<'a> = &'a Cx<Message>;
 
+/// What lies over the page, and has to be answered first.
+enum Over {
+    /// Something is written, or chosen from a long list.
+    Ask {
+        live: Box<Live>,
+        field: Field,
+        /// How many of the choices are above what can be seen, and which one is marked.
+        scroll: usize,
+        marked: usize,
+        why: String,
+    },
+    /// Can the new picture be seen? So many seconds are left to say so.
+    Keep {
+        left: u32,
+        /// Was it written down for Ctrl+Z?
+        written: bool,
+    },
+}
+
+/// To what Ctrl+Z takes something back.
+enum Before {
+    Own(usize, u32),
+    Live(String, String),
+}
+
 /// A page of Windows' settings app.
 struct Group {
     name: String,
@@ -143,10 +189,12 @@ struct Group {
 struct System {
     facts: Vec<Fact>,
     /// For each source; None while it is looked for.
-    entries: [Option<Vec<Entry>>; 4],
+    entries: [Option<Vec<Entry>>; 5],
+    live: [Vec<Live>; Part::ALL.len()],
+    over: Option<Over>,
+    /// For a picture: what it is for.
+    folders: Folders<String>,
     pages: Vec<Group>,
-    /// The groups of what is changed right here.
-    kinds: Vec<String>,
     words: Field,
     page: Page,
     rows: Vec<Row>,
@@ -168,23 +216,26 @@ struct System {
     notice: Option<(String, bool)>,
     notice_area: Rect,
     /// What was changed since this window is open, and what each was before.
-    before: Vec<(usize, u32)>,
+    before: Vec<Before>,
     undoing: bool,
 }
 
 impl System {
     fn new(cx: Context, canvas: &Canvas, words: String) -> Self {
         cx.poster.run(|| Message::Facts(gather::all()));
+        Part::ALL.into_iter().for_each(|part| cx.poster.run(move || Message::Live(part, part.list())));
         cx.poster.run(|| Message::Entries(catalog::panel(), Source::Panel));
         cx.poster.run(|| Message::Entries(catalog::windows(), Source::Windows));
         cx.poster.run(|| Message::Update(update::soon()));
         let mut new = System {
+            live: Default::default(),
+            over: None,
+            folders: Folders::default(),
             facts: Vec::new(),
-            // these two are known at once
-            entries: [Some(catalog::own()), Some(catalog::tools()), None, None],
+            // some are known at once
+            entries: [Some(catalog::own()), None, Some(catalog::tools()), None, None],
             pages: Vec::new(),
             words: Field::new(&words),
-            kinds: Vec::new(),
             page: Page::Own(0),
             rows: Vec::new(),
             marked: None,
@@ -203,11 +254,6 @@ impl System {
             before: Vec::new(),
             undoing: false,
         };
-        for entry in new.entries[Source::Own as usize].iter().flatten() {
-            if new.kinds.last() != Some(&entry.place) {
-                new.kinds.push(entry.place.clone());
-            }
-        }
         new.fill();
         new
     }
@@ -246,10 +292,27 @@ impl System {
                     self.rows.push(Row::Fact(i));
                 }
             }
-            Page::Own(kind) => {
-                let Some(name) = self.kinds.get(kind) else { return };
-                let all = self.list(Source::Own).iter().enumerate().filter(|e| e.1.place == *name);
-                self.rows = all.map(|e| Row::Entry(Source::Own, e.0)).collect();
+            Page::Own(topic) => {
+                let Some(topic) = look::TOPICS_HERE.get(topic) else { return };
+                let (mut rows, mut last) = (Vec::new(), "");
+                for group in topic.groups {
+                    let own = self.list(Source::Own).iter().enumerate().filter(|e| e.1.place == *group);
+                    let live = self.list(Source::Live).iter().enumerate();
+                    let live = live.filter(|e| e.1.live().is_some_and(|l| l.group == *group));
+                    let all = own.map(|e| (Source::Own, e)).chain(live.map(|e| (Source::Live, e)));
+                    for (source, (at, entry)) in all {
+                        if last != entry.place {
+                            last = &entry.place;
+                            rows.push(Row::Head(entry.place.clone()));
+                        }
+                        rows.push(Row::Entry(source, at));
+                    }
+                }
+                // the page is called like that already
+                if rows.iter().filter(|r| matches!(r, Row::Head(_))).count() == 1 {
+                    rows.remove(0);
+                }
+                self.rows = rows;
             }
             Page::Panel => self.fill_by_place(Source::Panel),
             Page::Tools => self.fill_by_place(Source::Tools),
@@ -291,7 +354,7 @@ impl System {
         for care in [Care::Exact, Care::Typos, Care::Some] {
             let Some(question) = Question::new(&self.words.text(), care) else { break };
             let mut found: Vec<(u32, usize, Row)> = Vec::new();
-            for source in [Source::Own, Source::Tools, Source::Panel, Source::Windows] {
+            for source in [Source::Own, Source::Live, Source::Tools, Source::Panel, Source::Windows] {
                 let list = self.list(source).iter().enumerate();
                 found.extend(
                     list.filter_map(|(at, e)| Some((e.score(&question)?, e.name.len(), Row::Entry(source, at)))),
@@ -337,6 +400,9 @@ impl System {
             return;
         }
         let Some(entry) = self.entry(row) else { return };
+        if let Some(live) = entry.live().cloned() {
+            return self.act_live(cx, live);
+        }
         let (Opens::Own(at), Some(own)) = (&entry.opens, entry.own()) else {
             let (opens, name) = (entry.opens.clone(), entry.name.clone());
             return cx.poster.run(move || {
@@ -357,6 +423,117 @@ impl System {
                 self.menu(cx, all.iter().map(item).collect());
             }
         }
+    }
+
+    fn act_live(&mut self, cx: Context, live: Live) {
+        match &live.kind {
+            live::Kind::Switch(on) => {
+                self.chose(cx, Command::SetLive(live.id.clone(), if *on { "0" } else { "1" }.into()));
+            }
+            live::Kind::Pick(all, now) if all.len() <= MANY => {
+                let item = |(value, words): &(String, String)| {
+                    let item = Item::new(words.clone(), Command::SetLive(live.id.clone(), value.clone()));
+                    if now == value { item.symbol("\u{E73E}") } else { item }
+                };
+                self.menu(cx, all.iter().map(item).collect());
+            }
+            live::Kind::Picture(now) => {
+                let ask = Ask {
+                    title: "Which picture?",
+                    button: "Take",
+                    start: folders::start(Some(std::path::Path::new(now)).filter(|p| p.is_file()), KEY, "Pictures"),
+                    create: false,
+                    before: Vec::new(),
+                    files: Some(Files {
+                        what: "pictures",
+                        kinds: &["jpg", "jpeg", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"],
+                        previews: true,
+                    }),
+                };
+                self.hot = None;
+                self.folders.ask(cx, Message::Folders, ask, live.id);
+            }
+            kind => {
+                let (words, marked) = match kind {
+                    live::Kind::Pick(all, now) => (String::new(), all.iter().position(|a| a.0 == *now).unwrap_or(0)),
+                    _ => (live.value(), 0),
+                };
+                let mut field = Field::new(&words);
+                field.select_all();
+                let scroll = marked.saturating_sub(view::CHOICES / 2);
+                self.over = Some(Over::Ask { live: Box::new(live), field, scroll, marked, why: String::new() });
+                self.hot = None;
+            }
+        }
+    }
+
+    /// The choices of a long list that fit what is typed.
+    fn fitting(live: &Live, field: &Field) -> Vec<(String, String)> {
+        let live::Kind::Pick(all, _) = &live.kind else { return Vec::new() };
+        let words = field.text().to_lowercase();
+        let fits = |a: &&(String, String)| words.split_whitespace().all(|w| a.1.to_lowercase().contains(w));
+        all.iter().filter(fits).cloned().collect()
+    }
+
+    /// What is written or marked is taken.
+    fn save(&mut self, cx: Context) {
+        let Some(Over::Ask { live, field, marked, .. }) = &self.over else { return };
+        let value = match &live.kind {
+            live::Kind::Pick(..) => match Self::fitting(live, field).get(*marked) {
+                Some(one) => one.0.clone(),
+                None => return,
+            },
+            _ => field.text().trim().to_string(),
+        };
+        if value == live.value() {
+            self.over = None;
+            return cx.redraw();
+        }
+        let id = live.id.clone();
+        self.chose(cx, Command::SetLive(id, value));
+    }
+
+    /// The key is for what lies over the page.
+    fn key_over(&mut self, cx: Context, key: Key) {
+        match &mut self.over {
+            Some(Over::Keep { .. }) => match key.code {
+                VK_RETURN => self.press(cx, Hit::Keep),
+                VK_ESCAPE => self.press(cx, Hit::No),
+                _ => {}
+            },
+            Some(Over::Ask { live, field, scroll, marked, .. }) => match key.code {
+                VK_ESCAPE => self.press(cx, Hit::No),
+                VK_RETURN => self.save(cx),
+                VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT => {
+                    let last = Self::fitting(live, field).len().saturating_sub(1);
+                    let by = if matches!(key.code, VK_PRIOR | VK_NEXT) { view::CHOICES } else { 1 };
+                    let down = matches!(key.code, VK_DOWN | VK_NEXT);
+                    *marked = if down { *marked + by } else { marked.saturating_sub(by) }.min(last);
+                    *scroll = (*scroll).min(*marked).max((*marked + 1).saturating_sub(view::CHOICES));
+                }
+                _ => {
+                    if field.key(&key) == Edited::Text {
+                        (*scroll, *marked) = (0, 0);
+                    }
+                }
+            },
+            None => {}
+        }
+        cx.redraw();
+    }
+
+    /// Asks Windows again about what is shown now.
+    fn look_again(&self, cx: Context) {
+        let mut parts: Vec<Part> = Vec::new();
+        for row in &self.rows {
+            if let Row::Entry(Source::Live, at) = row
+                && let Some(part) = self.list(Source::Live)[*at].live().and_then(|l| Part::of(&l.id))
+                && !parts.contains(&part)
+            {
+                parts.push(part);
+            }
+        }
+        parts.into_iter().for_each(|part| cx.poster.run(move || Message::Live(part, part.list())));
     }
 
     fn fact(&self, row: usize) -> Option<&Fact> {
@@ -451,6 +628,19 @@ impl System {
                 let before = own::ALL[at].read();
                 Message::Changed(at, own::ALL[at].write(value), before.filter(|b| *b != value))
             }),
+            Command::SetLive(id, value) => {
+                let all = self.live.iter().flatten();
+                let name = all.clone().find(|l| l.id == id).map(|l| l.name.clone()).unwrap_or_default();
+                cx.poster.run(move || {
+                    let done = live::set(&id, &value);
+                    Message::LiveDone(name, id, done)
+                });
+            }
+            Command::Edit(code) if let Some(Over::Ask { field, scroll, marked, .. }) = &mut self.over => {
+                if field.edit(code) == Edited::Text {
+                    (*scroll, *marked) = (0, 0);
+                }
+            }
             Command::Edit(code) => {
                 if self.words.edit(code) == Edited::Text {
                     self.fill();
@@ -483,6 +673,11 @@ impl System {
     fn right_click(&mut self, cx: Context) {
         match self.hot {
             Some(Hit::Words) => self.menu(cx, self.words.menu(Command::Edit)),
+            Some(Hit::Typing) => {
+                if let Some(Over::Ask { field, .. }) = &self.over {
+                    self.menu(cx, field.menu(Command::Edit));
+                }
+            }
             Some(Hit::Row(row) | Hit::Copy(row)) if self.fact(row).is_some() => {
                 self.marked = Some(row);
                 let mut items = vec![
@@ -501,7 +696,34 @@ impl System {
 
     fn press(&mut self, cx: Context, hit: Hit) {
         match hit {
-            Hit::Words => {}
+            Hit::Words | Hit::Typing => {}
+            Hit::Choose(at) => {
+                if let Some(Over::Ask { marked, .. }) = &mut self.over {
+                    *marked = at;
+                }
+                self.save(cx);
+            }
+            Hit::Save => self.save(cx),
+            Hit::Keep => {
+                cx.stop_timer(KEEP);
+                self.over = None;
+                cx.poster.run(|| {
+                    live::keep_screens();
+                    Message::Told("It stays like this.".into())
+                });
+            }
+            Hit::No => {
+                if let Some(Over::Keep { written, .. }) = self.over.take() {
+                    cx.stop_timer(KEEP);
+                    if written {
+                        self.before.pop();
+                    }
+                    cx.poster.run(|| {
+                        live::undo_screens();
+                        Message::Live(Part::Screens, Part::Screens.list())
+                    });
+                }
+            }
             Hit::Clear => {
                 self.words = Field::default();
                 self.fill();
@@ -542,6 +764,52 @@ impl System {
                     (self.marked, self.scroll) = (marked.filter(|m| !self.is_head(*m)), scroll);
                 }
             }
+            Message::Live(part, all) => {
+                let at = Part::ALL.iter().position(|p| *p == part).unwrap_or(0);
+                if self.live[at] == all && self.entries[Source::Live as usize].is_some() {
+                    return;
+                }
+                self.live[at] = all;
+                self.entries[Source::Live as usize] = Some(catalog::live(&self.live.concat()));
+                let (marked, scroll) = (self.marked, self.scroll);
+                let asked = self.over.is_none();
+                self.fill();
+                self.scroll = scroll;
+                if asked && !self.searching() {
+                    self.marked = marked.filter(|m| *m < self.rows.len() && !self.is_head(*m));
+                }
+            }
+            Message::LiveDone(name, id, done) => {
+                let undone = std::mem::take(&mut self.undoing);
+                match done {
+                    Ok(before) => {
+                        if !undone {
+                            self.before.push(Before::Live(before.0, before.1));
+                        }
+                        let words = if undone { "As before" } else { "Done" };
+                        self.notify(
+                            cx,
+                            format!("{name}: {words}{}", if undone { "" } else { "  ·  Ctrl+Z takes it back" }),
+                        );
+                        self.over = live::is_risky(&id).then_some(Over::Keep { left: TRY, written: !undone });
+                        if self.over.is_some() {
+                            cx.timer(KEEP, 1000);
+                        }
+                    }
+                    Err(words) => match &mut self.over {
+                        Some(Over::Ask { why, .. }) => *why = words,
+                        _ => self.notify(cx, format!("{name}: {words}")),
+                    },
+                }
+                if let Some(part) = Part::of(&id) {
+                    cx.poster.run(move || Message::Live(part, part.list()));
+                }
+            }
+            Message::Folders(message) => {
+                if let Step::Chosen(file, id) = self.folders.receive(message, cx, Message::Folders) {
+                    self.took(cx, file, id);
+                }
+            }
             Message::Entries(entries, source) => {
                 if source == Source::Windows {
                     self.pages.clear();
@@ -565,7 +833,7 @@ impl System {
                 let own = &own::ALL[at];
                 let undone = std::mem::take(&mut self.undoing);
                 if let Some(before) = before.filter(|_| done && !undone) {
-                    self.before.push((at, before));
+                    self.before.push(Before::Own(at, before));
                 }
                 let now = own.read().map(|v| own.words_for(v)).unwrap_or_default();
                 let note = if own.note.is_empty() { String::new() } else { format!(" ({})", own.note) };
@@ -598,7 +866,15 @@ impl System {
         cx.redraw();
     }
 
+    fn took(&mut self, cx: Context, file: PathBuf, id: String) {
+        folders::keep(KEY, &file);
+        self.chose(cx, Command::SetLive(id, file.to_string_lossy().into_owned()));
+    }
+
     fn key(&mut self, cx: Context, key: Key) {
+        if self.over.is_some() {
+            return self.key_over(cx, key);
+        }
         match key.code {
             VK_ESCAPE if self.searching() => self.press(cx, Hit::Clear),
             VK_ESCAPE if self.page.back().is_some() => self.back(cx),
@@ -607,9 +883,15 @@ impl System {
             VK_F5 => self.chose(cx, Command::Again),
             // in the search it belongs to the words
             VK_Z if key.ctrl && !self.searching() => match self.before.pop() {
-                Some((at, value)) => {
+                Some(before) => {
                     self.undoing = true;
-                    self.chose(cx, Command::Set(at, value));
+                    self.chose(
+                        cx,
+                        match before {
+                            Before::Own(at, value) => Command::Set(at, value),
+                            Before::Live(id, value) => Command::SetLive(id, value),
+                        },
+                    );
                 }
                 None => self.notify(cx, "Nothing was changed here since the window is open.".into()),
             },
@@ -660,6 +942,10 @@ impl System {
     fn dragged(&mut self, cx: Context, x: f32, y: f32) -> bool {
         if let Some(part) = self.line.drag(y) {
             (self.scroll, self.jump) = (part * self.most(), true);
+        } else if let Some(Over::Ask { field, .. }) = &mut self.over {
+            if !field.drag(x) {
+                return false;
+            }
         } else if !self.words.drag(x) {
             return false;
         }
@@ -673,16 +959,38 @@ impl App for System {
 
     fn draw(&mut self, c: &Canvas) -> Result<()> {
         self.paint(c)?;
-        match &self.notice {
-            Some((words, _)) => c.notice(words),
-            None => Ok(()),
+        self.paint_over(c)?;
+        if let Some((words, _)) = &self.notice {
+            c.notice(words)?;
         }
+        self.folders.draw(c)
+    }
+
+    /// A picture nobody has confirmed does not outlive the window.
+    fn closing(&mut self, _: &Cx<Message>) -> bool {
+        if let Some(Over::Keep { .. }) = self.over.take() {
+            live::undo_screens();
+        }
+        true
     }
 
     fn event(&mut self, event: Event<Message>, cx: &Cx<Message>) {
+        let event = match self.folders.event(event, cx, Message::Folders) {
+            Step::App(event) => event,
+            Step::Taken => return,
+            Step::Chosen(file, id) => return self.took(cx, file, id),
+        };
         match event {
             Event::Message(message) => self.receive(cx, message),
             Event::Key(key) => self.key(cx, key),
+            Event::Char(ch) if let Some(over) = &mut self.over => {
+                if let Over::Ask { field, scroll, marked, .. } = over
+                    && field.typed(ch)
+                {
+                    (*scroll, *marked) = (0, 0);
+                    cx.redraw();
+                }
+            }
             Event::Char(c) => {
                 if self.words.typed(c) {
                     self.fill();
@@ -710,12 +1018,19 @@ impl App for System {
                     self.notice = None;
                     return apps::open_launcher();
                 }
-                if self.line.grab(x, y).is_some() {
+                if self.over.is_none() && self.line.grab(x, y).is_some() {
                     cx.capture();
                     self.dragged(cx, x, y);
                     return;
                 }
                 let Some(hit) = page::hit(&self.spots, x, y) else { return };
+                if hit == Hit::Typing
+                    && let Some(Over::Ask { field, .. }) = &mut self.over
+                {
+                    let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                    field.press(x, double, shift);
+                    cx.capture();
+                }
                 if hit == Hit::Words {
                     let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                     self.words.press(x, double, shift);
@@ -729,7 +1044,8 @@ impl App for System {
                 }
             }
             Event::Up { button: Button::Left, .. } => {
-                if self.line.let_go() | self.words.let_go() {
+                let typing = if let Some(Over::Ask { field, .. }) = &mut self.over { field.let_go() } else { false };
+                if self.line.let_go() | self.words.let_go() | typing {
                     cx.release();
                     cx.redraw();
                 }
@@ -737,19 +1053,34 @@ impl App for System {
             Event::Lost => {
                 self.line.let_go();
                 self.words.let_go();
+                if let Some(Over::Ask { field, .. }) = &mut self.over {
+                    field.let_go();
+                }
             }
             Event::Down { button: Button::Back, .. } => {
-                if self.searching() {
+                if self.over.is_some() {
+                    self.press(cx, Hit::No);
+                } else if self.searching() {
                     self.press(cx, Hit::Clear);
                 } else {
                     self.back(cx);
                 }
             }
             // something else may have changed what is shown
-            Event::Active(true) => cx.redraw(),
+            Event::Active(true) => {
+                self.look_again(cx);
+                cx.redraw();
+            }
             Event::Up { button: Button::Right, x, y } => {
                 self.hot = page::hit(&self.spots, x, y);
                 self.right_click(cx);
+            }
+            Event::Wheel { by, .. } if let Some(over) = &mut self.over => {
+                if let Over::Ask { live, field, scroll, .. } = over {
+                    let most = Self::fitting(live, field).len().saturating_sub(view::CHOICES);
+                    *scroll = (*scroll as f32 - by * 3.0).round().clamp(0.0, most as f32) as usize;
+                    cx.redraw();
+                }
             }
             Event::Wheel { by, .. } => {
                 self.scroll = (self.scroll - by * 120.0).clamp(0.0, self.most());
@@ -758,6 +1089,13 @@ impl App for System {
             Event::Timer(NOTICE) => {
                 cx.stop_timer(NOTICE);
                 self.notice = None;
+                cx.redraw();
+            }
+            Event::Timer(KEEP) => {
+                match &mut self.over {
+                    Some(Over::Keep { left, .. }) if *left > 1 => *left -= 1,
+                    _ => self.press(cx, Hit::No),
+                }
                 cx.redraw();
             }
             Event::Settings => cx.redraw(),
@@ -777,6 +1115,11 @@ fn main() {
     {
         std::process::exit(own::obey(id, value));
     }
+    if let [switch, id, value] = &words[..]
+        && switch == "--live"
+    {
+        std::process::exit(live::obey(id, value));
+    }
     if let [switch, question @ ..] = &words[..]
         && switch == "--text"
     {
@@ -787,7 +1130,9 @@ fn main() {
             println!("{}\nin {:.1?}", facts::as_text(facts.iter(), true), begun.elapsed());
             return;
         }
-        let entries = [catalog::own(), catalog::tools(), catalog::panel(), catalog::windows()].concat();
+        let here: Vec<Live> = Part::ALL.into_iter().flat_map(Part::list).collect();
+        let entries =
+            [catalog::own(), catalog::live(&here), catalog::tools(), catalog::panel(), catalog::windows()].concat();
         let (read, begun) = (begun.elapsed(), std::time::Instant::now());
         let Some(question) = Question::new(&question.join(" "), Care::Exact) else { return };
         let mut found: Vec<(u32, String)> = Vec::new();

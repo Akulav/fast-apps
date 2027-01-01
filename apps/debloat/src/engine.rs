@@ -172,10 +172,18 @@ fn write(part: &Part, what: &Was) -> Result<(), String> {
                     if hive::value(&place, name).is_some() {
                         hive::delete_value(&place, name).map_err(|e| e.to_string())?;
                     }
-                    // a key for rules that says nothing any more was made for ours
-                    let rules = key.to_lowercase().contains("\\policies\\");
-                    if rules && hive::read(&place).is_ok_and(|(keys, values)| keys.is_empty() && values.is_empty()) {
+                    // a key for rules that says nothing any more was made for ours. One that stands for a part of Windows
+                    // would replace that part even when it is empty, and so would the one around it.
+                    let small = key.to_lowercase();
+                    let empty = |place: &Place| {
+                        hive::read(place).is_ok_and(|(keys, values)| keys.is_empty() && values.is_empty())
+                    };
+                    let part = small.contains("\\clsid\\");
+                    if (part || small.contains("\\policies\\")) && empty(&place) {
                         let _ = hive::delete_key(&place);
+                        if let Some(around) = place.parent().filter(|p| part && empty(p)) {
+                            let _ = hive::delete_key(&around);
+                        }
                     }
                     return Ok(());
                 }
@@ -437,6 +445,20 @@ mod tests {
         assert_eq!(registry::read_number(PLACE, "new"), None);
         assert_eq!(kept(&TEST), None);
         hive::delete_key(&key).unwrap();
+    }
+
+    /// What stands for a part of Windows leaves no empty key behind: that would count as well.
+    #[test]
+    fn no_empty_key_stays() {
+        const PLACE: &str = "Software\\Akulav\\Test debloat parts\\CLSID\\{1}\\Server";
+        let part = Part::Value(false, PLACE, "", Data::Text(""));
+        let around = place(false, "Software\\Akulav\\Test debloat parts\\CLSID");
+        assert_eq!(read(&part), Was::Nothing);
+        write(&part, &wanted(&part)).unwrap();
+        assert!(read(&part) == Was::Text(String::new()) && fits(&part, &read(&part)));
+        write(&part, &Was::Nothing).unwrap();
+        assert!(!hive::exists(&place(false, PLACE)) && !hive::exists(&around.join("{1}")) && hive::exists(&around));
+        hive::delete_key(&around.parent().unwrap()).unwrap();
     }
 
     /// By hand, with a task made for it: `schtasks /create /tn "Akulav test" /tr cmd.exe /sc once /st 00:00`.

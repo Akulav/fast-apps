@@ -1,6 +1,6 @@
 //! Draws the window: the search and the lists on the left, and what is in one of them in cards on the right.
 
-use fast_common::canvas::{Align, CARD, CONTROL, Canvas, Rect, inset, rect};
+use fast_common::canvas::{Align, CARD, CONTROL, Canvas, PANEL, Rect, inset, rect};
 use fast_common::page::{self, Page as Paper, TabItem};
 use fast_common::text;
 use fast_common::theme::Tint;
@@ -9,9 +9,10 @@ use windows::core::Result;
 
 use crate::catalog::{Entry, Opens};
 use crate::facts::Section;
+use crate::live;
 use crate::look::{self, Badge};
 use crate::own::Kind;
-use crate::{Hit, Page, Row, Source, System};
+use crate::{Hit, Over, Page, Row, Source, System};
 
 const SIDE: f32 = 244.0;
 /// How high things are, at 96 dpi.
@@ -20,6 +21,8 @@ const HEAD: f32 = 32.0;
 const HEADER: f32 = 92.0;
 /// Between two cards.
 const GAP: f32 = 14.0;
+/// How many choices of a long list can be seen at once.
+pub const CHOICES: usize = 9;
 
 impl System {
     pub fn paint(&mut self, c: &Canvas) -> Result<()> {
@@ -64,8 +67,8 @@ impl System {
             let section = |s: Section| (Page::Section(s), (s.look().1, s.tint()), s.look().0.into());
             lists.extend(Section::ALL.map(section));
         } else {
-            let own = self.kinds.iter().enumerate();
-            lists.extend(own.map(|(at, name)| (Page::Own(at), look::kind(name).0, name.to_string())));
+            let own = look::TOPICS_HERE.iter().enumerate();
+            lists.extend(own.map(|(at, topic)| (Page::Own(at), topic.badge, topic.name.to_string())));
             lists.extend([
                 (Page::Windows, ("\u{E713}", Tint::Grey), "Windows’ settings".into()),
                 (Page::Panel, ("\u{E90F}", Tint::Sky), "Control Panel".into()),
@@ -73,14 +76,14 @@ impl System {
                 (Page::Top, ("\u{E977}", Tint::Violet), "This PC".into()),
             ]);
         }
-        let first = if about_pc { usize::MAX } else { self.kinds.len() };
+        let first = if about_pc { usize::MAX } else { look::TOPICS_HERE.len() };
         lists.extend([
             (Page::Settings, ("\u{E115}", Tint::Grey), "This app".into()),
             (Page::About, ("\u{EB52}", Tint::Pink), "About".into()),
         ]);
         // in a low window they move closer together
         let (top, gap) = (bar.top + 54.0 * d, 9.0 * d);
-        let high = ((bar.bottom - 8.0 * d - top - 2.0 * gap) / lists.len() as f32).clamp(26.0 * d, 36.0 * d);
+        let high = ((bar.bottom - 8.0 * d - top - 2.0 * gap) / lists.len() as f32).clamp(24.0 * d, 36.0 * d);
         let now = if matches!(self.page, Page::Group(_)) { Page::Windows } else { self.page };
         let searching = self.searching();
         let mut p = Paper { canvas: c, hot: self.hot, spots: Vec::new(), left: 0.0, right: 0.0, y: top };
@@ -104,7 +107,7 @@ impl System {
     fn paint_search(&mut self, c: &Canvas, area: Rect) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
         let searching = self.searching();
-        c.round_box(area, CONTROL, if t.dark { 0x000000 } else { 0x2a2550 }, if t.dark { 0.24 } else { 0.07 });
+        c.round_box(area, CONTROL, if t.dark { 0x000000 } else { 0x1c1a1f }, if t.dark { 0.24 } else { 0.07 });
         c.ring(area, CONTROL, t.accent, 0.9 * c.fade("searching", area, searching));
         let (y, end) = (area.top, area.bottom);
         c.symbol("\u{E721}", rect(area.left + 4.0 * d, y, area.left + 32.0 * d, end), 13.0, t.dim)?;
@@ -126,9 +129,8 @@ impl System {
         match self.page {
             _ if self.searching() => None,
             Page::Own(at) => {
-                let name = self.kinds.get(at)?;
-                let (badge, words) = look::kind(name);
-                some(badge, name, words)
+                let topic = look::TOPICS_HERE.get(at)?;
+                some(topic.badge, topic.name, topic.words)
             }
             Page::Windows => {
                 some(("\u{E713}", Tint::Grey), "Windows’ settings", "They open right where they are in Windows")
@@ -275,7 +277,8 @@ impl System {
                     badge(match (&entry.opens, source) {
                         (Opens::Page(id, _), _) => look::page(&entry.place, id).0,
                         (_, Source::Panel) => look::page(&entry.place, &entry.name).0,
-                        _ => look::kind(&entry.place).0,
+                        (Opens::Live(live), _) => look::kind(live.group),
+                        _ => look::kind(&entry.place),
                     })?
                 } else {
                     begin
@@ -352,12 +355,138 @@ impl System {
             if words.is_empty() {
                 words = own.note;
             }
+        } else if let Some(live) = entry.live() {
+            match &live.kind {
+                live::Kind::Switch(on) => {
+                    let area = rect(right - 42.0 * d, middle - 12.0 * d, right, middle + 12.0 * d);
+                    c.switch(area, c.fade(("switch", &live.id), Rect::default(), *on));
+                    right = area.left - 12.0 * d;
+                }
+                kind => {
+                    let value = live.shown();
+                    // what is written can be as long as it likes
+                    let most = (right - left) * if matches!(kind, live::Kind::Words(_)) { 0.55 } else { 0.5 };
+                    let wide = (c.measure(&value, 13.0, false)? + 38.0 * d).min(most);
+                    let area = rect(right - wide, middle - 14.0 * d, right, middle + 14.0 * d);
+                    c.round_box(area, 8.0, t.text, 0.09);
+                    let text = rect(area.left + 12.0 * d, area.top, area.right - 24.0 * d, area.bottom);
+                    c.line_in(&value, text, 13.0, false, Align::Left, t.text)?;
+                    let symbol = match kind {
+                        live::Kind::Pick(..) => "\u{E70D}",
+                        live::Kind::Picture(_) => "\u{E8B9}",
+                        _ => "\u{E70F}",
+                    };
+                    let arrow = rect(area.right - 26.0 * d, area.top, area.right - 6.0 * d, area.bottom);
+                    c.symbol(symbol, arrow, if symbol == "\u{E70D}" { 9.0 } else { 11.0 }, t.dim)?;
+                    right = area.left - 12.0 * d;
+                }
+            }
+            if words.is_empty() {
+                words = live.note;
+            }
         } else {
             let end = rect(right - 20.0 * d, line.top, right, line.bottom);
             c.symbol("\u{E8A7}", end, 12.0, t.dim)?;
             right = end.left - 8.0 * d;
         }
         self.two_lines(c, rect(left, line.top, right, line.bottom), &entry.name, words)
+    }
+
+    /// What lies over the page: a field or a long list, or the question if a new picture can be seen.
+    pub fn paint_over(&mut self, c: &Canvas) -> Result<()> {
+        let Some(over) = &mut self.over else { return Ok(()) };
+        let (d, t) = (c.dpi, c.theme);
+        self.spots.clear(); // nothing behind it answers
+        c.fill(rect(0.0, 0.0, c.width, c.height), 0x000000, if t.dark { 0.45 } else { 0.25 });
+        let wide = 520.0 * d;
+        let left = ((c.width - wide) / 2.0).round();
+        let panel = |high: f32| {
+            let top = ((c.height - high * d) / 2.0).round();
+            let area = rect(left, top, left + wide, top + high * d);
+            c.panel(area, PANEL);
+            area
+        };
+        let mut p = Paper { canvas: c, hot: self.hot, spots: Vec::new(), left: 0.0, right: 0.0, y: 0.0 };
+        match over {
+            Over::Keep { left: seconds, .. } => {
+                let area = panel(150.0);
+                let line = |y: f32, high: f32| {
+                    rect(area.left + 24.0 * d, area.top + y * d, area.right - 24.0 * d, area.top + (y + high) * d)
+                };
+                c.line_in("Can you see everything?", line(20.0, 28.0), 18.0, true, Align::Left, t.text)?;
+                let words = format!("Otherwise it is as before in {seconds} seconds.");
+                c.line_in(&words, line(52.0, 22.0), 13.0, false, Align::Left, t.dim)?;
+                let y = area.bottom - 50.0 * d;
+                let x = area.right - 24.0 * d - p.button_width("Keep it")? - p.button_width("As before")? - 10.0 * d;
+                let x = p.button("As before", x, y, false, Hit::No)?;
+                p.button("Keep it", x, y, true, Hit::Keep)?;
+            }
+            Over::Ask { live, field, scroll, marked, why } => {
+                let all = Self::fitting(live, field);
+                let long = matches!(live.kind, live::Kind::Pick(..));
+                let area = panel(if long { 132.0 + CHOICES as f32 * 34.0 } else { 190.0 });
+                let line = |y: f32, high: f32| {
+                    rect(area.left + 24.0 * d, area.top + y * d, area.right - 24.0 * d, area.top + (y + high) * d)
+                };
+                c.line_in(&live.name, line(18.0, 28.0), 18.0, true, Align::Left, t.text)?;
+                let bar = line(56.0, 36.0);
+                c.field(bar, true);
+                p.spots.push((bar, Hit::Typing));
+                let inner = rect(bar.left + 12.0 * d, bar.top, bar.right - 12.0 * d, bar.bottom);
+                field.draw(c, inner, 14.0, true, if long { "Find" } else { "Nothing" })?;
+                if long {
+                    *scroll = (*scroll).min(all.len().saturating_sub(CHOICES));
+                    for (at, (value, words)) in all.iter().enumerate().skip(*scroll).take(CHOICES) {
+                        let row = line(104.0 + (at - *scroll) as f32 * 34.0, 32.0);
+                        let hot = self.hot == Some(Hit::Choose(at));
+                        c.round_box(row, CONTROL, t.accent, if at == *marked { 0.22 } else { 0.0 });
+                        c.round_box(row, CONTROL, t.text, if hot { 0.08 } else { 0.0 });
+                        let text = rect(row.left + 12.0 * d, row.top, row.right - 34.0 * d, row.bottom);
+                        c.line_in(words, text, 13.0, false, Align::Left, t.text)?;
+                        if live.value() == *value {
+                            c.symbol(
+                                "\u{E73E}",
+                                rect(row.right - 32.0 * d, row.top, row.right - 8.0 * d, row.bottom),
+                                12.0,
+                                t.accent,
+                            )?;
+                        }
+                        p.spots.push((row, Hit::Choose(at)));
+                    }
+                    if all.is_empty() {
+                        c.line_in(
+                            "Nothing has these words in it.",
+                            line(104.0, 32.0),
+                            13.0,
+                            false,
+                            Align::Left,
+                            t.dim,
+                        )?;
+                    }
+                } else {
+                    let (words, ink) = match &**why {
+                        "" if live.group == "Environment variables" && live.name == "Add one" => {
+                            ("Such as NAME=value", t.dim)
+                        }
+                        "" if live.group == "Environment variables" => {
+                            ("Empty: it is deleted. Ctrl+Z brings it back.", t.dim)
+                        }
+                        "" if live.id.starts_with("network:dns-hand") => {
+                            ("Such as 1.1.1.1, 8.8.8.8. Empty: automatic, from the router", t.dim)
+                        }
+                        "" => (live.note, t.dim),
+                        why => (why, t.bad),
+                    };
+                    c.line_in(words, line(98.0, 22.0), 12.0, false, Align::Left, ink)?;
+                    let y = area.bottom - 50.0 * d;
+                    let x = area.right - 24.0 * d - p.button_width("Cancel")? - p.button_width("Save")? - 10.0 * d;
+                    let x = p.button("Cancel", x, y, false, Hit::No)?;
+                    p.button("Save", x, y, true, Hit::Save)?;
+                }
+            }
+        }
+        self.spots = p.spots;
+        Ok(())
     }
 
     fn paint_settings(&mut self, c: &Canvas, area: Rect) -> Result<()> {

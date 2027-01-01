@@ -190,6 +190,18 @@ pub struct Cx<M> {
 }
 
 impl<M: Send + 'static> Cx<M> {
+    /// For a window with a procedure of its own. It calls `do_later` after each event, with the app's state free.
+    pub fn of(hwnd: HWND, send: impl Fn(M) -> bool + Send + Sync + 'static) -> Self {
+        let poster = Poster { send: Arc::new(send), hwnd: hwnd.0 as isize };
+        Cx { hwnd, poster, later: Default::default() }
+    }
+
+    pub fn do_later(self) {
+        for work in self.later.into_inner() {
+            work(self.hwnd);
+        }
+    }
+
     /// The same for a part of the window that has messages of its own. They come to the app in `wrap`.
     pub fn part<N: Send + 'static, R>(&self, wrap: fn(N) -> M, work: impl FnOnce(&Cx<N>) -> R) -> R {
         let send = self.poster.send.clone();
@@ -642,6 +654,57 @@ fn over_button(code: u32) -> bool {
     button
 }
 
+/// What a message of Windows says about the keyboard and the mouse.
+pub fn input<M>(message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Event<M>> {
+    let (x, y) = (lparam.0 as i16 as f32, (lparam.0 >> 16) as i16 as f32);
+    let high = (wparam.0 >> 16) as u16;
+    Some(match message {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            // Windows makes Ctrl and Alt out of AltGr, which writes letters: ą is neither Ctrl+A nor Alt+A
+            let (ctrl, alt) = (down(VK_CONTROL), down(VK_MENU));
+            let code = VIRTUAL_KEY(wparam.0 as u16);
+            Event::Key(Key { code, ctrl: ctrl && !alt, shift: down(VK_SHIFT), alt: alt && !ctrl })
+        }
+        WM_CHAR => {
+            // characters beyond the first 65536 come in two halves
+            thread_local! { static FIRST: Cell<u16> = const { Cell::new(0) }; }
+            let unit = wparam.0 as u16;
+            let units = [FIRST.replace(unit), unit];
+            let used = if (0xdc00..0xe000).contains(&unit) { &units[..] } else { &units[1..] };
+            let c = char::decode_utf16(used.iter().copied()).next()?.ok()?;
+            if down(VK_CONTROL) && !down(VK_MENU) {
+                return None;
+            }
+            Event::Char(c)
+        }
+        WM_MOUSEMOVE => Event::Move(x, y),
+        WM_MOUSELEAVE => Event::Leave,
+        // every second quick press of any button comes as a double click: going back twice is two presses
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK
+        | WM_XBUTTONDOWN | WM_XBUTTONDBLCLK => {
+            let button = match message {
+                WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => Button::Right,
+                WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => Button::Middle,
+                WM_XBUTTONDOWN | WM_XBUTTONDBLCLK if high == XBUTTON1 => Button::Back,
+                WM_XBUTTONDOWN | WM_XBUTTONDBLCLK => Button::Forward,
+                _ => Button::Left,
+            };
+            Event::Down { button, x, y, double: message == WM_LBUTTONDBLCLK }
+        }
+        WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
+            let button = match message {
+                WM_RBUTTONUP => Button::Right,
+                WM_MBUTTONUP => Button::Middle,
+                _ => Button::Left,
+            };
+            Event::Up { button, x, y }
+        }
+        WM_CAPTURECHANGED => Event::Lost,
+        WM_MOUSEWHEEL => Event::Wheel { by: high as i16 as f32 / 120.0, ctrl: wparam.0 & 8 != 0 },
+        _ => return None,
+    })
+}
+
 extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let (lx, ly) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
     let (x, y) = (lx as f32, ly as f32);
@@ -660,6 +723,7 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         return other();
     }
     if message == crate::settings::changed_message() {
+        crate::frost::look(hwnd);
         dispatch(hwnd, Event::Settings);
         return LRESULT(0);
     }
@@ -763,18 +827,10 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             return other();
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
-            // Windows makes Ctrl and Alt out of AltGr, which writes letters: ą is neither Ctrl+A nor Alt+A
-            let (ctrl, alt) = (down(VK_CONTROL), down(VK_MENU));
-            let key = Key {
-                code: VIRTUAL_KEY(wparam.0 as u16),
-                ctrl: ctrl && !alt,
-                shift: down(VK_SHIFT),
-                alt: alt && !ctrl,
-            };
-            if with(|r| r.canvas().scroll_key(key.code)) == Some(true) {
+            if with(|r| r.canvas().scroll_key(VIRTUAL_KEY(wparam.0 as u16))) == Some(true) {
                 redraw();
-            } else {
-                dispatch(hwnd, Event::Key(key));
+            } else if let Some(key) = input(message, wparam, lparam) {
+                dispatch(hwnd, key);
             }
             // Alt+F4 and Alt+Space. A window that waits hidden isn't ended by them.
             if message == WM_SYSKEYDOWN && !POPUP.get() {
@@ -785,18 +841,6 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         WM_SYSCOMMAND if wparam.0 & 0xfff0 == SC_KEYMENU as usize && lparam.0 == 0 => {}
         // no beep for Alt with a key of ours
         WM_SYSCHAR if wparam.0 != 0x20 => {}
-        WM_CHAR => {
-            // characters beyond the first 65536 come in two halves
-            thread_local! { static FIRST: Cell<u16> = const { Cell::new(0) }; }
-            let unit = wparam.0 as u16;
-            let units = [FIRST.replace(unit), unit];
-            let used = if (0xdc00..0xe000).contains(&unit) { &units[..] } else { &units[1..] };
-            if let Some(Ok(c)) = char::decode_utf16(used.iter().copied()).next()
-                && !(down(VK_CONTROL) && !down(VK_MENU))
-            {
-                dispatch(hwnd, Event::Char(c));
-            }
-        }
         WM_MOUSEMOVE => {
             over_button(0);
             let size = size_of::<TRACKMOUSEEVENT>() as u32;
@@ -807,28 +851,13 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             }
             dispatch(hwnd, Event::Move(x, y));
         }
-        WM_MOUSELEAVE => dispatch(hwnd, Event::Leave),
-        // every second quick press of any button comes as a double click: going back twice is two presses
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK
+        WM_CHAR | WM_MOUSELEAVE | WM_CAPTURECHANGED | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP
+        | WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONDBLCLK | WM_MBUTTONUP
         | WM_XBUTTONDOWN | WM_XBUTTONDBLCLK => {
-            let button = match message {
-                WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => Button::Right,
-                WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => Button::Middle,
-                WM_XBUTTONDOWN | WM_XBUTTONDBLCLK if high == XBUTTON1 => Button::Back,
-                WM_XBUTTONDOWN | WM_XBUTTONDBLCLK => Button::Forward,
-                _ => Button::Left,
-            };
-            dispatch(hwnd, Event::Down { button, x, y, double: message == WM_LBUTTONDBLCLK });
+            if let Some(event) = input(message, wparam, lparam) {
+                dispatch(hwnd, event);
+            }
         }
-        WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
-            let button = match message {
-                WM_RBUTTONUP => Button::Right,
-                WM_MBUTTONUP => Button::Middle,
-                _ => Button::Left,
-            };
-            dispatch(hwnd, Event::Up { button, x, y });
-        }
-        WM_CAPTURECHANGED => dispatch(hwnd, Event::Lost),
         WM_MOUSEWHEEL => {
             let by = high as i16 as f32 / 120.0;
             // a page that is too long for the window

@@ -1194,7 +1194,7 @@ impl Files {
             }
             Command::OpenWith => {
                 if let Some(file) = files.into_iter().next() {
-                    if archive::is_inside(&file) {
+                    if archive::is_entry(&file) {
                         return self.start(cx, Task::Lend(vec![file], Then::OpenWith));
                     }
                     cx.later(move |hwnd| ops::open_with(hwnd, &file));
@@ -1203,7 +1203,7 @@ impl Files {
             Command::Admin => files.into_iter().take(1).for_each(|f| ops::open(f, Some("runas"))),
             Command::Cut | Command::Copy if !files.is_empty() => {
                 let cut = command == Command::Cut;
-                if archive::is_inside(&files[0]) {
+                if archive::is_entry(&files[0]) {
                     if !self.locked(cx, &files) {
                         let tell = self.teller(cx);
                         self.cut.clear();
@@ -1326,13 +1326,14 @@ impl Files {
                     start: Some(start),
                     create: true,
                     before: Vec::new(),
+                    files: None,
                 };
                 (self.hot, self.hot_item) = (None, None);
                 self.folders.ask(cx, Message::Folders, ask, archives);
             }
             Command::LookInside => {
                 if let Some(file) = files.into_iter().next() {
-                    if archive::is_inside(&file) {
+                    if archive::is_entry(&file) {
                         return self.start(cx, Task::Lend(vec![file], Then::LookInside));
                     }
                     self.go(cx, Place::Folder(file));
@@ -2329,7 +2330,7 @@ impl Files {
                         return cx.release();
                     }
                     let files = self.tab().paths();
-                    if files.first().is_some_and(|f| archive::is_inside(f)) {
+                    if files.first().is_some_and(|f| archive::is_entry(f)) {
                         let tell = self.teller(cx);
                         cx.release();
                         if !self.locked(cx, &files) {
@@ -2734,7 +2735,10 @@ impl Files {
             }
             Message::Answered(answer) => self.answered(cx, answer),
             Message::Network(message) => return self.in_network(cx, Event::Message(message)),
-            Message::Folders(message) => return self.folders.receive(message, cx, Message::Folders),
+            Message::Folders(message) => {
+                self.folders.receive(message, cx, Message::Folders);
+                return;
+            }
             Message::Text(path, text) => {
                 if let Some(shown) = self.text.as_mut().filter(|t| t.0 == path) {
                     shown.2 = Some(text.unwrap_or_default());
@@ -3029,7 +3033,7 @@ impl Files {
             let place = Place::Folder(one.clone());
             return self.go(cx, place);
         }
-        if paths.iter().any(|p| archive::is_inside(p) || archive::is_copy(p)) {
+        if paths.iter().any(|p| archive::is_entry(p) || archive::is_copy(p)) {
             return self.notify(cx, "That is in an archive. Extract it first.".into());
         }
         if !pick.several {

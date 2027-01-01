@@ -24,6 +24,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use fast_common::canvas::{Canvas, Image, Rect};
+use fast_common::folders::{self, Ask, Files, Folders, Step};
 use fast_common::page::{self, Spot};
 use fast_common::settings::{KEEP, NUMBERS, SPACES, TAB, WRAP};
 use fast_common::text::{Edited, Field, plural};
@@ -172,6 +173,7 @@ enum Wrong {
 }
 
 enum Message {
+    Folders(folders::Message),
     Loaded {
         id: u64,
         result: io::Result<Loaded>,
@@ -304,6 +306,7 @@ struct Notepad {
     hot: Option<Hit>,
     mouse: (f32, f32),
     icon: Option<Image>,
+    folders: Folders<()>,
     notice: Option<(String, bool)>,
     notice_area: Rect,
     title: String,
@@ -341,6 +344,7 @@ impl Notepad {
             hot: None,
             mouse: (-1.0, -1.0),
             icon: canvas.icon(include_bytes!("../../../assets/icons/fast-notepad.ico")),
+            folders: Folders::default(),
             notice: None,
             notice_area: canvas.notice_box(),
             title: String::new(),
@@ -615,12 +619,21 @@ impl Notepad {
         self.show(cx, self.at);
     }
 
+    /// Takes a tab away because the user wants it gone. The last one takes the window with it.
+    fn done_with(&mut self, cx: Context, id: u64) {
+        if self.docs.len() == 1 && self.docs[0].id == id {
+            self.discard = true;
+            return cx.close();
+        }
+        self.remove(cx, id);
+    }
+
     /// Closes a tab, or asks first.
     fn close(&mut self, cx: Context, id: u64) {
         let Some(at) = self.docs.iter().position(|d| d.id == id) else { return };
         let doc = &self.docs[at];
         if !doc.changed() || doc.path.is_none() && doc.text.is_empty() && !doc.loading {
-            return self.remove(cx, id);
+            return self.done_with(cx, id);
         }
         let title = format!("Save {}?", short(&doc.title()));
         self.show(cx, at);
@@ -749,7 +762,7 @@ impl Notepad {
                 self.save(cx, id);
             }
             Answer::Again(id) => self.save(cx, id),
-            Answer::Discard(id) => self.remove(cx, id),
+            Answer::Discard(id) => self.done_with(cx, id),
             Answer::SaveAll => {
                 self.after = Some(After::Leave);
                 self.go_on(cx);
@@ -779,7 +792,7 @@ impl Notepad {
             Some(After::Close(id)) => {
                 if self.of(id).is_none_or(|d| !d.changed()) {
                     self.after = None;
-                    self.remove(cx, id);
+                    self.done_with(cx, id);
                 }
             }
             Some(After::Leave) => match self.docs.iter().find(|d| needs_saving(d)).map(|d| d.id) {
@@ -1279,13 +1292,18 @@ impl Notepad {
                 self.show(cx, self.at);
             }
             Command::Open => {
-                let poster = cx.poster.clone();
-                let folder = self.doc().path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf);
-                cx.later(move |hwnd| {
-                    if let Some(path) = dialog::file(hwnd, "Open", folder.as_deref(), &[("All files", "*.*")]) {
-                        poster.post(Message::OpenFiles(vec![path]));
-                    }
-                });
+                let latest = || Self::recent().into_iter().next();
+                let near = self.doc().path.clone().or_else(latest);
+                let ask = Ask {
+                    title: "Open a file",
+                    button: "Open",
+                    start: near.and_then(|p| p.parent().map(Path::to_path_buf)),
+                    create: false,
+                    before: Vec::new(),
+                    files: Some(Files { what: "files", kinds: &[], previews: false }),
+                };
+                self.hot = None;
+                self.folders.ask(cx, Message::Folders, ask, ());
             }
             Command::Recent => {
                 let mut items: Vec<_> = Self::recent()
@@ -1884,6 +1902,11 @@ impl Notepad {
 
     fn receive(&mut self, cx: Context, message: Message) {
         match message {
+            Message::Folders(message) => {
+                if let Step::Chosen(file, ()) = self.folders.receive(message, cx, Message::Folders) {
+                    self.receive(cx, Message::OpenFiles(vec![file]));
+                }
+            }
             Message::Loaded { id, result } => self.loaded(cx, id, result),
             Message::Restored { id, result } => self.restored(cx, id, result),
             Message::Saved { id, state, way, result } => self.saved(cx, id, state, way, result),
@@ -1951,13 +1974,18 @@ impl App for Notepad {
             println!("{:.0}", shell::since_launch());
             window::leave();
         }
-        match &self.notice {
-            Some((words, _)) => c.notice(words),
-            None => Ok(()),
+        if let Some((words, _)) = &self.notice {
+            c.notice(words)?;
         }
+        self.folders.draw(c)
     }
 
     fn event(&mut self, event: Event<Message>, cx: &Cx<Message>) {
+        let event = match self.folders.event(event, cx, Message::Folders) {
+            Step::App(event) => event,
+            Step::Taken => return,
+            Step::Chosen(file, ()) => return self.receive(cx, Message::OpenFiles(vec![file])),
+        };
         match event {
             Event::Message(message) => self.receive(cx, message),
             Event::Key(key) => self.key(cx, key),

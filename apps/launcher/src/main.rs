@@ -87,6 +87,7 @@ enum Action {
     /// Shows the settings of an app, or those for all of them.
     Settings(Option<usize>),
     /// One of an app's settings, and its new value.
+    Glass(u32),
     Set(usize, usize, u32),
     Service(service::Job),
     Author,
@@ -175,6 +176,7 @@ impl Launcher {
             tray::look_after(&state);
             Message::Service(state)
         });
+        std::thread::spawn(service::keep_up);
         cx.timer(SERVICE, 1000);
         let mut app = Launcher {
             tab,
@@ -245,6 +247,7 @@ impl Launcher {
             // the settings stay at the app they were at
             Action::Tab(tab) => (self.tab, self.hot) = (tab, None),
             Action::Settings(app) => (self.settings, self.hot) = (app, None),
+            Action::Glass(value) => settings::GLASS.set(value),
             Action::Set(app, which, value) => {
                 let (app, _, all) = &settings::ALL[app];
                 all[which].set(value);
@@ -531,7 +534,7 @@ impl Launcher {
     fn app_menu(&self, cx: Context, action: Action) {
         let tiles = self.tiles();
         let Some(tile) = tiles.iter().find(|t| t.action == action) else { return };
-        let mut items = vec![Item::info(tile.app.name), Item::line()];
+        let mut items = Vec::new();
         if tile.here {
             items.push(Item::new("Open", tile.action).symbol("\u{E8A7}"));
             if let Some(at) = settings::ALL.iter().position(|a| a.0.exe == tile.app.exe) {
@@ -584,6 +587,7 @@ impl Launcher {
     fn app_settings(&self, p: &mut Page<Action>) -> Result<()> {
         let Some(at) = self.settings else {
             p.theme(Action::Theme)?;
+            p.setting(&settings::GLASS, settings::GLASS.value(), Action::Glass)?;
             p.switch(
                 "Look for updates",
                 "Once a day, asks GitHub for the newest version number. Nothing is installed before you say so.",
@@ -787,7 +791,13 @@ impl App for Launcher {
 
 fn main() {
     let tab = match std::env::args().nth(1).as_deref() {
-        Some("--tray") => return drop(tray::run()),
+        Some("--tray") => {
+            // the setup starts this after every update, whether the icon is wanted or not
+            let service = std::thread::spawn(service::keep_up);
+            let _ = tray::run();
+            let _ = service.join();
+            return;
+        }
         Some("--quit-tray") => return tray::quit(),
         Some("--remove") => return remove::from_command_line(&std::env::args().nth(2).unwrap_or_default()),
         Some("--updates") => Tab::Updates,

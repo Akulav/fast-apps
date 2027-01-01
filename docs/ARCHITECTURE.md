@@ -58,7 +58,8 @@ The programs sit next to each other in one folder and find each other there. Eac
 | `update.rs` | Finding, checking and installing a newer version |
 | `pictures.rs` | Icons of apps, loaded on a thread of their own |
 | `resident.rs` | The parts that stay in the background: starting, finding and ending them |
-| `folders.rs` | Choosing a folder inside of an app's window |
+| `folders.rs` | Choosing a folder or a file inside of an app's window |
+| `gpu.rs`, `services.rs`, `startup.rs` | Graphics cards, services and what starts with Windows, for Fast Task Manager, Fast Taskbar and Fast Settings |
 | `settings.rs` | The settings of all apps in one list, for the apps and for the launcher |
 | `notepad.rs` | Fast Notepad in the place of Windows' own, and back |
 | `hive.rs` | The whole registry, for the apps that work on it: reading, changing, `.reg` files |
@@ -136,7 +137,7 @@ The simple ones stand in `settings.rs`, once: the app's own settings page and th
 - An app only says that there is an update; the launcher installs it. It downloads `fast-apps-X.Y.Z-windows-x64-setup.exe` and `…-SHA256SUMS.txt`, and if the SHA-256 matches runs the setup silently on the same folder (`/LAUNCH=1`), which opens the launcher again.
 - **Get**, for an app that was left out, is the same setup with `/ADD=<component>`.
 - A copy without the setup's uninstaller next to it (built from source) opens the release page instead.
-- The service's program is a copy, so it stays at its version until **Update** is pressed in the settings: that needs an administrator.
+- The service's program is a copy, and replacing it needs an administrator. The launcher does it after an update (`service::keep_up`), but only if the service is older than `service::SINCE`, the last version that changed something in it, and asks only once for each. A test keeps a number for the service's sources and fails when they change, so nobody forgets to decide that.
 - The file names are part of this: installed copies look for them.
 
 ## The launcher
@@ -181,7 +182,7 @@ The simple ones stand in `settings.rs`, once: the app's own settings page and th
 - A ZIP is changed by writing a new one, in which everything else is copied without unpacking it, and putting that in the old one's place.
 - The right-click menu is the app's own and opens at once. **More from other programs…** (or `Shift`) builds Explorer's, with everything others added to it.
 - **Replace Explorer** (`crates/common/src/explorer.rs`) adds a verb for folders and drives and a command for `Win+E` under `HKEY_CURRENT_USER\Software\Classes`. What was set before is remembered and put back when it is turned off or the app is uninstalled. Programs that start `explorer.exe` themselves stay Windows'.
-- **A folder is chosen in the window that needs it** (`folders.rs` in `crates/common`), by every app. A second window can end up behind the first, which is locked until it is answered. Parts such as this one and the pages of the network have messages of their own: `Cx::part` wraps them into those of the app.
+- **A folder or a file is chosen in the window that needs it** (`folders.rs` in `crates/common`), by every app. A second window can end up behind the first, which is locked until it is answered. Parts such as this one and the pages of the network have messages of their own: `Cx::part` wraps them into those of the app.
 - **Open and Save in other programs** puts nothing into other programs and changes nothing in Windows. `fast-files.exe --dialogs` sleeps in the background (2 MB) until Windows says that such a window opens. It makes that one invisible before it is ever seen and starts `fast-files.exe --pick`, which reads what is asked for, and in the end writes the choice into Windows' window and presses its button. So the program gets its answer from Windows, with all of Windows' own checks. Our window belongs to Windows' one (`belongs_to`), so it stays above the program that waits. Windows' window is simply made visible again if it holds something a program added, if Fast Files ends without an answer, or if the answer is not taken.
 
 ### Folders in the network
@@ -301,9 +302,9 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 | `main.rs`, `view.rs`, `table.rs` | The window, its pages, the list of processes |
 | `sampler.rs` | Measures once a second (or as chosen) on a thread of its own |
 | `processes.rs`, `nt.rs` | All processes with one call to Windows |
-| `system.rs`, `gpu.rs`, `disk.rs` | Processor, memory, network; graphics cards; disks and their health |
+| `system.rs`, `disk.rs` | Processor, memory, network; disks and their health |
 | `sensors.rs` | Temperatures that HWiNFO, MSI Afterburner and Core Temp share |
-| `services.rs`, `startup.rs`, `actions.rs` | Services, apps that start with Windows, ending and pausing |
+| `actions.rs` | Ending and pausing |
 
 - Everything comes from the kernel's own counters: processor time is the difference between two counts, not a guess, and one call brings all processes together.
 - What is slow to find out, such as the name a program gives itself, is asked once for each program and in small steps, so the numbers never wait for names.
@@ -316,7 +317,8 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 
 | File | What it does |
 | --- | --- |
-| `own.rs` | The settings that are changed right here: a list, and how Windows is asked and told |
+| `own.rs` | Settings that are the same on every PC: a list, and how Windows is asked and told |
+| `live/` | Settings that depend on what this PC has: screens, sound, network, time, apps, the PC itself |
 | `catalog.rs` | Where all the others are, and opening them |
 | `find.rs` | The search in all of it |
 | `smbios.rs` | The table in which the firmware describes the PC. No `unsafe` |
@@ -329,6 +331,10 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 - **The names are kept in a file.** Windows opens a file for each of 3,000 names, which takes seconds. They are looked up once after each update of Windows, or with another language. What is read back is checked: only plain names of pages are handed to Windows.
 - **A setting is opened where it is** (`page=…&target=…`), the way Windows' own search does it. That is not documented: if it fails, the window says so.
 - **What is changed here is never guessed.** The list reads from Windows whenever it is drawn, and after a change it is read again: if it is not as wanted, the window says so. Only documented functions and values that Windows' own settings write. What is for the whole PC goes through a second process (`--set`) that takes only names and values from the list.
+- **The live ones** (`live/mod.rs`) are made anew when the window comes to the front, each part on a thread of its own; all of them take about half a second. `set` finds the setting in a fresh list, takes only what that allows, changes it and looks again. For the whole PC a second process (`--live`) does the same with an administrator's rights. `set` also says what takes it back.
+- **A picture that can't be seen** can't be changed back: size, speed and orientation are only tried (nothing is written down) until **Keep it** is pressed. 15 seconds, closing the window or a restart bring the old one back.
+- Three things in there are not documented, but what Windows' own windows use for years: the scale of a screen (`DisplayConfig` types -3 and -4), choosing what plays sound (`IPolicyConfig`), and the list of what apps may do (`ConsentStore`).
+- Services that protect the PC, or without which it doesn't start, are left out (`LEFT_ALONE` in `pc.rs`).
 - **About the PC, not through WMI**, which other tools ask: it starts services and takes seconds. The firmware's table, the registry and a few functions of Windows have the same in 70 ms.
 - **People ask in their own words.** Each line also has the other words for it ("motherboard", "gpu", "nic"), and words like "what's my" are left out. One wrong letter, or a word that is nowhere, counts only if nothing else is found.
 - What says which PC this is, is marked (`private`), so that a copy for others can leave it out.
@@ -359,6 +365,8 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 | `bar.rs` | The bar, one for each screen |
 | `own.rs` | Hiding Windows' own taskbars and showing them again |
 | `tray.rs`, `flyout.rs` | The icons of other programs next to the clock; the small window that shows them |
+| `panels.rs` | Brings Windows' own panels to the screen whose bar was clicked |
+| `usage.rs` | How busy the PC is, every two seconds while that is shown, and never otherwise |
 | `kept.rs`, `drag.rs` | Icons the user dragged onto the bar; what hangs on the mouse meanwhile |
 | `end.rs` | Ending a program that hangs |
 | `pins.rs`, `status.rs`, `tip.rs` | Pinned apps; volume, network, battery, language; the names above the icons |
@@ -383,6 +391,8 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 | `tweaks.rs` | What can be turned off in Windows, and what that costs: a list |
 | `engine.rs` | Turns these off, and puts them back |
 | `store.rs` | The apps from the store |
+| `facts.rs` | What this PC has and uses, and what that makes of each point in the list |
+| `programs.rs` | Programs with an uninstaller of their own, and what they may leave |
 | `whole.rs` | Microsoft Edge and OneDrive, removed with everything they leave |
 | `scan.rs` | Finds what uninstalled apps left. It only looks |
 | `clean.rs` | Takes away what was ticked there, and puts it back |

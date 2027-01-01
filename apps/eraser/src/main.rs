@@ -14,13 +14,13 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use fast_common::canvas::{Canvas, Image, Rect, inside};
-use fast_common::folders::{self, Ask, Folders, Step};
+use fast_common::folders::{self, Ask, Files, Folders, Step};
 use fast_common::page::{self, Spot};
 use fast_common::scroll::Wheel;
 use fast_common::shell::{self, Taskbar};
 use fast_common::theme::Choice;
 use fast_common::window::{self, App, Button, Cx, Event, Key, Options};
-use fast_common::{apps, dialog, registry, text, update};
+use fast_common::{apps, registry, text, update};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::Result;
 
@@ -316,17 +316,22 @@ impl Eraser {
                     start: Some(PathBuf::new()),
                     create: false,
                     before: Vec::new(),
+                    files: None,
                 };
                 self.hot = None;
                 self.folders.ask(cx, Message::Folders, ask, ());
             }
             Hit::AddFile => {
-                let poster = cx.poster.clone();
-                cx.later(move |hwnd| {
-                    if let Some(path) = dialog::file(hwnd, "Erase this file", None, &[]) {
-                        poster.post(Message::Added(Added::asked(path)));
-                    }
-                });
+                let ask = Ask {
+                    title: "Which file should be erased?",
+                    button: "Add",
+                    start: None,
+                    create: false,
+                    before: Vec::new(),
+                    files: Some(Files { what: "files", kinds: &[], previews: false }),
+                };
+                self.hot = None;
+                self.folders.ask(cx, Message::Folders, ask, ());
             }
             Hit::Clear => (self.entries, self.first) = (Vec::new(), 0),
             Hit::Remove(at) => {
@@ -414,7 +419,12 @@ impl Eraser {
         match message {
             Message::Added(Added { asked: Some(path), .. }) => self.add(cx, vec![path]),
             Message::Added(added) => self.on_added(added),
-            Message::Folders(message) => return self.folders.receive(message, cx, Message::Folders),
+            Message::Folders(message) => {
+                if let Step::Chosen(path, ()) = self.folders.receive(message, cx, Message::Folders) {
+                    self.receive(cx, Message::Added(Added::asked(path)));
+                }
+                return;
+            }
             Message::Drives(drives) => {
                 // the number of free bytes changes all the time, the choice must not
                 if !drives.iter().any(|d| Some(&d.about.path) == self.drive.as_ref()) {
@@ -450,7 +460,7 @@ impl App for Eraser {
             Step::App(event) => event,
             Step::Taken => return,
             // only onto the list: erasing it is still asked for
-            Step::Chosen(folder, ()) => return self.receive(cx, Message::Added(Added::asked(folder))),
+            Step::Chosen(path, ()) => return self.receive(cx, Message::Added(Added::asked(path))),
         };
         match event {
             Event::Key(key) => self.key(cx, key),

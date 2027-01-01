@@ -132,8 +132,15 @@ pub fn split(path: &Path) -> Option<(PathBuf, String)> {
     None
 }
 
+/// Is this folder an archive, or one in an archive? An archive that is only a file in its folder is one too: whoever asks
+/// about a file, and not about where to go, wants `is_entry`.
 pub fn is_inside(path: &Path) -> bool {
     split(path).is_some()
+}
+
+/// Is this something in an archive? The archive itself is not: that is a file like any other.
+pub fn is_entry(path: &Path) -> bool {
+    split(path).is_some_and(|s| !s.1.is_empty())
 }
 
 /// Is this a place whose files can be changed? Only ZIP archives are.
@@ -1235,10 +1242,10 @@ pub fn extract_all(archive: &Archive, to: &Path, job: &Arc<Job>) -> Res<Vec<Stri
     }
 }
 
-/// Paths in archives, by archive.
+/// What is in archives, by archive. Archives themselves are left out.
 pub fn by_archive(paths: &[PathBuf]) -> Vec<(PathBuf, Vec<String>)> {
     let mut all: Vec<(PathBuf, Vec<String>)> = Vec::new();
-    for (archive, inside) in paths.iter().filter_map(|p| split(p)) {
+    for (archive, inside) in paths.iter().filter_map(|p| split(p)).filter(|s| !s.1.is_empty()) {
         match all.iter_mut().find(|a| a.0 == archive) {
             Some(found) => found.1.push(inside),
             None => all.push((archive, vec![inside])),

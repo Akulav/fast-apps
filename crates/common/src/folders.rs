@@ -1,4 +1,4 @@
-//! Choosing a folder inside of the app's own window: no second window that can end up behind the first.
+//! Choosing a folder, or a file, inside of the app's own window: no second window that can end up behind the first.
 //!
 //! An app keeps a `Folders`, draws it last, and gives it every event first. While it is open, the mouse and the keyboard
 //! belong to it. `W` is what the app wants the folder for.
@@ -6,18 +6,25 @@
 use std::ffi::OsStr;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::Result;
 
 use crate::canvas::{Align, CONTROL, Canvas, PANEL, Rect, rect};
 use crate::page::{self, Page, Spot};
+use crate::pictures::{self, Pictures};
+use crate::registry;
 use crate::scroll::{Line, Wheel};
-use crate::shell;
-use crate::text::{Edited, Field};
+use crate::shell::{self, Pixels};
+use crate::text::{self, Edited, Field};
 use crate::window::{Button, Cx, Event, Key, TITLE, menu};
 
 const ROW: f32 = 34.0;
+/// With a small picture of each file, and how large that is.
+const HIGH: f32 = 50.0;
+const PICTURE: f32 = 40.0;
 const SIDE: f32 = 190.0;
 
 /// What is asked.
@@ -31,7 +38,44 @@ pub struct Ask {
     pub create: bool,
     /// Folders from before. A click takes one at once.
     pub before: Vec<PathBuf>,
+    /// A file is wanted, not a folder.
+    pub files: Option<Files>,
 }
+
+/// Which files are shown.
+#[derive(Clone)]
+pub struct Files {
+    /// What many of them are called: "pictures".
+    pub what: &'static str,
+    /// Their extensions, in small letters. None at all: every file.
+    pub kinds: &'static [&'static str],
+    /// Small pictures of what is in them, and not their icons.
+    pub previews: bool,
+}
+
+impl Files {
+    fn has(&self, name: &str) -> bool {
+        let kind = Path::new(name).extension().unwrap_or_default();
+        self.kinds.is_empty() || self.kinds.iter().any(|k| kind.eq_ignore_ascii_case(k))
+    }
+}
+
+/// Where choosing a file begins: next to the one that is open, where the last one was, or in this folder of everybody's.
+pub fn start(open: Option<&Path>, key: &str, name: &str) -> Option<PathBuf> {
+    let last = || registry::read_text(key, LAST).map(PathBuf::from);
+    let known = || shell::known_folders().into_iter().find(|k| k.0 == name).map(|k| k.2);
+    // no drive is asked here if the folder is still there: that can take long
+    open.map(Path::to_path_buf).or_else(last).or_else(known)
+}
+
+/// The next time it begins where this file was.
+pub fn keep(key: &str, file: &Path) {
+    if let Some(folder) = file.parent().and_then(|f| f.to_str()).filter(|_| crate::window::aside().is_none()) {
+        registry::write_text(key, LAST, folder);
+    }
+}
+
+const LAST: &str = "LastFolder";
 
 /// What became of an event.
 pub enum Step<M, W> {
@@ -44,8 +88,9 @@ pub enum Step<M, W> {
 pub enum Message {
     Listed(u64, std::result::Result<Vec<Entry>, String>),
     Places(Vec<Place>),
-    /// A path that was typed, if there is such a folder.
+    /// A path that was typed, if there is such a folder, or such a file where one is wanted.
     Typed(u64, Option<PathBuf>),
+    Picture(pictures::Key, Option<Pixels>),
     Made(u64, std::result::Result<PathBuf, String>),
     Edit(VIRTUAL_KEY),
 }
@@ -53,6 +98,8 @@ pub enum Message {
 pub struct Entry {
     name: String,
     path: PathBuf,
+    /// Of a file: its size and date, and what its picture is asked for by. Without that it would have to be downloaded.
+    file: Option<(String, Option<Arc<str>>)>,
 }
 
 pub struct Place {
@@ -99,38 +146,56 @@ struct Chooser {
     hot: Option<Hit>,
     /// `hot` was reached with the Tab key.
     tabbed: bool,
+    /// What is in the files.
+    pictures: Option<Rc<Pictures>>,
+    arrived: Vec<(pictures::Key, Option<Pixels>)>,
 }
 
 pub struct Folders<W> {
     open: Option<(Chooser, W)>,
     number: u64,
+    /// Its threads stay, so it is made only once.
+    pictures: Option<Rc<Pictures>>,
+    /// What of the window's top is left free, for its buttons.
+    top: f32,
 }
 
 impl<W> Default for Folders<W> {
     fn default() -> Self {
-        Folders { open: None, number: 0 }
+        Folders { open: None, number: 0, pictures: None, top: TITLE }
     }
 }
 
-/// A folder, also one that is only a link to another, and not a hidden one.
-fn is_shown(attributes: u32) -> bool {
-    const HIDDEN: u32 = 2;
-    const FOLDER: u32 = 16;
-    attributes & (HIDDEN | FOLDER) == FOLDER
+const HIDDEN: u32 = 2;
+/// Also one that is only a link to another.
+const FOLDER: u32 = 16;
+/// The file is only in the cloud: offline, or recalled when it is opened or read.
+const ONLINE: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
+
+fn entry(e: std::fs::DirEntry, files: Option<&Files>) -> Option<Entry> {
+    let (name, about) = (e.file_name().to_string_lossy().into_owned(), e.metadata().ok()?);
+    let attributes = about.file_attributes();
+    let folder = attributes & FOLDER != 0;
+    if attributes & HIDDEN != 0 || !(folder || files.is_some_and(|f| f.has(&name))) {
+        return None;
+    }
+    let path = e.path();
+    let file = (!folder).then(|| {
+        let words = format!("{} · {}", text::size(about.file_size()), text::date(about.last_write_time()));
+        (words, (attributes & ONLINE == 0).then(|| path.to_string_lossy().into()))
+    });
+    Some(Entry { name, path, file })
 }
 
-fn list(folder: &Path) -> std::result::Result<Vec<Entry>, String> {
+fn list(folder: &Path, files: Option<&Files>) -> std::result::Result<Vec<Entry>, String> {
     let all = std::fs::read_dir(folder).map_err(|e| match e.kind() {
         std::io::ErrorKind::PermissionDenied => "Windows doesn’t let you in here.".to_string(),
         std::io::ErrorKind::NotFound => "This folder isn’t there.".to_string(),
         _ => format!("This folder can’t be opened: {e}"),
     })?;
-    let mut entries: Vec<Entry> = all
-        .flatten()
-        .filter(|e| e.metadata().is_ok_and(|m| is_shown(m.file_attributes())))
-        .map(|e| Entry { name: e.file_name().to_string_lossy().into_owned(), path: e.path() })
-        .collect();
+    let mut entries: Vec<Entry> = all.flatten().filter_map(|e| entry(e, files)).collect();
     shell::sort_by_name(&mut entries, |e| OsStr::new(&e.name));
+    entries.sort_by_key(|e| e.file.is_some());
     Ok(entries)
 }
 
@@ -191,16 +256,33 @@ fn is_drive(path: &Path) -> bool {
 }
 
 impl<W> Folders<W> {
+    /// For a window whose buttons aren't ours.
+    pub fn below(top: f32) -> Self {
+        Folders { top, ..Folders::default() }
+    }
+
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
 
     pub fn close(&mut self) {
         self.open = None;
+        if let Some(pictures) = &self.pictures {
+            pictures.clear();
+        }
     }
 
     pub fn ask<M: Send + 'static>(&mut self, cx: &Cx<M>, wrap: fn(Message) -> M, ask: Ask, what_for: W) {
         self.number += 1000; // no answer to the last one fits anymore
+        if let Some(files) = ask.files.as_ref().filter(|_| self.pictures.is_none()) {
+            let poster = cx.poster.clone();
+            let loaded = move |key, pixels| {
+                poster.post(wrap(Message::Picture(key, pixels)));
+            };
+            let new = if files.previews { Pictures::previews(2, loaded) } else { Pictures::new(1, loaded) };
+            self.pictures = Some(Rc::new(new));
+        }
+        let pictures = self.pictures.clone().filter(|_| ask.files.is_some());
         let start = ask.start.clone();
         let mut chooser = Chooser {
             ask,
@@ -220,6 +302,8 @@ impl<W> Folders<W> {
             spots: Vec::new(),
             hot: None,
             tabbed: false,
+            pictures,
+            arrived: Vec::new(),
         };
         cx.part(wrap, |cx| {
             // the disks don't wait for a NAS that sleeps
@@ -242,16 +326,20 @@ impl<W> Folders<W> {
         self.end(cx, end)
     }
 
-    pub fn receive<M: Send + 'static>(&mut self, message: Message, cx: &Cx<M>, wrap: fn(Message) -> M) {
-        if let Some((chooser, _)) = &mut self.open {
-            cx.part(wrap, |cx| chooser.receive(message, cx));
-            cx.redraw();
-        }
+    /// `Step::Chosen` if that was a file whose path was typed.
+    pub fn receive<M: Send + 'static>(&mut self, message: Message, cx: &Cx<M>, wrap: fn(Message) -> M) -> Step<M, W> {
+        let Some((chooser, _)) = &mut self.open else { return Step::Taken };
+        cx.redraw();
+        let end = cx.part(wrap, |cx| chooser.receive(message, cx));
+        self.end(cx, end)
     }
 
     fn end<M: Send + 'static>(&mut self, cx: &Cx<M>, end: Option<End>) -> Step<M, W> {
         let Some(end) = end else { return Step::Taken };
         cx.redraw();
+        if let Some(pictures) = &self.pictures {
+            pictures.clear();
+        }
         match (end, self.open.take()) {
             (End::Chosen(folder), Some((_, what_for))) => Step::Chosen(folder, what_for),
             _ => Step::Taken,
@@ -260,7 +348,7 @@ impl<W> Folders<W> {
 
     /// Over everything else.
     pub fn draw(&mut self, c: &Canvas) -> Result<()> {
-        self.open.as_mut().map_or(Ok(()), |(chooser, _)| chooser.draw(c))
+        self.open.as_mut().map_or(Ok(()), |(chooser, _)| chooser.draw(c, self.top))
     }
 }
 
@@ -278,9 +366,12 @@ impl Chooser {
         self.rows.clear();
         self.wrong.clear();
         self.number += 1;
+        if let Some(pictures) = &self.pictures {
+            pictures.clear();
+        }
         if let Some(place) = place {
-            let number = self.number;
-            cx.poster.run(move || Message::Listed(number, list(&place)));
+            let (number, files) = (self.number, self.ask.files.clone());
+            cx.poster.run(move || Message::Listed(number, list(&place, files.as_ref())));
         } else {
             self.show_drives();
         }
@@ -289,7 +380,7 @@ impl Chooser {
 
     fn show_drives(&mut self) {
         let drives = self.places.iter().filter(|p| is_drive(&p.path));
-        let drives: Vec<_> = drives.map(|p| Entry { name: p.name.clone(), path: p.path.clone() }).collect();
+        let drives: Vec<_> = drives.map(|p| Entry { name: p.name.clone(), path: p.path.clone(), file: None }).collect();
         self.entries = Some(Ok(drives));
         self.filter();
     }
@@ -342,25 +433,31 @@ impl Chooser {
     /// What the button would take: the marked folder, or the one that is open.
     fn meant(&self) -> Option<&Path> {
         match self.marked {
+            _ if self.ask.files.is_some() => self.entry(self.marked?).filter(|e| e.file.is_some()).map(|e| &*e.path),
             Some(row) => self.entry(row).map(|e| &*e.path),
             None if matches!(self.entries, Some(Err(_))) => None,
             None => self.place.as_deref(),
         }
     }
 
-    /// Goes into a row, or makes the folder it offers.
-    fn enter(&mut self, cx: Context, row: usize) {
-        if let Some(path) = self.entry(row).map(|e| e.path.clone()) {
-            return self.go(cx, Some(path));
+    /// Takes a file, goes into a folder, or makes the one that is offered.
+    fn enter(&mut self, cx: Context, row: usize) -> Option<End> {
+        if let Some((path, file)) = self.entry(row).map(|e| (e.path.clone(), e.file.is_some())) {
+            if file {
+                return Some(End::Chosen(path));
+            }
+            self.go(cx, Some(path));
+            return None;
         }
         let (Some(name), Some(place)) = (self.new_name().filter(|_| row == self.rows.len()), &self.place) else {
-            return;
+            return None;
         };
         let (path, number) = (place.join(name), self.number);
         cx.poster.run(move || {
             let made = std::fs::create_dir(&path);
             Message::Made(number, made.map(|()| path).map_err(|e| format!("The folder couldn’t be made: {e}")))
         });
+        None
     }
 
     fn mark(&mut self, row: usize) {
@@ -375,9 +472,17 @@ impl Chooser {
             Hit::Up => self.up(cx),
             Hit::Go(place) => self.go(cx, place),
             // the offer to make one has no second meaning
-            Hit::Row(row) if double || row == self.rows.len() => self.enter(cx, row),
+            // and a click on a file can only mean that one
+            Hit::Row(row) if double || row == self.rows.len() || self.ask.files.is_some() => {
+                cx.redraw();
+                return self.enter(cx, row);
+            }
             Hit::Row(row) => self.mark(row),
-            Hit::Into(row) => self.enter(cx, row),
+            Hit::Into(row) => {
+                cx.redraw();
+                return self.enter(cx, row);
+            }
+            Hit::Take(folder) if self.ask.files.is_some() => self.go(cx, Some(folder)),
             Hit::Take(folder) => return Some(End::Chosen(folder)),
             Hit::Choose => return self.meant().map(|p| End::Chosen(p.into())),
             Hit::Cancel => return Some(End::Cancelled),
@@ -408,15 +513,16 @@ impl Chooser {
             VK_RETURN => {
                 let text = self.field.text().trim().trim_matches('"').to_string();
                 if is_path(&text) {
-                    let number = self.number;
+                    let (number, files) = (self.number, self.ask.files.is_some());
                     cx.poster.run(move || {
                         let path = PathBuf::from(if text.ends_with(':') { text + "\\" } else { text });
-                        Message::Typed(number, std::path::absolute(path).ok().filter(|p| p.is_dir()))
+                        let fits = |p: &PathBuf| p.is_dir() || (files && p.is_file());
+                        Message::Typed(number, std::path::absolute(path).ok().filter(fits))
                     });
                     return None;
                 }
                 match row {
-                    Some(row) => self.enter(cx, row),
+                    Some(row) => return self.enter(cx, row),
                     None if text.is_empty() => return self.press(cx, Hit::Choose, false),
                     None => {} // nothing is called like this: not the folder around it instead
                 }
@@ -520,8 +626,9 @@ impl Chooser {
         None
     }
 
-    fn receive(&mut self, message: Message, cx: Context) {
+    fn receive(&mut self, message: Message, cx: Context) -> Option<End> {
         match message {
+            Message::Picture(key, pixels) => self.arrived.push((key, pixels)),
             Message::Listed(number, entries) if number == self.number => {
                 self.entries = Some(entries);
                 self.filter();
@@ -536,7 +643,9 @@ impl Chooser {
                 }
             }
             Message::Typed(number, folder) if number == self.number => match folder {
+                Some(file) if self.ask.files.is_some() && !file.is_dir() => return Some(End::Chosen(file)),
                 Some(folder) => self.go(cx, Some(folder)),
+                None if self.ask.files.is_some() => self.wrong = "There is nothing with this name.".into(),
                 None => self.wrong = "There is no such folder.".into(),
             },
             Message::Made(number, made) if number == self.number => match made {
@@ -546,18 +655,24 @@ impl Chooser {
             Message::Edit(code) if self.field.edit(code) == Edited::Text => self.typed(),
             _ => {}
         }
+        None
     }
 
     // ---- drawing ----
 
-    fn draw(&mut self, c: &Canvas) -> Result<()> {
+    fn draw(&mut self, c: &Canvas, strip: f32) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        let around = rect(0.0, TITLE * d, c.width, c.height);
+        for (key, pixels) in self.arrived.drain(..) {
+            if let Some(pictures) = &self.pictures {
+                pictures.loaded(c, key, pixels);
+            }
+        }
+        let around = rect(0.0, strip * d, c.width, c.height);
         c.covered();
         c.fill(around, 0x000000, 0.45);
         let wide = (c.width - 32.0 * d).min(820.0 * d);
-        let high = (c.height - TITLE * d - 28.0 * d).min(600.0 * d);
-        let (left, top) = (((c.width - wide) / 2.0).round(), ((c.height + TITLE * d - high) / 2.0).round());
+        let high = (c.height - strip * d - 28.0 * d).min(600.0 * d);
+        let (left, top) = (((c.width - wide) / 2.0).round(), ((c.height + strip * d - high) / 2.0).round());
         let card = rect(left, top, left + wide, top + high);
         c.panel(card, PANEL);
         let mut p = Page {
@@ -686,26 +801,31 @@ impl Chooser {
 
     fn list(&mut self, p: &mut Page<Hit>, area: Rect) -> Result<()> {
         let (c, d, t) = (p.canvas, p.canvas.dpi, p.canvas.theme);
+        let high = if self.pictures.is_some() { HIGH } else { ROW } * d;
         c.card(area, CONTROL);
         let inner = rect(area.left, area.top + 4.0 * d, area.right, area.bottom - 4.0 * d);
-        self.fit = (((inner.bottom - inner.top) / (ROW * d)) as usize).max(1);
+        self.fit = (((inner.bottom - inner.top) / high) as usize).max(1);
         let (count, new) = (self.count(), self.new_name());
         if count == 0 {
             self.line.hide();
             let words = match &self.entries {
                 None => "",
                 Some(Err(why)) => why,
-                Some(Ok(all)) if all.is_empty() => "No folders in here",
-                Some(Ok(_)) => "No folder has this name",
+                Some(Ok(all)) => match &self.ask.files {
+                    Some(files) if all.is_empty() => &format!("No {} in here", files.what),
+                    Some(_) => "Nothing has this name",
+                    None if all.is_empty() => "No folders in here",
+                    None => "No folder has this name",
+                },
             };
             return c.line_in(words, area, 13.0, false, Align::Centre, t.dim);
         }
         self.scroll = self.scroll.min(count.saturating_sub(self.fit));
-        let roll = c.roll(("folders", &self.place), self.scroll, ROW * d);
+        let roll = c.roll(("folders", &self.place), self.scroll, high);
         let (spots, clip) = (p.spots.len(), c.clip(inner));
         for row in roll.first..(roll.first + self.fit + 1).min(count) {
-            let y = inner.top + (row - roll.first) as f32 * ROW * d - roll.up;
-            let line = rect(area.left + 4.0 * d, y, area.right - 12.0 * d, y + ROW * d);
+            let y = inner.top + (row - roll.first) as f32 * high - roll.up;
+            let line = rect(area.left + 4.0 * d, y, area.right - 12.0 * d, y + high);
             let (hit, into) = (Hit::Row(row), Hit::Into(row));
             if self.marked == Some(row) {
                 c.round_box(line, 7.0, t.accent, 0.2);
@@ -721,6 +841,30 @@ impl Chooser {
                 c.line_in(&name, words, 13.0, true, Align::Left, t.text)?;
                 continue;
             };
+            if let Some((about, picture)) = &entry.file {
+                let side = (PICTURE * d).round();
+                let place = rect(line.left + 4.0 * d, (y + 5.0 * d).round(), line.left + 4.0 * d + side, 0.0);
+                let place = rect(place.left, place.top, place.right, place.top + side);
+                let picture = picture.as_ref().zip(self.pictures.as_ref());
+                match picture.and_then(|(name, all)| all.get(name, side as u32)) {
+                    Some(image) => {
+                        let (w, h) = (image.width, image.height);
+                        let scale = (side / w.max(h).max(1.0)).min(1.0);
+                        let (w, h) = ((w * scale).round(), (h * scale).round());
+                        let (x, y) = ((place.left + (side - w) / 2.0).round(), (place.top + (side - h) / 2.0).round());
+                        c.draw_image(&image, rect(x, y, x + w, y + h), 1.0);
+                    }
+                    None => c.symbol("\u{E8A5}", place, 18.0, t.dim)?,
+                }
+                let words = rect(place.right + 12.0 * d, y + 5.0 * d, line.right - 8.0 * d, y + 26.0 * d);
+                c.line_in(&entry.name, words, 13.0, false, Align::Left, t.text)?;
+                let below = rect(words.left, words.bottom - 2.0 * d, words.right, line.bottom - 5.0 * d);
+                c.line_in(about, below, 12.0, false, Align::Left, t.dim)?;
+                continue;
+            }
+            let sign =
+                if self.pictures.is_some() { rect(sign.left, y, sign.left + PICTURE * d, line.bottom) } else { sign };
+            let words = rect(sign.right + 8.0 * d, y, words.right, line.bottom);
             c.symbol(if is_drive(&entry.path) { "\u{EDA2}" } else { "\u{E8B7}" }, sign, 15.0, t.accent)?;
             c.line_in(&entry.name, words, 13.0, false, Align::Left, t.text)?;
             let arrow = rect(line.right - 34.0 * d, y + 3.0 * d, line.right - 4.0 * d, line.bottom - 3.0 * d);
@@ -773,9 +917,17 @@ mod tests {
             std::fs::create_dir_all(home.join(name)).unwrap();
         }
         std::fs::write(home.join("file.txt"), "x").unwrap();
-        let names: Vec<_> = list(&home).unwrap().into_iter().map(|e| e.name).collect();
+        std::fs::write(home.join("a.JPG"), "x").unwrap();
+        let names = |files: Option<Files>| -> Vec<String> {
+            list(&home, files.as_ref()).unwrap().into_iter().map(|e| e.name).collect()
+        };
+        let pictures = Files { what: "pictures", kinds: &["png", "jpg"], previews: false };
+        let all =
+            [names(None), names(Some(pictures)), names(Some(Files { what: "files", kinds: &[], previews: false }))];
         std::fs::remove_dir_all(&home).unwrap();
-        assert_eq!(names, ["a", "b2", "b10"]);
-        assert!(list(&home).is_err());
+        assert_eq!(all[0], ["a", "b2", "b10"]);
+        assert_eq!(all[1], ["a", "b2", "b10", "a.JPG"], "folders first");
+        assert_eq!(all[2], ["a", "b2", "b10", "a.JPG", "file.txt"]);
+        assert!(list(&home, None).is_err());
     }
 }

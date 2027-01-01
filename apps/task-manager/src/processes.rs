@@ -12,8 +12,8 @@ use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PWSTR, w};
 
-use crate::gpu::{self, Gpus, Use};
 use crate::nt::{self, Buffer};
+use fast_common::gpu::{self, Gpus, Use};
 
 /// A number is given to another process after the first has ended; together with the start it is unique.
 pub type Id = (u32, i64);
@@ -167,7 +167,7 @@ fn windows() -> HashMap<u32, Window> {
 /// The services that run, by their process.
 fn services() -> HashMap<u32, Arc<str>> {
     let mut found: HashMap<u32, Vec<String>> = HashMap::new();
-    for s in crate::services::list(true) {
+    for s in fast_common::services::list(true) {
         found.entry(s.process).or_default().push(s.title);
     }
     found.into_iter().map(|(id, names)| (id, names.join(", ").into())).collect()
@@ -526,7 +526,7 @@ mod tests {
     /// What Windows says about this very process, twice, with work in between.
     #[test]
     fn measures_itself() {
-        let (mut processes, gpus) = (Processes::new(), Gpus::new());
+        let (mut processes, gpus) = (Processes::new(), Gpus::default());
         processes.measure(&gpus);
         let start = Instant::now();
         let mut number = 1u64;

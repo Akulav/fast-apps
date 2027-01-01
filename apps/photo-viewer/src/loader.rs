@@ -43,8 +43,7 @@ pub enum Message {
         files: Vec<Entry>,
     },
     Update(fast_common::update::State),
-    /// Chosen in the Open dialog.
-    Open(PathBuf),
+    Folders(fast_common::folders::Message),
     Details {
         path: PathBuf,
         rows: Vec<(&'static str, String)>,
@@ -93,6 +92,10 @@ impl Loader {
     /// From now on messages also wake this window.
     pub fn attach(&self, hwnd: HWND) {
         self.window.store(hwnd.0 as isize, Ordering::SeqCst);
+    }
+
+    pub fn sender(&self) -> Sender<Message> {
+        self.send.clone()
     }
 
     pub fn poster(&self) -> impl Fn(Message) + Send + use<> {

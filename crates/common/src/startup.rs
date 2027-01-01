@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use fast_common::{registry, shell};
+use crate::{registry, shell};
 use windows::Win32::Storage::FileSystem::SearchPathW;
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use windows::Win32::UI::Shell::*;

@@ -14,9 +14,9 @@ use windows::core::Result;
 
 use crate::disk::Disk;
 use crate::processes::Process;
-use crate::services::{self, By, Service};
 use crate::table::{COLUMNS, Column, Pick, Row, duration, percent, rate, status_of};
 use crate::{Device, Hit, Past, ROW, TABS, Tab, Tasks};
+use fast_common::services::{self, By, Service};
 
 /// The side bar of every page (`Page::new`).
 const SIDE: f32 = page::WIDE;

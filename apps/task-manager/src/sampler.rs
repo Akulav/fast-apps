@@ -9,10 +9,10 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::IsIconic;
 
 use crate::disk::{Disk, Disks};
-use crate::gpu::{Gpu, Gpus};
 use crate::processes::{Group, Process, Processes, group};
 use crate::sensors::{self, Sensors};
 use crate::system::{Cpu, Machine, Memory, Network};
+use fast_common::gpu::{Gpu, Gpus};
 
 #[derive(Default)]
 pub struct Snapshot {
@@ -123,7 +123,7 @@ impl Sampler {
 fn run(opened: &Receiver<Window>) {
     let mut disks = AllDisks::new();
     let folder = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into());
-    let (mut gpus, mut machine) = (Gpus::new(), Machine::new());
+    let (mut gpus, mut machine) = (Gpus::default(), Machine::new());
     let mut processes = Processes::new();
     let mut window: Option<Window> = None;
     let mut looks = 0u32;

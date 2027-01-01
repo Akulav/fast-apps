@@ -102,11 +102,11 @@ impl Task {
 
 /// Is this for an archive rather than for Windows?
 pub fn is_ours(op: &Op) -> bool {
-    let first = |files: &[PathBuf]| files.first().is_some_and(|f| archive::is_inside(f));
+    let first = |files: &[PathBuf]| files.first().is_some_and(|f| archive::is_entry(f));
     match op {
         Op::Copy { files, to } | Op::Move { files, to } => first(files) || archive::is_inside(to),
         Op::Delete { files, .. } | Op::RenameAll { files, .. } => first(files),
-        Op::Rename { file, .. } => archive::split(file).is_some_and(|s| !s.1.is_empty()),
+        Op::Rename { file, .. } => archive::is_entry(file),
         Op::NewFolder { inside, .. } | Op::NewFile { inside, .. } => archive::is_inside(inside),
     }
 }
@@ -184,5 +184,45 @@ fn files(op: &Op, job: &Arc<Job>) -> Res<Vec<String>> {
             std::fs::File::create_new(&file).map_err(archive::say(&file))?;
             pack::change(&archive, &Change::Add { files: vec![file], inside }, job)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An archive in a folder is a file like any other: only what is in it is for us.
+    #[test]
+    fn archives_are_files_too() {
+        let top = std::env::temp_dir().join(format!("fast-files-whole-{}", std::process::id()));
+        std::fs::create_dir_all(top.join("to")).unwrap();
+        for name in ["a.tar.gz", "b.rar", "c.zip", "d.7z", "e.gz", "f.iso"] {
+            let (file, to) = (top.join(name), top.join("to"));
+            std::fs::write(&file, "x").unwrap();
+            let all = |files: Vec<PathBuf>| {
+                [
+                    Op::Delete { files: files.clone(), forever: false },
+                    Op::Delete { files: files.clone(), forever: true },
+                    Op::Copy { files: files.clone(), to: to.clone() },
+                    Op::Move { files: files.clone(), to: to.clone() },
+                    Op::RenameAll { files: files.clone(), stem: "x".into() },
+                    Op::Rename { file: files[0].clone(), name: "x".into() },
+                ]
+            };
+            assert!(all(vec![file.clone()]).iter().all(|op| !is_ours(op)), "{name}");
+            assert!(archive::by_archive(std::slice::from_ref(&file)).is_empty(), "{name}");
+            if archive::kind(name).is_some() {
+                assert!(all(vec![file.join("in it")]).iter().all(is_ours), "{name}");
+                assert!(is_ours(&Op::Copy { files: vec![to.join("x")], to: file.clone() }), "{name}");
+            }
+            let op = Op::Delete { files: vec![file.clone()], forever: false };
+            let gone = crate::ops::run(Default::default(), &op, None).unwrap().unwrap();
+            assert!(!file.exists(), "{name}");
+            // tests leave nothing in the recycle bin
+            let card = crate::progress::Transfer::back("", &[], || ());
+            crate::ops::undo(Default::default(), &gone, &card).unwrap();
+            assert!(file.exists(), "{name}");
+        }
+        std::fs::remove_dir_all(&top).unwrap();
     }
 }

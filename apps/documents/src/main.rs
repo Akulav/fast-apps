@@ -518,6 +518,7 @@ impl Documents {
             start: self.folder.clone(),
             create: false,
             before: folders().into_iter().filter(other).collect(),
+            files: None,
         };
         self.hot = None;
         self.folders.ask(cx, Message::Folders, ask, ());
@@ -621,7 +622,10 @@ impl Documents {
             }
             Message::News(opened, news) if opened == self.opened => self.news(cx, news),
             Message::Chose(command) => self.chose(command),
-            Message::Folders(message) => return self.folders.receive(message, cx, Message::Folders),
+            Message::Folders(message) => {
+                self.folders.receive(message, cx, Message::Folders);
+                return;
+            }
             Message::Known(known) => self.known = known,
             Message::Update(update::State::Available(version)) => {
                 self.notify(cx, format!("Version {version} is available"));

@@ -35,6 +35,19 @@ pub struct Pictures {
 impl Pictures {
     /// `loaded` is called on another thread: it should send what it gets to the window, for `Pictures::loaded`.
     pub fn new(threads: usize, loaded: impl Fn(Key, Option<Pixels>) + Send + Clone + 'static) -> Self {
+        Self::with(threads, load, loaded)
+    }
+
+    /// What is in the files, where Windows can show that, and not their icons.
+    pub fn previews(threads: usize, loaded: impl Fn(Key, Option<Pixels>) + Send + Clone + 'static) -> Self {
+        Self::with(threads, preview, loaded)
+    }
+
+    fn with(
+        threads: usize,
+        load: fn(&str, u32) -> Option<Pixels>,
+        loaded: impl Fn(Key, Option<Pixels>) + Send + Clone + 'static,
+    ) -> Self {
         let queue = Queue::default();
         for _ in 0..threads {
             let (queue, loaded) = (queue.clone(), loaded.clone());
@@ -86,6 +99,12 @@ impl Pictures {
     pub fn loaded(&self, canvas: &Canvas, key: Key, pixels: Option<Pixels>) {
         let image = pixels.and_then(|(w, h, data)| canvas.image(w, h, &data).ok());
         self.ready.borrow_mut().insert(key, image);
+    }
+
+    /// Nothing of it is needed any more, and nothing that waits.
+    pub fn clear(&self) {
+        self.queue.0.lock().unwrap().clear();
+        self.ready.borrow_mut().clear();
     }
 
     /// Keeps only what is still needed.

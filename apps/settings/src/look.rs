@@ -193,23 +193,81 @@ pub fn page(name: &str, id: &str) -> (Badge, usize) {
     found.map_or((("\u{E713}", Grey), REST), |p| ((p.1, p.2), p.3))
 }
 
-/// Of a list in the side bar: what stands for it, and what one finds there.
-pub fn kind(name: &str) -> (Badge, &'static str) {
+/// A page of what is changed right here.
+pub struct Topic {
+    pub name: &'static str,
+    pub badge: Badge,
+    pub words: &'static str,
+    /// Of `own.rs` and of `live`, in this order.
+    pub groups: &'static [&'static str],
+}
+
+const fn here(
+    name: &'static str,
+    symbol: &'static str,
+    tint: Tint,
+    words: &'static str,
+    groups: &'static [&'static str],
+) -> Topic {
+    Topic { name, badge: (symbol, tint), words, groups }
+}
+
+pub const TOPICS_HERE: [Topic; 12] = [
+    here("Screens and sound", "\u{E7F4}", Blue, "Size, speed, and what plays", &["Screens", "Sound"]),
+    here("Look", "\u{E790}", Pink, "Light and dark, the desktop and effects", &["Look", "Desktop"]),
+    here(
+        "Taskbar and windows",
+        "\u{E90E}",
+        Sky,
+        "Snapping and moving, and Windows’ own taskbar",
+        &["Windows on the screen", "Windows’ taskbar"],
+    ),
+    here("Explorer", "\u{E8B7}", Orange, "What folders show, and how", &["Explorer"]),
+    here("Mouse and keyboard", "\u{E962}", Grey, "Speed, wheel, and the special keys", &["Mouse", "Keyboard"]),
+    here("Network", "\u{E968}", Blue, "Wireless, addresses and a proxy", &["Network", "Proxy"]),
+    here(
+        "Programs",
+        "\u{E71D}",
+        Teal,
+        "What starts by itself, and what may speak up",
+        &["Programs that start with Windows", "Notifications"],
+    ),
+    here("Privacy", "\u{E72E}", Green, "What apps may see, hear and tell", &["Privacy", "What apps may do"]),
+    here(
+        "Time and formats",
+        "\u{E787}",
+        Red,
+        "The clock, dates and numbers",
+        &["Date and time", "How dates and numbers look"],
+    ),
+    here(
+        "Easier to use",
+        "\u{E776}",
+        Violet,
+        "Larger, calmer, easier to hit",
+        &["Easier to see", "Easier to hear and to press"],
+    ),
+    here("Power and games", "\u{E83F}", Green, "Sleep, buttons and full speed", &["Power", "Games"]),
+    here(
+        "System",
+        "\u{E770}",
+        Blue,
+        "The PC’s name, printers, variables and services",
+        &["System", "This PC", "Printers", "Environment variables", "Services"],
+    ),
+];
+
+/// What stands for a group or a list, next to what was found.
+pub fn kind(name: &str) -> Badge {
+    if let Some(topic) = TOPICS_HERE.iter().find(|t| t.groups.contains(&name)) {
+        return topic.badge;
+    }
     match name {
-        "Look" => (("\u{E790}", Pink), "Light and dark, colours and effects"),
-        "Windows’ taskbar" => (("\u{E90E}", Blue), "For when you don’t use Fast Taskbar"),
-        "Explorer" => (("\u{E8B7}", Orange), "What folders show, and how"),
-        "Mouse" => (("\u{E962}", Grey), "Speed, wheel and pointer"),
-        "Keyboard" => (("\u{E92E}", Grey), "Repeating, and the special keys"),
-        "Windows on the screen" => (("\u{E7C4}", Teal), "Snapping, moving and closing"),
-        "Power" => (("\u{E83F}", Green), "When the screen goes off and the PC sleeps"),
-        "Games" => (("\u{E7FC}", Violet), "Full speed, and nothing in between"),
-        "System" => (("\u{E770}", Blue), "Starting, clipboard and everything else"),
-        "Old windows with settings" => (("\u{E713}", Grey), ""),
-        "Manage this PC" => (("\u{E770}", Blue), ""),
-        "Look and repair" => (("\u{E90F}", Orange), ""),
-        "Security and accounts" => (("\u{EA18}", Green), ""),
-        _ => (page(name, "").0, ""),
+        "Old windows with settings" => ("\u{E713}", Grey),
+        "Manage this PC" => ("\u{E770}", Blue),
+        "Look and repair" => ("\u{E90F}", Orange),
+        "Security and accounts" => ("\u{EA18}", Green),
+        _ => page(name, "").0,
     }
 }
 
@@ -240,10 +298,16 @@ mod tests {
     #[test]
     fn each_list_has_its_own_look() {
         for own in crate::own::ALL {
-            assert!(!kind(own.group).1.is_empty(), "{}", own.group);
+            assert!(TOPICS_HERE.iter().any(|t| t.groups.contains(&own.group)), "{}", own.group);
         }
+        // no group is on two pages
+        let mut all: Vec<&str> = TOPICS_HERE.iter().flat_map(|t| t.groups.iter().copied()).collect();
+        let count = all.len();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), count);
         for tool in crate::catalog::TOOLS {
-            assert_ne!(kind(tool).0, (("\u{E713}"), Tint::Red));
+            assert_ne!(kind(tool), ("\u{E713}", Tint::Red));
         }
     }
 }

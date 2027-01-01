@@ -1,8 +1,8 @@
-//! Windows things around the picture: the clipboard, the Open dialog, the default app, the settings.
+//! Windows things around the picture: the clipboard, the default app, the settings.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use fast_common::{dialog, registry, settings, shell};
+use fast_common::{registry, settings, shell};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Ole::{CF_DIB, CF_HDROP};
@@ -10,11 +10,6 @@ use windows::Win32::UI::Shell::*;
 use windows::core::{HSTRING, Result};
 
 use crate::decode::{Decoded, EXTENSIONS, Turn};
-
-pub fn open_dialog(hwnd: HWND) -> Option<PathBuf> {
-    let pictures = EXTENSIONS.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";");
-    dialog::file(hwnd, "Open a picture", None, &[("Pictures", &pictures), ("All files", "*.*")])
-}
 
 /// The name of our file type in the registry, the same as in the setup script.
 const PROG_ID: &str = "Akulav.FastPhotoViewer";

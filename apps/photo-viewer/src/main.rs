@@ -30,12 +30,14 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
 use edit::{Area, Grip};
-use fast_common::canvas::{CONTROL, Image, rect};
+use fast_common::canvas::{self, CONTROL, Image, rect};
+use fast_common::folders::{self, Ask, Files, Folders, Step};
 use fast_common::menu;
 use fast_common::page::{self, Spot};
 use fast_common::scroll::Wheel;
 use fast_common::theme::{self, Theme};
 use fast_common::update::{self, State};
+use fast_common::window::{Cx, Event};
 use fast_common::{VERSION, apps, shell as windows_shell, window};
 use gpu::{Canvas, Device, Placement, Texture};
 use loader::{Entry, Loader, Message, Picture, Player, WM_WAKE};
@@ -163,6 +165,7 @@ struct Shown {
 }
 
 struct App {
+    folders: Folders<()>,
     hwnd: HWND,
     canvas: Canvas,
     loader: Loader,
@@ -231,6 +234,35 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 impl App {
     fn current(&self) -> Option<&Path> {
         self.files.get(self.index).map(|e| e.path.as_path())
+    }
+
+    fn cx(&self) -> Cx<Message> {
+        let send = self.loader.sender();
+        Cx::of(self.hwnd, move |message| send.send(message).is_ok())
+    }
+
+    /// Asks for a picture, inside of this window.
+    fn ask(&mut self) {
+        self.slides = false;
+        (self.cursor_hidden, self.hot) = (false, None);
+        self.set_arrow(None);
+        let ask = Ask {
+            title: "Open a picture",
+            button: "Open",
+            start: folders::start(self.current().and_then(Path::parent), shell::KEY, "Pictures"),
+            create: false,
+            before: Vec::new(),
+            files: Some(Files { what: "pictures", kinds: decode::EXTENSIONS, previews: true }),
+        };
+        let cx = self.cx();
+        self.folders.ask(&cx, Message::Folders, ask, ());
+    }
+
+    fn chosen(&mut self, step: Step<Message, ()>) {
+        if let Step::Chosen(path, ()) = step {
+            folders::keep(shell::KEY, &path);
+            self.open(&path);
+        }
     }
 
     fn open(&mut self, path: &Path) {
@@ -376,7 +408,11 @@ impl App {
                     self.notify(Notice::Update(version));
                 }
             }
-            Message::Open(path) => self.open(&path),
+            Message::Folders(message) => {
+                let cx = self.cx();
+                let step = self.folders.receive(message, &cx, Message::Folders);
+                self.chosen(step);
+            }
             Message::Details { path, rows } => {
                 if self.current() == Some(&path) {
                     self.details = Some(rows);
@@ -603,7 +639,9 @@ impl App {
         }
         let texture = self.frame.as_ref().or(self.picture().map(|p| &p.texture));
         let white = texture.is_some_and(|t| t.wide).then(|| self.loader.device.wait().screen().white);
-        let drawn = self.canvas.compose_hdr(white).and_then(|_| self.draw());
+        let mut folders = std::mem::take(&mut self.folders);
+        let drawn = self.canvas.compose_hdr(white).and_then(|_| self.draw(&mut folders));
+        self.folders = folders;
         if let Ok(spots) = drawn {
             self.spots = spots;
         } else if let Err(e) = drawn {
@@ -618,7 +656,7 @@ impl App {
         }
     }
 
-    fn draw(&self) -> windows::core::Result<Vec<Spot<Action>>> {
+    fn draw(&self, folders: &mut Folders<()>) -> windows::core::Result<Vec<Spot<Action>>> {
         let canvas = &self.canvas;
         canvas.begin(self.starts());
         let mut spots = Vec::new();
@@ -677,6 +715,7 @@ impl App {
                 Notice::Text(text) => canvas.notice(text)?,
             }
         }
+        folders.draw(canvas)?;
         canvas.end()?;
         Ok(spots)
     }
@@ -735,6 +774,14 @@ impl App {
         unsafe { SetTimer(Some(self.hwnd), TIMER_FRAME, wait.as_millis() as u32, None) };
     }
 
+    /// Windows says when the mouse leaves the window.
+    fn track_mouse(&mut self) {
+        self.mouse_inside = true;
+        let size = size_of::<TRACKMOUSEEVENT>() as u32;
+        let mut track = TRACKMOUSEEVENT { cbSize: size, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
+        let _ = unsafe { TrackMouseEvent(&mut track) };
+    }
+
     fn mouse_moved(&mut self, x: f32, y: f32) {
         let (dx, dy) = (x - self.mouse.0, y - self.mouse.1);
         if self.mouse_inside && (dx, dy) == (0.0, 0.0) {
@@ -742,14 +789,7 @@ impl App {
         }
         self.mouse = (x, y);
         if !self.mouse_inside {
-            self.mouse_inside = true;
-            let mut track = TRACKMOUSEEVENT {
-                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
-                hwndTrack: self.hwnd,
-                dwHoverTime: 0,
-            };
-            let _ = unsafe { TrackMouseEvent(&mut track) };
+            self.track_mouse();
         }
         if window::is_full_screen() {
             self.cursor_hidden = false;
@@ -777,6 +817,13 @@ impl App {
     }
 
     /// Is nothing open, and the page with the button for it shown?
+    /// Is the mouse where a name can be typed?
+    fn over_text(&self) -> bool {
+        let mut at = POINT::default();
+        let known = unsafe { GetCursorPos(&mut at).is_ok() && ScreenToClient(self.hwnd, &mut at).as_bool() };
+        known && self.folders.is_open() && self.canvas.is_writable(at.x as f32, at.y as f32)
+    }
+
     fn starts(&self) -> bool {
         let nothing = self.shown.is_none() && self.files.is_empty() && self.opening.is_none();
         nothing && self.settings.is_none() && self.crop.is_none()
@@ -945,14 +992,7 @@ fn run(hwnd: HWND, command: Command) {
     let current = || with(|a| a.current().map(Path::to_path_buf)).flatten();
     match command {
         Command::Open => {
-            let Some(post) = with(|a| a.loader.poster()) else { return };
-            let owner = hwnd.0 as isize;
-            // on a thread of its own, where text input works
-            std::thread::spawn(move || {
-                if let Some(path) = shell::open_dialog(HWND(owner as _)) {
-                    post(Message::Open(path));
-                }
-            });
+            with(|a| a.ask());
         }
         Command::ShowInFolder => {
             if let Some(path) = current() {
@@ -1086,6 +1126,23 @@ fn toggle_fullscreen(hwnd: HWND) {
     }
 }
 
+/// What the mouse and the keyboard do while a picture is chosen.
+fn in_folders(event: Event<Message>) {
+    let cx = with(|a| {
+        if matches!(event, Event::Move(..)) && !a.mouse_inside {
+            a.track_mouse();
+        }
+        a.mouse_inside &= !matches!(event, Event::Leave);
+        let cx = a.cx();
+        let step = a.folders.event(event, &cx, Message::Folders);
+        a.chosen(step);
+        cx
+    });
+    if let Some(cx) = cx {
+        cx.do_later();
+    }
+}
+
 fn menu(hwnd: HWND, mut at: POINT) {
     if at.x == -1 && at.y == -1 {
         at = POINT { x: 24, y: 24 }; // opened with the keyboard
@@ -1121,6 +1178,7 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
     }
     if message == fast_common::settings::changed_message() {
+        fast_common::frost::look(hwnd);
         with(|a| {
             let before = std::mem::replace(&mut a.preferences, Preferences::load());
             if before.hdr != a.preferences.hdr {
@@ -1133,7 +1191,30 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
     if let Some(done) = menu::message(message, wparam, lparam) {
         return done;
     }
+    if with(|a| a.folders.is_open()) == Some(true) {
+        match message {
+            WM_SYSKEYDOWN => {} // Alt+F4
+            WM_CONTEXTMENU => return LRESULT(0),
+            _ => {
+                if let Some(event) = window::input(message, wparam, lparam) {
+                    in_folders(event);
+                    return LRESULT(0);
+                }
+            }
+        }
+    }
     match message {
+        WM_TIMER if wparam.0 == canvas::BLINK => {
+            let _ = unsafe { KillTimer(Some(hwnd), canvas::BLINK) };
+            with(|a| a.update());
+        }
+        WM_SETFOCUS | WM_KILLFOCUS => {
+            with(|a| {
+                a.canvas.wake_caret();
+                a.update();
+            });
+            return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+        }
         WM_WAKE => {
             with(|a| {
                 while let Ok(message) = a.messages.try_recv() {
@@ -1333,7 +1414,10 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             let length = unsafe { DragQueryFileW(drop, 0, Some(&mut name)) } as usize;
             unsafe { DragFinish(drop) };
             let path = PathBuf::from(HSTRING::from_wide(&name[..length]).to_os_string());
-            with(|a| a.open(&path));
+            with(|a| {
+                a.folders.close();
+                a.open(&path);
+            });
             let _ = unsafe { SetForegroundWindow(hwnd) };
         }
         WM_TIMER if wparam.0 == TIMER_SLIDES => {
@@ -1377,7 +1461,10 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         }
         WM_TIMER if wparam.0 == TIMER_CURSOR => unsafe {
             let _ = KillTimer(Some(hwnd), TIMER_CURSOR);
-            if with(|a| a.cursor_hidden = window::is_full_screen()).is_some() && GetForegroundWindow() == hwnd {
+            if with(|a| a.cursor_hidden = window::is_full_screen() && !a.folders.is_open()).is_some()
+                && with(|a| a.cursor_hidden) == Some(true)
+                && GetForegroundWindow() == hwnd
+            {
                 SetCursor(None);
             }
         },
@@ -1396,6 +1483,10 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
                 None => IDC_CROSS,
             };
             unsafe { SetCursor(LoadCursorW(None, shape).ok()) };
+            return LRESULT(1);
+        }
+        WM_SETCURSOR if lparam.0 as u16 as u32 == HTCLIENT && with(|a| a.over_text()) == Some(true) => {
+            unsafe { SetCursor(LoadCursorW(None, IDC_IBEAM).ok()) };
             return LRESULT(1);
         }
         WM_SETCURSOR if lparam.0 as u16 as u32 == HTCLIENT && with(|a| a.cursor_hidden) == Some(true) => {
@@ -1501,6 +1592,8 @@ fn start() -> windows::core::Result<()> {
 
     let mut app = App {
         hwnd,
+        // the strip at the top is Windows' own
+        folders: Folders::below(0.0),
         canvas,
         loader,
         messages,
@@ -1587,6 +1680,10 @@ fn start() -> windows::core::Result<()> {
         let _ = UpdateWindow(hwnd);
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            // letters are only of use where something can be written
+            if message.message == WM_KEYDOWN && with(|a| a.folders.is_open()) == Some(true) {
+                let _ = TranslateMessage(&message);
+            }
             DispatchMessageW(&message);
         }
     }

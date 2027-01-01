@@ -1,4 +1,5 @@
-//! The soft colours behind every window: the wallpaper, as if seen through frosted glass. It is made once, when there is
+//! The colours behind every window, if the user wants it so: the wallpaper, as if seen through frosted glass. Otherwise
+//! they are `canvas::light_pixels`, and nothing here is done. The glass is made once, when there is
 //! another wallpaper, and as small as a stamp, so it takes neither time nor memory. It looks the same whether or not
 //! Windows' own transparency is on.
 
@@ -14,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::canvas::{linear, mix};
 use crate::theme::Theme;
-use crate::{pictures, registry};
+use crate::{pictures, registry, settings};
 
 pub const SIZE: (usize, usize) = (96, 54);
 const COUNT: usize = SIZE.0 * SIZE.1;
@@ -29,6 +30,7 @@ static NOW: RwLock<Option<(u64, Arc<Soft>)>> = RwLock::new(None);
 /// Goes up with each new one.
 static TURN: AtomicU32 = AtomicU32::new(0);
 static MAKING: AtomicBool = AtomicBool::new(false);
+static WANTED: AtomicBool = AtomicBool::new(false);
 
 pub fn turn() -> u32 {
     TURN.load(Relaxed)
@@ -80,6 +82,16 @@ pub fn first(window: HWND) {
 /// Has the one that was made last at once, and looks on a thread of its own if the wallpaper is still the same. The window
 /// is drawn again if it isn't.
 pub fn look(window: HWND) {
+    let wanted = settings::GLASS.on();
+    if WANTED.swap(wanted, Relaxed) != wanted {
+        TURN.fetch_add(1, Relaxed);
+        let _ = unsafe { InvalidateRect(Some(window), None, false) };
+    }
+    if !wanted {
+        // one that isn't seen takes no memory
+        *NOW.write().unwrap() = None;
+        return;
+    }
     if NOW.read().unwrap().is_none()
         && let Some((mark, soft)) = kept()
     {
@@ -210,7 +222,7 @@ fn tint(p: [f32; 3], t: &Theme) -> [f32; 3] {
 /// Red, green, blue and alpha, in finer steps than a screen has: none of them can be seen once it is stretched. None while
 /// no wallpaper is known.
 pub fn pixels(t: &Theme) -> Option<Vec<[u16; 4]>> {
-    let soft = NOW.read().unwrap().as_ref()?.1.clone();
+    let soft = NOW.read().unwrap().as_ref().filter(|_| WANTED.load(Relaxed))?.1.clone();
     Some(tinted(&soft, t))
 }
 
@@ -231,7 +243,8 @@ pub fn screen(at: POINT) -> RECT {
 
 /// The one colour it has at a point of the screen, for what can't have more than one, such as a menu.
 pub fn colour_at(t: &Theme, at: POINT) -> u32 {
-    let Some((_, soft)) = NOW.read().unwrap().clone() else { return t.surface };
+    let now = NOW.read().unwrap().clone().filter(|_| WANTED.load(Relaxed));
+    let Some((_, soft)) = now else { return t.surface };
     let screen = screen(at);
     let part = |at: i32, from: i32, to: i32, of: usize| {
         let part = (at - from) as f32 / (to - from).max(1) as f32;

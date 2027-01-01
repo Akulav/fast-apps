@@ -49,6 +49,18 @@ const fn switch(key: &'static str, name: &'static str, on: bool, title: &'static
     Setting { key, name, title, detail, default: on as u32, choices: &[] }
 }
 
+/// Of all apps. It is no switch of one app: the launcher shows it next to light and dark.
+pub const GLASS: Setting = Setting {
+    choices: &[("Charcoal", 0), ("Wallpaper", 1)],
+    ..switch(
+        registry::SUITE,
+        "Glass",
+        false,
+        "Behind the windows",
+        "Calm colours of its own, or your wallpaper as if seen through frosted glass.",
+    )
+};
+
 const FILES: &str = "Software\\Akulav\\Fast Files";
 pub const VIEW: Setting = Setting {
     choices: &[("List", 0), ("Pictures", 1)],
@@ -176,8 +188,26 @@ pub const TASKBAR_APART: Setting = Setting {
          Windows about them.",
     )
 };
+pub const TASKBAR_SCREENS: Setting = Setting {
+    choices: &[("Main", 0), ("All", 1), ("Own", 2)],
+    ..switch(
+        TASKBAR,
+        "Screens",
+        false,
+        "Apps on several screens",
+        "Main: the taskbar of the main screen shows all open apps, the others those on their screen. All: each shows all. \
+         Own: each only those on its screen.",
+    )
+};
 pub const TASKBAR_SECONDS: Setting =
     switch(TASKBAR, "Seconds", false, "Seconds in the clock", "It is drawn once a second then.");
+pub const TASKBAR_USAGE: Setting = switch(
+    TASKBAR,
+    "Usage",
+    false,
+    "How busy the PC is",
+    "Small numbers on the right: processor, graphics card and memory. A click opens Fast Task Manager.",
+);
 
 const NOTEPAD: &str = "Software\\Akulav\\Fast Notepad";
 pub const WRAP: Setting =
@@ -204,7 +234,11 @@ pub const ALL: &[(App, &str, &[Setting])] = &[
     (apps::NOTEPAD, "Notepad", &[WRAP, NUMBERS, SPACES, TAB, KEEP]),
     (apps::TASKS, "Tasks", &[PAUSE, GROUPED, EVERY_THREAD, STAY_ON_TOP]),
     (apps::START, "Start", &[START_ON, START_REPLACES, START_FILES, START_TASKS]),
-    (apps::TASKBAR, "Taskbar", &[TASKBAR_ON, TASKBAR_PLACE, TASKBAR_APART, TASKBAR_NAMES, TASKBAR_SECONDS]),
+    (
+        apps::TASKBAR,
+        "Taskbar",
+        &[TASKBAR_ON, TASKBAR_PLACE, TASKBAR_SCREENS, TASKBAR_APART, TASKBAR_NAMES, TASKBAR_SECONDS, TASKBAR_USAGE],
+    ),
 ];
 
 #[cfg(test)]

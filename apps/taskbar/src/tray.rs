@@ -90,10 +90,15 @@ type Found = (IUIAutomationElement, String, bool);
 
 /// Has Windows' own taskbar behind ours for as long as `work` takes. If that says so, it is shown for everyone to see then.
 fn behind_ours(bar: isize, work: impl FnOnce(HWND) -> bool + Send + 'static) {
-    if BEFORE.compare_exchange(0, bar, Relaxed, Relaxed).is_err() {
-        return; // it is open already
-    }
     std::thread::spawn(move || {
+        // open already, perhaps from another screen's bar: that one is just closing then
+        let begin = Instant::now();
+        while BEFORE.compare_exchange(0, bar, Relaxed, Relaxed).is_err() {
+            if begin.elapsed() > Duration::from_millis(600) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let mut wanted = false;
         if let Some(own) = own::find().first().map(|o| o.hwnd()) {

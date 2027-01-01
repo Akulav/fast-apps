@@ -8,10 +8,12 @@ mod end;
 mod flyout;
 mod kept;
 mod own;
+mod panels;
 mod pins;
 mod status;
 mod tip;
 mod tray;
+mod usage;
 mod watch;
 
 use fast_common::canvas::{Canvas, Image};
@@ -73,12 +75,14 @@ enum Hit {
     Launcher,
 }
 
-const ALL: [settings::Setting; 5] = [
+const ALL: [settings::Setting; 7] = [
     settings::TASKBAR_ON,
     settings::TASKBAR_PLACE,
+    settings::TASKBAR_SCREENS,
     settings::TASKBAR_APART,
     settings::TASKBAR_NAMES,
     settings::TASKBAR_SECONDS,
+    settings::TASKBAR_USAGE,
 ];
 
 struct Settings {

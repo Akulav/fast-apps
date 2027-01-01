@@ -1,11 +1,14 @@
 //! Fast Debloat: turns off what Windows does for others, removes apps nobody asked for, and what uninstalled ones left
-//! behind. `tweaks.rs` is the list of switches and `engine.rs` turns them, `store.rs` knows the apps from the store,
+//! behind. `tweaks.rs` is the list of switches, `engine.rs` turns them, and `facts.rs` knows what this PC has and uses.
+//! `store.rs` knows the apps from the store, `programs.rs` has the others removed by their own uninstallers,
 //! `whole.rs` removes Edge and OneDrive, `scan.rs` finds leftovers and `clean.rs` takes them away. This file is the window. Nothing is ticked before the user
 //! does it, and all of it can be put back.
 #![windows_subsystem = "windows"]
 
 mod clean;
 mod engine;
+mod facts;
+mod programs;
 mod scan;
 mod store;
 mod tweaks;
@@ -18,6 +21,7 @@ use fast_common::canvas::{Align, CARD, Canvas, Image, Rect, inside, rect};
 use fast_common::hive;
 use fast_common::page::{self, Page, Spot, TabItem, WIDE};
 use fast_common::scroll::{Line, Wheel};
+use fast_common::text::{Edited, Field};
 use fast_common::theme::Choice;
 use fast_common::window::{self, App, Button, Cx, Event, Item as Entry, Key, Options, TITLE};
 use fast_common::{apps, registry, shell, text, update};
@@ -50,6 +54,9 @@ enum Hit {
     Row(usize),
     /// All of a kind, on or off.
     All(&'static str),
+    /// A group is opened, or closed.
+    Fold(&'static str),
+    Search,
     Advised,
     Remove,
     Yes,
@@ -76,6 +83,8 @@ enum Command {
 }
 
 enum Message {
+    /// A command of the search field's menu.
+    Edit(VIRTUAL_KEY),
     Rows(usize, Vec<Row>),
     /// What became of it, in words.
     Done(usize, String),
@@ -104,6 +113,7 @@ type Context<'a> = &'a Cx<Message>;
 enum Subject {
     Tweak(&'static Tweak),
     App(store::App),
+    Program(programs::Program),
     /// Edge or OneDrive, with everything they leave.
     Whole(whole::Found),
     Left(Item),
@@ -116,6 +126,8 @@ enum Lock {
     Administrator,
     /// It is as it should be already.
     Done,
+    /// The PC needs it right now.
+    Used,
 }
 
 struct Row {
@@ -128,6 +140,14 @@ struct Row {
     size: Option<u64>,
     ticked: bool,
     lock: Lock,
+}
+
+impl Row {
+    /// Is this word, in small letters, in what it says? Or in what exactly it changes.
+    fn has(&self, word: &str) -> bool {
+        let exactly = || matches!(self.subject, Subject::Tweak(t) if t.exactly().to_lowercase().contains(word));
+        [&*self.name, &self.why, self.group].iter().any(|t| t.to_lowercase().contains(word)) || exactly()
+    }
 }
 
 /// What the list shows, line by line.
@@ -143,12 +163,16 @@ struct List {
     /// None while it looks.
     rows: Option<Vec<Row>>,
     scroll: usize,
+    /// The groups of which only the heading is shown.
+    closed: HashSet<&'static str>,
 }
 
 struct Debloat {
     tab: Tab,
     /// For the first three tabs.
     lists: [List; 3],
+    /// Shows only what fits, in all groups.
+    search: Field,
     busy: bool,
     asking: bool,
     kept: Kept,
@@ -182,7 +206,18 @@ fn find(list: usize) -> Message {
                 lock: Lock::Free,
                 subject: Subject::App(app),
             };
-            let mut rows: Vec<Row> = whole::list().into_iter().map(whole_row).collect();
+            let installed = |program: programs::Program| Row {
+                group: programs::GROUP,
+                name: program.name.clone(),
+                why: program.words(),
+                advised: false,
+                size: program.size,
+                ticked: false,
+                lock: Lock::Free,
+                subject: Subject::Program(program),
+            };
+            let mut rows: Vec<Row> = programs::list().into_iter().map(installed).collect();
+            rows.extend(whole::list().into_iter().map(whole_row));
             rows.extend(store::list().into_iter().map(row));
             rows
         }
@@ -206,22 +241,28 @@ fn whole_row(found: whole::Found) -> Row {
 }
 
 fn find_tweaks() -> Vec<Row> {
+    let facts = facts::look();
     let row = |tweak: &'static Tweak| {
-        let state = engine::state(tweak);
-        (state != engine::State::Missing).then(|| Row {
+        let (state, here) = (engine::state(tweak), facts::here(tweak.id, &facts));
+        (state != engine::State::Missing && !here.pointless).then(|| Row {
             subject: Subject::Tweak(tweak),
             group: tweak.group,
             name: tweak.title.into(),
-            why: tweak.what.into(),
-            advised: tweak.advice == tweaks::Advice::Yes,
+            why: here.now.map_or_else(|| tweak.what.into(), |now| format!("{now} {}", tweak.what)),
+            advised: here.advised.unwrap_or(tweak.advice == tweaks::Advice::Yes) && !here.used,
             size: None,
             ticked: false,
-            lock: if state == engine::State::Done { Lock::Done } else { Lock::Free },
+            lock: match state {
+                engine::State::Done => Lock::Done,
+                _ if here.used => Lock::Used,
+                _ => Lock::Free,
+            },
         })
     };
     let mut rows: Vec<Row> = tweaks::ALL.iter().filter_map(row).collect();
     // what is done already stands at the end of its group
-    rows.sort_by_key(|r| (tweaks::GROUPS.iter().position(|g| *g == r.group), r.lock == Lock::Done));
+    let group = |r: &Row| tweaks::GROUPS.iter().position(|g| *g == r.group);
+    rows.sort_by_key(|r| (group(r), r.lock == Lock::Done, !r.advised));
     rows
 }
 
@@ -232,7 +273,8 @@ fn find_leftovers() -> Vec<Row> {
         What::Key(place) => !hive::can_change(place) || place.parent().is_none_or(|p| !hive::can_change(&p)),
         What::Value(place, _) => !hive::can_change(place),
     };
-    let mut found: Vec<Item> = scan::scan().into_iter().filter(|i| !ignored.contains(&i.place())).collect();
+    let mut found: Vec<Item> =
+        scan::scan(&programs::traces()).into_iter().filter(|i| !ignored.contains(&i.place())).collect();
     found.sort_by_key(|i| i.kind);
     let row = |item: Item| Row {
         group: item.kind.title(),
@@ -250,11 +292,12 @@ fn find_leftovers() -> Vec<Row> {
 /// Does what was ticked, and says how it went.
 fn carry_out(window: isize, subjects: Vec<Subject>) -> String {
     let (mut tweaks, mut apps, mut items) = (Vec::new(), Vec::new(), Vec::new());
-    let mut programs = Vec::new();
+    let (mut programs, mut installed) = (Vec::new(), Vec::new());
     for subject in subjects {
         match subject {
             Subject::Tweak(tweak) => tweaks.push(tweak),
             Subject::App(app) => apps.push(app),
+            Subject::Program(program) => installed.push(program),
             Subject::Whole(found) => programs.push(found.program),
             Subject::Left(item) => items.push(item),
         }
@@ -263,7 +306,7 @@ fn carry_out(window: isize, subjects: Vec<Subject>) -> String {
         return told(&engine::change(&tweaks, true), "turned off");
     }
     let mut failed = Vec::new();
-    let of_apps = !apps.is_empty() || !programs.is_empty();
+    let of_apps = !apps.is_empty() || !programs.is_empty() || !installed.is_empty();
     let gone = if of_apps {
         for program in &programs {
             if let Err(why) = whole::remove(window, *program) {
@@ -275,7 +318,12 @@ fn carry_out(window: isize, subjects: Vec<Subject>) -> String {
                 failed.push((app.name.clone(), why));
             }
         }
-        programs.len() + apps.len() - failed.len()
+        for program in &installed {
+            if let Err(why) = programs::remove(window, program) {
+                failed.push((program.name.clone(), why));
+            }
+        }
+        programs.len() + apps.len() + installed.len() - failed.len()
     } else {
         let roots: Vec<PathBuf> = scan::roots().into_iter().map(|r| r.0).collect();
         let done = clean::clean(window, &items, &roots);
@@ -320,7 +368,8 @@ impl Debloat {
         cx.poster.run(|| Message::Update(update::soon()));
         Debloat {
             tab: Tab::Tweaks,
-            lists: Default::default(),
+            lists: [List { closed: tweaks::GROUPS.into(), ..List::default() }, List::default(), List::default()],
+            search: Field::default(),
             busy: false,
             asking: false,
             kept: Kept::default(),
@@ -352,14 +401,29 @@ impl Debloat {
     /// The lines of the list: a heading for each group there is, and what belongs to it.
     fn shown(&self) -> Vec<Shown> {
         let (mut shown, mut last) = (Vec::new(), "");
-        for (at, row) in self.rows().iter().enumerate() {
+        let words = self.search.text().trim().to_lowercase();
+        let fits = |r: &Row| words.split_whitespace().all(|w| r.has(w));
+        for (at, row) in self.rows().iter().enumerate().filter(|(_, r)| fits(r)) {
             if row.group != last {
                 last = row.group;
                 shown.push(Shown::Head(last));
             }
-            shown.push(Shown::Row(at));
+            if !words.is_empty() || !self.is_closed(last) {
+                shown.push(Shown::Row(at));
+            }
         }
         shown
+    }
+
+    fn is_closed(&self, group: &str) -> bool {
+        self.search.text().trim().is_empty() && self.lists[self.list()].closed.contains(group)
+    }
+
+    /// Something else is searched for.
+    fn typed(&mut self, cx: Context) {
+        let list = self.list();
+        (self.lists[list].scroll, self.asking) = (0, false);
+        cx.redraw();
     }
 
     fn ticked(&self) -> Vec<&Row> {
@@ -368,7 +432,7 @@ impl Debloat {
 
     fn look(&mut self, cx: Context) {
         let list = self.list();
-        self.lists[list] = List::default();
+        (self.lists[list].rows, self.lists[list].scroll) = (None, 0);
         self.asking = false;
         cx.poster.run(move || find(list));
     }
@@ -387,7 +451,18 @@ impl Debloat {
             self.asking = false; // it must be asked again for what is ticked then
         }
         match hit {
-            Hit::Tab(tab) => (self.tab, self.hot) = (tab, None),
+            Hit::Tab(tab) => {
+                (self.tab, self.hot) = (tab, None);
+                self.search = Field::default();
+            }
+            Hit::Search => {}
+            Hit::Fold(group) => {
+                let list = self.list();
+                let closed = &mut self.lists[list].closed;
+                if !closed.remove(group) {
+                    closed.insert(group);
+                }
+            }
             Hit::Again => self.look(cx),
             Hit::Row(at) => {
                 if let Some(row) = self.rows_mut().nth(at) {
@@ -395,7 +470,10 @@ impl Debloat {
                 }
             }
             Hit::All(group) => {
-                let of = |r: &&mut Row| r.group == group && r.lock == Lock::Free;
+                // only what can be seen: nothing is ticked that the search hides
+                let words = self.search.text().trim().to_lowercase();
+                let fits = |r: &Row| words.split_whitespace().all(|w| r.has(w));
+                let of = |r: &&mut Row| r.group == group && r.lock == Lock::Free && fits(r);
                 let mut rows: Vec<&mut Row> = self.rows_mut().filter(of).collect();
                 let on = !rows.iter().all(|r| r.ticked);
                 rows.iter_mut().for_each(|r| r.ticked = on);
@@ -463,8 +541,16 @@ impl Debloat {
         }
     }
 
-    /// Only leftovers have one.
+    /// The search field and leftovers have one.
     fn menu(&self, cx: Context) {
+        if self.hot == Some(Hit::Search) {
+            let (items, poster) = (self.search.menu(Message::Edit), cx.poster.clone());
+            return cx.later(move |hwnd| {
+                if let Some(message) = window::menu(hwnd, items) {
+                    poster.post(message);
+                }
+            });
+        }
         let Some(Hit::Row(at)) = self.hot else { return };
         let Some(Row { subject: Subject::Left(item), .. }) = self.rows().get(at) else { return };
         let show = if matches!(item.what, What::Path(_)) { "Show in its folder" } else { "Show in Fast Registry" };
@@ -508,6 +594,11 @@ impl Debloat {
 
     fn receive(&mut self, cx: Context, message: Message) {
         match message {
+            Message::Edit(code) => {
+                if self.search.edit(code) == Edited::Text {
+                    self.typed(cx);
+                }
+            }
             Message::Rows(list, rows) => self.lists[list].rows = Some(rows),
             Message::Done(list, words) => {
                 self.busy = false;
@@ -515,6 +606,11 @@ impl Debloat {
                 // it is looked at again: what is shown is what is there, not what was meant to happen
                 cx.poster.run(move || find(list));
                 cx.poster.run(kept);
+                if list == 1 {
+                    // what a program left behind stands at the top there
+                    self.lists[2].rows = None;
+                    cx.poster.run(|| find(2));
+                }
             }
             Message::Kept(kept) => self.kept = kept,
             Message::PutBack(result) => {
@@ -544,8 +640,12 @@ impl Debloat {
             }
             VK_TAB => self.hot = page::next_spot(&self.spots, self.hot.as_ref(), key.shift),
             VK_ESCAPE if self.asking => self.asking = false,
+            VK_ESCAPE if self.has_list() && !self.search.is_empty() => {
+                self.search = Field::default();
+                self.typed(cx);
+            }
             VK_F5 if self.has_list() => self.press(cx, Hit::Again),
-            VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END if self.has_list() => {
+            VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END if self.has_list() && !key.shift => {
                 let last = self.shown().len().saturating_sub(self.fit);
                 let (fit, list) = (self.fit, self.list());
                 let at = self.lists[list].scroll;
@@ -559,9 +659,14 @@ impl Debloat {
                 }
                 .min(last);
             }
-            VK_RETURN | VK_SPACE => {
+            VK_RETURN | VK_SPACE if key.code == VK_RETURN || self.search.is_empty() => {
                 if let Some(hit) = self.hot.clone() {
                     self.press(cx, hit);
+                }
+            }
+            _ if self.has_list() => {
+                if self.search.key(&key) == Edited::Text {
+                    self.typed(cx);
                 }
             }
             _ => return,
@@ -588,12 +693,9 @@ impl Debloat {
                 "Nothing to do",
                 "This Windows has nothing that could be turned off here.",
             ),
-            Tab::Apps => (
-                "Apps",
-                "At the apps from the store.",
-                "All clean",
-                "There is no app from the store that could be removed.",
-            ),
+            Tab::Apps => {
+                ("Apps", "At the programs and apps on this PC.", "All clean", "There is no app that could be removed.")
+            }
             _ => (
                 "Leftovers",
                 "At the apps there are, and at what belongs to none of them.",
@@ -615,11 +717,25 @@ impl Debloat {
             x += p.button_width(advised)? + 10.0 * d;
         }
         p.button("Look again", x, y - 4.0 * d, false, Hit::Again)?;
+        let bar = rect(p.left, p.y, p.right, p.y + 36.0 * d);
+        c.field(bar, true);
+        c.symbol("\u{E721}", rect(bar.left + 4.0 * d, bar.top, bar.left + 34.0 * d, bar.bottom), 14.0, t.dim)?;
+        p.spots.push((bar, Hit::Search));
+        let hint = match self.tab {
+            Tab::Tweaks => "Find, such as “printer” or “Spooler”",
+            _ => "Find",
+        };
+        let inner = rect(bar.left + 36.0 * d, bar.top, bar.right - 10.0 * d, bar.bottom);
+        self.search.draw(c, inner, 14.0, true, hint)?;
+        let list = rect(list.left, bar.bottom + 10.0 * d, list.right, list.bottom);
         c.card(list, CARD);
         if rows.is_empty() {
             return c.message(list, clean, clean_words);
         }
         let shown = self.shown();
+        if shown.is_empty() {
+            return c.message(list, "Nothing found", "No line has these words in it.");
+        }
         self.fit = ((list.bottom - list.top - 8.0 * d) / (ROW * d)) as usize;
         let open = self.list();
         let scroll = self.lists[open].scroll.min(shown.len().saturating_sub(self.fit));
@@ -649,7 +765,12 @@ impl Debloat {
         let (d, t) = (c.dpi, c.theme);
         let of = || self.rows().iter().filter(|r| r.group == group);
         let size: u64 = of().filter_map(|r| r.size).sum();
-        let words = rect(area.left + 10.0 * d, area.top + 16.0 * d, area.right - 10.0 * d, area.bottom - 6.0 * d);
+        let words = rect(area.left + 38.0 * d, area.top + 11.0 * d, area.right - 10.0 * d, area.bottom - 11.0 * d);
+        let line = rect(area.left, area.top + 4.0 * d, area.right, area.bottom - 4.0 * d);
+        c.round_box(line, 8.0, t.raised, 0.35 + 0.5 * c.fade(("head", group), line, p.is_hot(&Hit::Fold(group))));
+        p.spots.push((line, Hit::Fold(group)));
+        let arrow = rect(area.left + 8.0 * d, words.top, area.left + 32.0 * d, words.bottom);
+        c.symbol(if self.is_closed(group) { "\u{E76C}" } else { "\u{E70D}" }, arrow, 11.0, t.dim)?;
         c.line_in(group, words, 14.0, true, Align::Left, t.text)?;
         let all = if of().all(|r| r.ticked || r.lock != Lock::Free) { "None" } else { "All" };
         let button = rect(words.right - 54.0 * d, words.top, words.right, words.bottom);
@@ -664,6 +785,10 @@ impl Debloat {
             0 => of().count().to_string(),
             n if n == of().count() => "all off already".into(),
             n => format!("{n} of {} off already", of().count()),
+        };
+        let count = match of().filter(|r| r.ticked && r.lock == Lock::Free).count() {
+            0 => count,
+            n => format!("{n} ticked · {count}"),
         };
         let sum = if size > 0 { format!("{count} · {}", text::size(size)) } else { count };
         c.line_in(
@@ -683,8 +808,12 @@ impl Debloat {
         let (left, middle) = (area.left + 12.0 * d, (area.top + area.bottom) / 2.0);
         let tick = rect(left, middle - 9.0 * d, left + 18.0 * d, middle + 9.0 * d);
         if row.lock != Lock::Free {
-            let done = row.lock == Lock::Done;
-            c.symbol(if done { "\u{E73E}" } else { "\u{EA18}" }, tick, 15.0, if done { t.good } else { t.dim })?;
+            let (symbol, ink) = match row.lock {
+                Lock::Done => ("\u{E73E}", t.good),
+                Lock::Used => ("\u{E72E}", t.dim),
+                _ => ("\u{EA18}", t.dim),
+            };
+            c.symbol(symbol, tick, 15.0, ink)?;
         } else if row.ticked {
             c.round_box(tick, 5.0, t.accent, 1.0);
             c.symbol("\u{E73E}", tick, 11.0, t.on_accent)?;
@@ -695,6 +824,8 @@ impl Debloat {
         let size = row.size.map(text::size).unwrap_or_default();
         let sure = match row.subject {
             _ if row.lock == Lock::Done => "off",
+            _ if row.lock == Lock::Used => "in use",
+            Subject::Program(_) => "",
             Subject::Left(_) if row.advised => "sure",
             Subject::Left(_) => "maybe",
             Subject::Whole(_) if row.advised => "left over",
@@ -729,17 +860,20 @@ impl Debloat {
                         .into()
                 }
                 Subject::Whole(_) => "Its folders go to the recycle bin, its keys are saved first.".into(),
-                Subject::Tweak(tweak) if tweak.parts.iter().any(|p| p.machine()) => {
-                    "For everyone on this PC: Windows asks for permission.".into()
+                Subject::Program(program) => program.command(),
+                Subject::Tweak(tweak) => {
+                    let all = tweak.parts.iter().any(|p| p.machine());
+                    format!("{}: {}", if all { "For everyone on this PC" } else { "Only for you" }, tweak.exactly())
                 }
-                Subject::Tweak(_) => "Only for you.".into(),
             };
             c.line_in(&place, line(6.0, p.right), 12.0, false, Align::Left, t.dim)?;
         }
         let (ticked, buttons) = (self.ticked(), top + 34.0 * d);
         let words = line(41.0, p.right);
         if self.busy {
-            return c.line_in("Working…", words, 13.0, false, Align::Left, t.dim);
+            let doing =
+                if self.tab == Tab::Apps { "Working… If an uninstaller opens, go through it." } else { "Working…" };
+            return c.line_in(doing, words, 13.0, false, Align::Left, t.dim);
         }
         if self.asking {
             let yes = if self.tab == Tab::Tweaks { "Yes, turn off" } else { "Yes, remove" };
@@ -792,6 +926,10 @@ impl Debloat {
             Tab::Apps if ticked.iter().any(|r| matches!(&r.subject, Subject::Whole(f) if f.installed)) => {
                 let many = if count == 1 { ticked[0].name.clone() } else { format!("{count} apps") };
                 format!("Remove {many} completely? This can take some minutes.")
+            }
+            Tab::Apps if ticked.iter().any(|r| matches!(r.subject, Subject::Program(_))) => {
+                let what = if count == 1 { ticked[0].name.clone() } else { format!("{count} apps") };
+                format!("Remove {what}? Programs open their own uninstaller. They can’t be put back.")
             }
             Tab::Apps => {
                 format!("Remove {}, with what they kept here? The store has them.", text::plural(count, "app"))
@@ -930,7 +1068,15 @@ impl App for Debloat {
         match event {
             Event::Message(message) => self.receive(cx, message),
             Event::Key(key) => self.key(cx, key),
+            Event::Char(ch) if self.has_list() && (ch != ' ' || !self.search.is_empty()) => {
+                if self.search.typed(ch) {
+                    self.typed(cx);
+                }
+            }
             Event::Move(x, y) => {
+                if self.search.drag(x) {
+                    return cx.redraw();
+                }
                 if let Some(at) = self.line.drag(y) {
                     return self.scroll_to(cx, at);
                 }
@@ -941,17 +1087,20 @@ impl App for Debloat {
                     cx.redraw();
                 }
             }
-            Event::Up { button: Button::Left, .. } if self.line.let_go() => {
+            Event::Up { button: Button::Left, .. } if self.line.let_go() | self.search.let_go() => {
                 cx.release();
                 cx.redraw();
             }
-            Event::Lost => drop(self.line.let_go()),
+            Event::Lost => {
+                self.line.let_go();
+                self.search.let_go();
+            }
             Event::Leave => {
                 self.line.point(-1.0, -1.0);
                 self.hot = None;
                 cx.redraw();
             }
-            Event::Down { button: Button::Left, x, y, .. } => {
+            Event::Down { button: Button::Left, x, y, double } => {
                 if self.notice.as_ref().is_some_and(|n| n.1) && inside(&self.notice_area, x, y) {
                     self.notice = None;
                     return apps::open_launcher();
@@ -961,6 +1110,11 @@ impl App for Debloat {
                     return self.scroll_to(cx, at);
                 }
                 if let Some(hit) = page::hit(&self.spots, x, y) {
+                    if hit == Hit::Search {
+                        let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                        self.search.press(x, double, shift);
+                        cx.capture();
+                    }
                     self.press(cx, hit);
                 }
             }

@@ -56,22 +56,35 @@ pub struct Tweak {
 pub const ADS: &str = "Ads and suggestions";
 pub const PRIVACY: &str = "What Windows sends and remembers";
 pub const AI: &str = "Copilot and AI";
+pub const DEVICES: &str = "Devices you may not have";
+pub const NETWORK: &str = "Network, and ways in from outside";
+pub const GAMES: &str = "Games";
+pub const DESKTOP: &str = "Desktop and Explorer";
 pub const SPEED: &str = "Running in the background";
-pub const GROUPS: [&str; 4] = [ADS, PRIVACY, AI, SPEED];
+pub const COMPANIES: &str = "Only for companies";
+pub const GROUPS: [&str; 9] = [ADS, PRIVACY, AI, DEVICES, NETWORK, GAMES, DESKTOP, SPEED, COMPANIES];
 
 const CONTENT: &str = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
 const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 
+const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer";
+
 const fn user(key: &'static str, name: &'static str, number: u32) -> Part {
     Part::Value(false, key, name, Data::Number(number))
+}
+const fn words(key: &'static str, name: &'static str, text: &'static str) -> Part {
+    Part::Value(false, key, name, Data::Text(text))
 }
 const fn machine(key: &'static str, name: &'static str, number: u32) -> Part {
     Part::Value(true, key, name, Data::Number(number))
 }
 
 use Advice::{Yes, Yours};
+use Part::{Service, Task};
 use Seen::{Now, SignIn};
 
+/// What is made here was written down with as many values as it has parts: a tweak that was released never gets more or
+/// fewer of them, only a new one.
 pub const ALL: &[Tweak] = &[
     Tweak {
         id: "apps-by-themselves",
@@ -377,7 +390,7 @@ pub const ALL: &[Tweak] = &[
     },
     Tweak {
         id: "recording",
-        group: SPEED,
+        group: GAMES,
         title: "Recording games in the background",
         what: "Takes graphics power while you play. Without it, the last minutes of a game can’t be saved afterwards.",
         advice: Yes,
@@ -403,7 +416,7 @@ pub const ALL: &[Tweak] = &[
     },
     Tweak {
         id: "media-sharing",
-        group: SPEED,
+        group: NETWORK,
         title: "Windows Media Player in the network",
         what: "Offers your music and films to televisions at home. Other programs for that don’t need it.",
         advice: Yours,
@@ -412,7 +425,7 @@ pub const ALL: &[Tweak] = &[
     },
     Tweak {
         id: "fax",
-        group: SPEED,
+        group: DEVICES,
         title: "Fax",
         what: "Only needed to send faxes from this PC.",
         advice: Yours,
@@ -431,14 +444,628 @@ pub const ALL: &[Tweak] = &[
     },
     Tweak {
         id: "menu-delay",
-        group: SPEED,
+        group: DESKTOP,
         title: "Waiting before a menu opens",
         what: "Menus inside of menus open after a tenth of a second instead of nearly half a second.",
         advice: Yours,
         seen: SignIn,
         parts: &[Part::Value(false, r"Control Panel\Desktop", "MenuShowDelay", Data::Text("100"))],
     },
+    // ---- more on privacy ----
+    Tweak {
+        id: "inventory",
+        group: PRIVACY,
+        title: "A list of your programs for Microsoft",
+        what: "Windows looks through your programs again and again, to tell if the next version would run on this PC. Updates arrive without it, but a new version may be offered later.",
+        advice: Yours,
+        seen: Now,
+        parts: &[
+            machine(r"SOFTWARE\Policies\Microsoft\Windows\AppCompat", "DisableInventory", 1),
+            Task(r"\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser"),
+            Task(r"\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser Exp"),
+            Task(r"\Microsoft\Windows\Application Experience\ProgramDataUpdater"),
+            Task(r"\Microsoft\Windows\Application Experience\MareBackup"),
+        ],
+    },
+    Tweak {
+        id: "more-reports",
+        group: PRIVACY,
+        title: "More tasks that gather reports",
+        what: "About checks of the disks and about the security chip.",
+        advice: Yes,
+        seen: Now,
+        parts: &[Task(r"\Microsoft\Windows\Autochk\Proxy"), Task(r"\Microsoft\Windows\PI\Sqm-Tasks")],
+    },
+    Tweak {
+        id: "error-service",
+        group: PRIVACY,
+        title: "The service for crash reports",
+        what: "Runs after a crash and sends what was gathered. Programs still say that they have crashed.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("WerSvc"), Task(r"\Microsoft\Windows\Windows Error Reporting\QueueReporting")],
+    },
+    Tweak {
+        id: "push-messages",
+        group: PRIVACY,
+        title: "Messages from companies and operators",
+        what: "“WAP Push”: takes orders from those who manage a PC from far away, and passes diagnostic data on.",
+        advice: Yes,
+        seen: Now,
+        parts: &[Service("dmwappushservice")],
+    },
+    Tweak {
+        id: "shared-clipboard",
+        group: PRIVACY,
+        title: "The clipboard on your other devices",
+        what: "What you copy is sent to your account, so that you can paste it elsewhere. The history with Win+V stays.",
+        advice: Yours,
+        seen: Now,
+        parts: &[user(r"Software\Microsoft\Clipboard", "CloudClipboardAutomaticUpload", 0)],
+    },
+    Tweak {
+        id: "recent-files",
+        group: PRIVACY,
+        title: "Recent files in Explorer",
+        what: "Explorer’s first page lists the files and folders you opened last, for everyone who looks over your shoulder.",
+        advice: Yours,
+        seen: Now,
+        parts: &[user(EXPLORER, "ShowRecent", 0), user(EXPLORER, "ShowFrequent", 0)],
+    },
+    // ---- devices ----
+    Tweak {
+        id: "printing",
+        group: DEVICES,
+        title: "Printing",
+        what: "All of it, in every program: on paper, into PDF files with “Microsoft Print to PDF”, and on printers in the network.",
+        advice: Yours,
+        seen: Now,
+        parts: &[
+            Service("Spooler"),
+            Service("PrintNotify"),
+            Service("PrintDeviceConfigurationService"),
+            Service("PrintScanBrokerService"),
+            Task(r"\Microsoft\Windows\Printing\EduPrintProv"),
+            Task(r"\Microsoft\Windows\Printing\PrinterCleanupTask"),
+            Task(r"\Microsoft\Windows\Printing\PrintJobCleanupTask"),
+        ],
+    },
+    Tweak {
+        id: "wifi",
+        group: DEVICES,
+        title: "Wi-Fi",
+        what: "Finds wireless networks and joins them. A PC on a cable doesn’t need it. Turn it on again before you pull the cable.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("WlanSvc")],
+    },
+    Tweak {
+        id: "wireless-screens",
+        group: DEVICES,
+        title: "Wireless screens",
+        what: "Shows this PC’s picture on a television without a cable (Miracast).",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("WFDSConMgrSvc")],
+    },
+    Tweak {
+        id: "mobile-data",
+        group: DEVICES,
+        title: "Mobile data",
+        what: "For a SIM card in the PC, and text messages that come with it.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("WwanSvc"), Service("SmsRouter")],
+    },
+    Tweak {
+        id: "hotspot",
+        group: DEVICES,
+        title: "This PC as a hotspot",
+        what: "Gives its connection to phones and other devices.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("icssvc")],
+    },
+    Tweak {
+        id: "bluetooth",
+        group: DEVICES,
+        title: "Bluetooth",
+        what: "Headphones, mice, keyboards and controllers without a cable or a receiver of their own.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("bthserv"), Service("BTAGService"), Service("BthAvctpSvc")],
+    },
+    Tweak {
+        id: "scanners",
+        group: DEVICES,
+        title: "Scanners and old cameras",
+        what: "Scanners, and cameras that are read over a cable. Webcams don’t need it.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("stisvc"), Service("WiaRpc")],
+    },
+    Tweak {
+        id: "smart-cards",
+        group: DEVICES,
+        title: "Smart cards",
+        what: "Cards with a chip to sign in or to sign with, such as ID cards.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("SCardSvr"), Service("ScDeviceEnum"), Service("SCPolicySvc"), Service("CertPropSvc")],
+    },
+    Tweak {
+        id: "fingerprint",
+        group: DEVICES,
+        title: "Fingerprint and face",
+        what: "Signing in with them. The PIN and the password stay.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("WbioSrvc")],
+    },
+    Tweak {
+        id: "sensors",
+        group: DEVICES,
+        title: "Sensors",
+        what: "Turn the picture with a tablet, and make the screen brighter or darker with the light in the room.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("SensorService"), Service("SensrSvc"), Service("SensorDataService")],
+    },
+    Tweak {
+        id: "location",
+        group: DEVICES,
+        title: "Location",
+        what: "Where this PC is: for maps, the weather and the time zone. “Find my device” doesn’t work without it.",
+        advice: Yours,
+        seen: Now,
+        parts: &[
+            Service("lfsvc"),
+            words(
+                r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location",
+                "Value",
+                "Deny",
+            ),
+        ],
+    },
+    Tweak {
+        id: "touch-payment",
+        group: DEVICES,
+        title: "Paying by touch",
+        what: "Cards and payments over NFC, which hardly any PC has.",
+        advice: Yes,
+        seen: Now,
+        parts: &[Service("SEMgrSvc")],
+    },
+    Tweak {
+        id: "phone-calls",
+        group: DEVICES,
+        title: "Phone calls",
+        what: "Calls over the PC, for apps that can make them. “Phone Link” uses it.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("PhoneSvc")],
+    },
+    Tweak {
+        id: "headsets",
+        group: DEVICES,
+        title: "Mixed reality headsets",
+        what: "For headsets that Windows no longer supports. Others, such as those for Steam, don’t need it.",
+        advice: Yes,
+        seen: Now,
+        parts: &[
+            Service("spectrum"),
+            Service("perceptionsimulation"),
+            Service("SharedRealitySvc"),
+            Service("MixedRealityOpenXRSvc"),
+            Service("VacSvc"),
+        ],
+    },
+    // ---- network ----
+    Tweak {
+        id: "remote-registry",
+        group: NETWORK,
+        title: "The registry for others",
+        what: "Other PCs in the network can read and change this PC’s registry, with a password.",
+        advice: Yes,
+        seen: Now,
+        parts: &[Service("RemoteRegistry")],
+    },
+    Tweak {
+        id: "remote-help",
+        group: NETWORK,
+        title: "Remote assistance",
+        what: "The old way to let somebody help you over the internet. “Quick Assist” is another app and stays.",
+        advice: Yes,
+        seen: Now,
+        parts: &[
+            machine(r"SYSTEM\CurrentControlSet\Control\Remote Assistance", "fAllowToGetHelp", 0),
+            Task(r"\Microsoft\Windows\RemoteAssistance\RemoteAssistanceTask"),
+        ],
+    },
+    Tweak {
+        id: "remote-desktop",
+        group: NETWORK,
+        title: "Remote Desktop to this PC",
+        what: "Working on this PC from another one. Going from here to others still works.",
+        advice: Yours,
+        seen: Now,
+        parts: &[machine(r"SYSTEM\CurrentControlSet\Control\Terminal Server", "fDenyTSConnections", 1)],
+    },
+    Tweak {
+        id: "remote-commands",
+        group: NETWORK,
+        title: "Commands from other PCs",
+        what: "“Windows Remote Management”, for administrators who look after many PCs.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("WinRM")],
+    },
+    Tweak {
+        id: "sharing",
+        group: NETWORK,
+        title: "Giving others your folders",
+        what: "Shared folders and printers of this PC. You can still open those of others.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("LanmanServer")],
+    },
+    Tweak {
+        id: "discovery",
+        group: NETWORK,
+        title: "Seeing and being seen in the network",
+        what: "PCs, televisions and media boxes find each other. Without it, a folder of another PC opens only by its name.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("FDResPub"), Service("fdPHost"), Service("SSDPSRV"), Service("upnphost")],
+    },
+    Tweak {
+        id: "asking-names",
+        group: NETWORK,
+        title: "Asking the whole network for a name",
+        what: "When a name is unknown, every PC around is asked, and any of them can answer wrongly (LLMNR).",
+        advice: Yours,
+        seen: Now,
+        parts: &[machine(r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient", "EnableMulticast", 0)],
+    },
+    Tweak {
+        id: "network-map",
+        group: NETWORK,
+        title: "The map of the network",
+        what: "Drew a picture of your network in older versions of Windows.",
+        advice: Yes,
+        seen: Now,
+        parts: &[Service("lltdsvc")],
+    },
+    Tweak {
+        id: "wifi-button",
+        group: NETWORK,
+        title: "Joining with the router’s button",
+        what: "Wi-Fi with a press on the router (WPS) instead of a password.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("wcncsvc")],
+    },
+    Tweak {
+        id: "windows-vpn",
+        group: NETWORK,
+        title: "Windows’ own VPN",
+        what: "Connections set up in Windows’ settings. Apps of VPN providers often use it too.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("RasMan"), Service("RasAuto"), Service("SstpSvc")],
+    },
+    Tweak {
+        id: "network-disks",
+        group: NETWORK,
+        title: "Disks over the network",
+        what: "iSCSI, for servers with disks. Folders in the network and a NAS don’t need it.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("MSiSCSI")],
+    },
+    // ---- games ----
+    Tweak {
+        id: "xbox",
+        group: GAMES,
+        title: "Xbox sign-in and saved games",
+        what: "For games from the store and Game Pass, and for playing together with Xbox players. Steam and others don’t need it.",
+        advice: Yours,
+        seen: Now,
+        parts: &[
+            Service("XblAuthManager"),
+            Service("XblGameSave"),
+            Service("XboxNetApiSvc"),
+            Task(r"\Microsoft\XblGameSave\XblGameSaveTask"),
+        ],
+    },
+    Tweak {
+        id: "xbox-devices",
+        group: GAMES,
+        title: "Xbox accessories",
+        what: "Updates and special buttons of Xbox controllers and headsets. Controllers work without it.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("XboxGipSvc")],
+    },
+    Tweak {
+        id: "xbox-button",
+        group: GAMES,
+        title: "The Xbox button opens the Game Bar",
+        what: "On a controller. Steam uses this button too.",
+        advice: Yours,
+        seen: Now,
+        parts: &[user(r"Software\Microsoft\GameBar", "UseNexusForGameBarEnabled", 0)],
+    },
+    Tweak {
+        id: "mouse-acceleration",
+        group: GAMES,
+        title: "The mouse goes further when it is faster",
+        what: "“Enhance pointer precision”. Without it, the same way of the hand is always the same way on the screen.",
+        advice: Yours,
+        seen: SignIn,
+        parts: &[
+            words(r"Control Panel\Mouse", "MouseSpeed", "0"),
+            words(r"Control Panel\Mouse", "MouseThreshold1", "0"),
+            words(r"Control Panel\Mouse", "MouseThreshold2", "0"),
+        ],
+    },
+    // ---- desktop ----
+    Tweak {
+        id: "short-menu",
+        group: DESKTOP,
+        title: "The short right-click menu",
+        what: "Windows 11 hides most of the menu behind “Show more options”. Without that, all of it is there at once.",
+        advice: Yours,
+        seen: SignIn,
+        parts: &[words(r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32", "", "")],
+    },
+    Tweak {
+        id: "hidden-endings",
+        group: DESKTOP,
+        title: "Hiding how files end",
+        what: "Shows .exe, .pdf and the like, so that a program can’t pass for a document.",
+        advice: Yours,
+        seen: Now,
+        parts: &[user(ADVANCED, "HideFileExt", 0)],
+    },
+    Tweak {
+        id: "search-box",
+        group: DESKTOP,
+        title: "The search box on the taskbar",
+        what: "On Windows’ own. The Windows key and typing still search.",
+        advice: Yours,
+        seen: Now,
+        parts: &[user(r"Software\Microsoft\Windows\CurrentVersion\Search", "SearchboxTaskbarMode", 0)],
+    },
+    Tweak {
+        id: "task-view",
+        group: DESKTOP,
+        title: "The button for all windows",
+        what: "“Task view”, on Windows’ own taskbar. Win+Tab does the same.",
+        advice: Yours,
+        seen: Now,
+        parts: &[user(ADVANCED, "ShowTaskViewButton", 0)],
+    },
+    Tweak {
+        id: "shake",
+        group: DESKTOP,
+        title: "Shaking a window",
+        what: "Shaking one by its title minimizes all others, mostly by accident.",
+        advice: Yours,
+        seen: Now,
+        parts: &[user(ADVANCED, "DisallowShaking", 1)],
+    },
+    Tweak {
+        id: "snap-box",
+        group: DESKTOP,
+        title: "The box over the maximize button",
+        what: "Offers to put windows next to each other. Dragging them to an edge still does.",
+        advice: Yours,
+        seen: SignIn,
+        parts: &[user(ADVANCED, "EnableSnapAssistFlyout", 0)],
+    },
+    Tweak {
+        id: "sticky-keys",
+        group: DESKTOP,
+        title: "The question after five times Shift",
+        what: "About sticky keys, and the same for Num Lock and for the right Shift key. If you use these helps, leave it.",
+        advice: Yours,
+        seen: SignIn,
+        parts: &[
+            words(r"Control Panel\Accessibility\StickyKeys", "Flags", "506"),
+            words(r"Control Panel\Accessibility\Keyboard Response", "Flags", "122"),
+            words(r"Control Panel\Accessibility\ToggleKeys", "Flags", "58"),
+        ],
+    },
+    Tweak {
+        id: "see-through",
+        group: DESKTOP,
+        title: "See-through menus and bars",
+        what: "Windows’ own glass. Without it, they are one plain colour and take less graphics power.",
+        advice: Yours,
+        seen: Now,
+        parts: &[user(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", 0)],
+    },
+    Tweak {
+        id: "start-delay",
+        group: DESKTOP,
+        title: "Waiting before programs start",
+        what: "Windows waits some seconds after you sign in before it starts yours. Without that, they come at once, all together.",
+        advice: Yours,
+        seen: SignIn,
+        parts: &[user(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize", "StartupDelayInMSec", 0)],
+    },
+    // ---- more in the background ----
+    Tweak {
+        id: "loading-ahead",
+        group: SPEED,
+        title: "Loading programs ahead",
+        what: "“SysMain” keeps in memory what you often use. On a hard disk it helps a lot, on an SSD hardly.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("SysMain")],
+    },
+    Tweak {
+        id: "old-programs",
+        group: SPEED,
+        title: "Hints about old programs",
+        what: "Watches programs that start, and offers settings for those made for an older Windows.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("PcaSvc")],
+    },
+    Tweak {
+        id: "moved-files",
+        group: SPEED,
+        title: "Shortcuts to files that were moved",
+        what: "Finds the file again when it was moved on the same disk.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("TrkWks")],
+    },
+    Tweak {
+        id: "test-versions",
+        group: SPEED,
+        title: "Test versions of Windows",
+        what: "For those who try new versions early (the Insider Program).",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("wisvc")],
+    },
+    Tweak {
+        id: "wallet",
+        group: SPEED,
+        title: "Wallet",
+        what: "Belongs to an app that no longer exists.",
+        advice: Yes,
+        seen: Now,
+        parts: &[Service("WalletService")],
+    },
+    Tweak {
+        id: "maps-tasks",
+        group: SPEED,
+        title: "Tasks for offline maps",
+        what: "Look for newer maps, even if there are none.",
+        advice: Yes,
+        seen: Now,
+        parts: &[Task(r"\Microsoft\Windows\Maps\MapsUpdateTask"), Task(r"\Microsoft\Windows\Maps\MapsToastTask")],
+    },
+    Tweak {
+        id: "speech-models",
+        group: SPEED,
+        title: "Downloading voices and words",
+        what: "New data for speech recognition, whether or not it is used.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Task(r"\Microsoft\Windows\Speech\SpeechModelDownloadTask")],
+    },
+    Tweak {
+        id: "hyper-v-guest",
+        group: SPEED,
+        title: "Parts for running inside Hyper-V",
+        what: "Only needed when this Windows itself is a virtual machine. Machines you run here don’t need it.",
+        advice: Yours,
+        seen: Now,
+        parts: &[
+            Service("vmicguestinterface"),
+            Service("vmicheartbeat"),
+            Service("vmickvpexchange"),
+            Service("vmicrdv"),
+            Service("vmicshutdown"),
+            Service("vmictimesync"),
+            Service("vmicvmsession"),
+            Service("vmicvss"),
+        ],
+    },
+    // ---- companies ----
+    Tweak {
+        id: "virtual-apps",
+        group: COMPANIES,
+        title: "Apps that a server sends",
+        what: "“App-V”, in large companies.",
+        advice: Yes,
+        seen: Now,
+        parts: &[Service("AppVClient")],
+    },
+    Tweak {
+        id: "roaming-settings",
+        group: COMPANIES,
+        title: "Settings that follow a user",
+        what: "“UE-V”, in large companies.",
+        advice: Yes,
+        seen: Now,
+        parts: &[Service("UevAgentService")],
+    },
+    Tweak {
+        id: "work-folders",
+        group: COMPANIES,
+        title: "Work Folders",
+        what: "Files that a company’s server keeps the same on several PCs.",
+        advice: Yes,
+        seen: Now,
+        parts: &[Service("workfolderssvc")],
+    },
+    Tweak {
+        id: "shared-downloads",
+        group: COMPANIES,
+        title: "Sharing downloads in an office",
+        what: "“BranchCache”: PCs of an office give each other what one has loaded.",
+        advice: Yes,
+        seen: Now,
+        parts: &[Service("PeerDistSvc")],
+    },
+    Tweak {
+        id: "offline-files",
+        group: COMPANIES,
+        title: "Offline files",
+        what: "Copies of folders in the network, for when the network is gone.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("CscService")],
+    },
+    Tweak {
+        id: "single-app",
+        group: COMPANIES,
+        title: "PCs that show only one app",
+        what: "Such as at a ticket counter.",
+        advice: Yours,
+        seen: Now,
+        parts: &[Service("AssignedAccessManagerSvc")],
+    },
 ];
+
+impl Tweak {
+    /// What is changed, for those who want to know it exactly.
+    pub fn exactly(&self) -> String {
+        let (mut services, mut tasks, mut values) = (Vec::new(), Vec::new(), Vec::new());
+        for part in self.parts {
+            match part {
+                Service(name) => services.push(*name),
+                Task(path) => tasks.push(path.rsplit('\\').next().unwrap_or(path)),
+                Part::Value(machine, key, name, data) => {
+                    let name = if name.is_empty() { "(Default)" } else { name };
+                    let data = match data {
+                        Data::Number(number) => number.to_string(),
+                        Data::Text(text) => format!("“{text}”"),
+                    };
+                    values.push(format!("{}\\{key}  ›  {name} = {data}", if *machine { "HKLM" } else { "HKCU" }));
+                }
+            }
+        }
+        let list = |what: &str, all: &[&str]| match all {
+            [] => None,
+            [one] => Some(format!("{what} {one}")),
+            all => Some(format!("{what}s {}", all.join(", "))),
+        };
+        let values = match &values[..] {
+            [] => None,
+            [one] => Some(one.clone()),
+            [first, rest @ ..] => Some(format!("{first}, and {} more", rest.len())),
+        };
+        let parts = [list("Service", &services), list("Task", &tasks), values];
+        parts.into_iter().flatten().collect::<Vec<_>>().join("  ·  ")
+    }
+}
 
 pub fn find(id: &str) -> Option<&'static Tweak> {
     ALL.iter().find(|t| t.id == id)
@@ -476,12 +1103,40 @@ mod tests {
     }
 
     #[test]
+    fn all_of_it_can_be_read() {
+        for tweak in ALL {
+            assert!(!tweak.exactly().is_empty() && tweak.what.ends_with('.') && !tweak.title.ends_with('.'));
+        }
+        assert_eq!(find("fax").unwrap().exactly(), "Service Fax");
+        let exactly = find("more-reports").unwrap().exactly();
+        assert_eq!(exactly, "Tasks Proxy, Sqm-Tasks");
+    }
+
+    #[test]
     fn nothing_that_protects() {
         for part in ALL.iter().flat_map(|t| t.parts) {
             let words = format!("{part:?}").to_lowercase();
-            for never in
-                ["defender", "wuauserv", "windowsupdate", "enablelua", "smartscreen", "firewall", "mpssvc", "bits\""]
-            {
+            for never in [
+                "defender",
+                "wuauserv",
+                "windowsupdate",
+                "enablelua",
+                "smartscreen",
+                "firewall",
+                "mpssvc",
+                "bits\"",
+                "wscsvc",
+                "securityhealth",
+                "\"bfe\"",
+                "cryptsvc",
+                "trustedinstaller",
+                "usosvc",
+                "waasmedic",
+                "\"vss\"",
+                "eventlog",
+                "keyiso",
+                "wpcmonsvc",
+            ] {
                 assert!(!words.contains(never), "{words}");
             }
         }

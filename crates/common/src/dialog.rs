@@ -1,4 +1,5 @@
-//! Windows' own dialogs for choosing a file. A folder is chosen in our own windows: `folders.rs`. They show a window: call them through `Cx::later`.
+//! Windows' own dialog for saving a file. One to open is chosen in our own windows: `folders.rs`. It shows a window: call it
+//! through `Cx::later`.
 
 use std::path::{Path, PathBuf};
 
@@ -18,12 +19,6 @@ fn new<T: Interface>(which: &GUID) -> Option<T> {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         CoCreateInstance(which, None, CLSCTX_ALL).ok()
     }
-}
-
-/// Asks for a file that is there. None if the user changed their mind.
-pub fn file(hwnd: HWND, title: &str, start: Option<&Path>, kinds: Kinds) -> Option<PathBuf> {
-    let dialog: IFileOpenDialog = new(&FileOpenDialog)?;
-    ask(hwnd, &dialog, title, start, kinds, FOS_FILEMUSTEXIST)
 }
 
 /// Asks where to save. Windows asks before another file is replaced.
