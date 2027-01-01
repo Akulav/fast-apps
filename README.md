@@ -17,7 +17,7 @@ No bloat. No telemetry. No ads. No account.
 ![Rust](https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white)
 ![License](https://img.shields.io/badge/license-source--available-5c6270?style=flat-square)
 
-[Download](#%EF%B8%8F-download) · [Fast Files](#fast-files) · [Fast Search](#fast-search) · [Fast Documents](#fast-documents) · [Fast Disk Space](#fast-disk-space) · [Fast File Recovery](#fast-file-recovery) · [Fast Disk Eraser](#fast-disk-eraser) · [Fast Task Manager](#fast-task-manager) · [Fast Settings](#fast-settings) · [Fast Start](#fast-start) · [Fast Taskbar](#fast-taskbar) · [Fast Debloat](#fast-debloat) · [Fast Registry](#fast-registry) · [Fast Photo Viewer](#fast-photo-viewer) · [Fast Video Viewer](#fast-video-viewer) · [Updates](#-updates-and-privacy) · [Build](#%EF%B8%8F-building-from-source) · [Docs](#-documentation)
+[Download](#%EF%B8%8F-download) · [Fast Files](#fast-files) · [Fast Search](#fast-search) · [Fast Notepad](#fast-notepad) · [Fast Documents](#fast-documents) · [Fast Disk Space](#fast-disk-space) · [Fast File Recovery](#fast-file-recovery) · [Fast Disk Eraser](#fast-disk-eraser) · [Fast Task Manager](#fast-task-manager) · [Fast Settings](#fast-settings) · [Fast Start](#fast-start) · [Fast Taskbar](#fast-taskbar) · [Fast Debloat](#fast-debloat) · [Fast Registry](#fast-registry) · [Fast Photo Viewer](#fast-photo-viewer) · [Fast Video Viewer](#fast-video-viewer) · [Updates](#-updates-and-privacy) · [Build](#%EF%B8%8F-building-from-source) · [Docs](#-documentation)
 
 ### [⬇ Download the latest release](https://github.com/Akulav/fast-apps/releases/latest)
 
@@ -29,6 +29,7 @@ No bloat. No telemetry. No ads. No account.
 | :-: | --- | --- |
 | <img src="assets/icons/fast-files.png" width="40" alt=""> | [**Fast Files**](#fast-files) | A file explorer with tabs, folder sizes, instant search, and archives that open like folders |
 | <img src="assets/icons/fast-search.png" width="40" alt=""> | [**Fast Search**](#fast-search) | Finds any file while you type. A Windows service you can stop and remove with one click |
+| <img src="assets/icons/fast-notepad.png" width="40" alt=""> | [**Fast Notepad**](#fast-notepad) | A text editor with tabs that opens huge files at once and forgets nothing |
 | <img src="assets/icons/fast-documents.png" width="40" alt=""> | [**Fast Documents**](#fast-documents) | Finds words in thousands of PDFs, Word files and other documents while you type |
 | <img src="assets/icons/fast-disk-space.png" width="40" alt=""> | [**Fast Disk Space**](#fast-disk-space) | A map of what fills your disk |
 | <img src="assets/icons/fast-file-recovery.png" width="40" alt=""> | [**Fast File Recovery**](#fast-file-recovery) | Finds deleted files and brings them back |
@@ -138,6 +139,24 @@ An index of every file name, kept in memory by a small Windows service. It is **
 
 More, and how it works: [docs/SEARCH.md](docs/SEARCH.md)
 
+## Fast Notepad
+
+| | |
+| --- | --- |
+| **There at once** | The window with its text is on the screen about 0.05 s after the start, and a log of 300 MB after 0.13 s. Typing takes 2 ms, at its end too. |
+| **Forgets nothing** | Close it without a question: tabs that were never saved are there again the next time, after a crash or a power cut too. |
+| **Tabs** | Drag them into another order, bring closed ones back with `Ctrl+Shift+T`. A second file opens in the same window. |
+| **Find and replace** | In this tab or in all, with regular expressions (`$1` in what to put there). It counts while you type. |
+| **Many carets** | `Ctrl+click` adds one, `Alt+Shift+↑/↓` one in the line above or below, and dragging with `Alt` selects a column. |
+| **Lines** | Sort, duplicate, move, join, remove double or empty ones, tidy the ends, upper and lower case. |
+| **Colours** | For 25 languages, from C and Python to logs, INI files and Markdown. |
+| **Any file** | UTF-8, UTF-16 and Western, with Windows' or Unix' line ends. Each is saved the way it was, or as you choose at the bottom. |
+| **Careful** | The new file takes the old one's place only when it is complete. If another program changed it meanwhile, you are asked. |
+
+**In the place of Windows' Notepad**, if you like: one switch in its settings, off at first. What opens with Notepad, and the word `notepad` in the Start menu and in `Win+R`, then opens Fast Notepad. It is only for you and needs no administrator. A program that starts Windows' `notepad.exe` by its full path still gets that one. To be rid of it altogether: **Settings → System → Optional features → Notepad → Remove**.
+
+There are no plugins and no macros, and it doesn't print.
+
 ## Fast Documents
 
 Point it at a folder, type, and see which documents have the words, on which page and in which sentence.
@@ -227,7 +246,7 @@ Start, your pinned apps, the open windows, and on the right the network, the vol
 
 - Windows' own taskbar is only hidden, not changed. Turn this off, end it or let it crash, and Windows' own is back.
 - A click opens, brings to front or minimizes. A right click pins, closes, and ends a program that hangs (**End task**). The mouse wheel over the volume changes it.
-- **The arrow** lists the icons that other programs have next to the clock. A click or a right click on one does what it does in Windows' own taskbar.
+- **The arrow** shows the icons that other programs have next to the clock, and the name of the one under the mouse. A click or a right click on one does what it does in Windows' own taskbar.
 - What it doesn't have: numbers and progress on the icons, previews of windows, and the lists of recent files behind them. It doesn't save memory either, as Explorer keeps its own taskbar loaded.
 
 ## Fast Debloat

@@ -24,7 +24,7 @@ struct Spring {
 impl Spring {
     /// `most`: how far it may go beyond the target, so that a long way doesn't end in a wild swing.
     fn step(&mut self, target: f32, time: f32, bouncy: bool, most: f32) {
-        let (response, damping) = if bouncy { (0.19, 0.62) } else { (0.11, 0.9) };
+        let (response, damping) = if bouncy { (0.24, 0.68) } else { (0.16, 0.92) };
         let pull = std::f32::consts::TAU / response;
         let steps = (time * 500.0).ceil().max(1.0);
         let dt = time / steps;
@@ -47,7 +47,7 @@ impl Spring {
 
 /// Moves a value between 0 and 1 a part of the way. True once it is there.
 pub fn ease(value: &mut f32, target: f32, time: f32) -> bool {
-    *value += (target - *value) * (1.0 - (-time / 0.028).exp());
+    *value += (target - *value) * (1.0 - (-time / 0.045).exp());
     if (*value - target).abs() < 0.01 {
         *value = target;
     }

@@ -1,33 +1,46 @@
-//! Draws the window: the sections on the left, the search at the top, the lines below.
+//! Draws the window: the search and the lists on the left, and what is in one of them in cards on the right.
 
-use fast_common::canvas::{Align, CARD, CONTROL, Canvas, Rect, rect};
+use fast_common::canvas::{Align, CARD, CONTROL, Canvas, Rect, inset, rect};
 use fast_common::page::{self, Page as Paper, TabItem};
 use fast_common::text;
-use fast_common::window::{self, BUTTONS, NAME, TITLE};
+use fast_common::theme::Tint;
+use fast_common::window::{self, NAME, TITLE};
 use windows::core::Result;
 
-use crate::catalog::Entry;
+use crate::catalog::{Entry, Opens};
 use crate::facts::Section;
+use crate::look::{self, Badge};
 use crate::own::Kind;
 use crate::{Hit, Page, Row, Source, System};
 
-const SIDE: f32 = 220.0;
-const BAR: f32 = 54.0;
-const ROW: f32 = 40.0;
+const SIDE: f32 = 244.0;
+/// How high things are, at 96 dpi.
+const ROW: f32 = 46.0;
+const HEAD: f32 = 32.0;
+const HEADER: f32 = 92.0;
+/// Between two cards.
+const GAP: f32 = 14.0;
 
 impl System {
     pub fn paint(&mut self, c: &Canvas) -> Result<()> {
         self.spots.clear();
         self.notice_area = c.notice_box();
         self.paint_side(c)?;
-        self.paint_bar(c)?;
         let d = c.dpi;
-        let area = rect(SIDE * d, (TITLE + BAR) * d, c.width - 8.0 * d, c.height - 8.0 * d);
-        if !self.searching() && matches!(self.page, Page::Settings | Page::About) {
+        let area = rect(SIDE * d, TITLE * d, c.width, c.height);
+        if self.page.about_pc() {
+            let more = window::gear(c);
+            c.round_box(more, CONTROL, c.theme.text, 0.1 * c.fade("more", more, self.hot == Some(Hit::More)));
+            c.symbol("\u{E8C8}", more, 15.0, c.theme.text)?;
+            self.spots.push((more, Hit::More));
+        }
+        let searching = self.searching();
+        let what = (searching, if searching { String::new() } else { format!("{:?}", self.page) });
+        if !searching && matches!(self.page, Page::Settings | Page::About) {
             self.line.hide();
             return self.paint_settings(c, area);
         }
-        self.paint_list(c, area)
+        c.clipped(area, || c.arriving(&what, || self.paint_list(c, area)))
     }
 
     fn paint_side(&mut self, c: &Canvas) -> Result<()> {
@@ -35,87 +48,142 @@ impl System {
         let back = self.page.back();
         if let Some(page) = back {
             let (area, hit) = (rect(8.0 * d, 3.0 * d, 42.0 * d, 37.0 * d), Hit::Page(page));
-            c.round_box(area, CONTROL, t.raised, c.fade("back", area, self.hot == Some(hit)));
+            c.round_box(area, CONTROL, t.text, 0.1 * c.fade("back", area, self.hot == Some(hit)));
             c.symbol("\u{E72B}", area, 14.0, t.text)?;
             self.spots.push((area, hit));
         }
-        let about_pc = self.page.about_pc();
-        let title = if about_pc { "This PC" } else { "Fast Settings" };
-        window::name(c, title, if back.is_some() { 52.0 } else { NAME })?;
+        window::name(c, "Fast Settings", if back.is_some() { 52.0 } else { NAME })?;
         let bar = rect(8.0 * d, (TITLE + 4.0) * d, (SIDE - 8.0) * d, c.height - 8.0 * d);
-        let mut p = Paper { canvas: c, hot: self.hot, spots: Vec::new(), left: 0.0, right: 0.0, y: bar.top + 8.0 * d };
         page::side_bar(c, bar);
-        let sections = Section::ALL.map(|s| (Page::Section(s), s.look().1, s.look().0));
-        let pc = [(Page::Top, "\u{E734}", "At a glance")].into_iter().chain(sections);
-        let pages: Vec<(Page, &str, &str)> = if about_pc {
-            pc.collect()
+        self.paint_search(c, rect(bar.left + 8.0 * d, bar.top + 8.0 * d, bar.right - 8.0 * d, bar.top + 44.0 * d))?;
+
+        let about_pc = self.page.about_pc();
+        let mut lists: Vec<(Page, Badge, String)> = Vec::new();
+        if about_pc {
+            lists.push((Page::Top, ("\u{E734}", Tint::Orange), "At a glance".into()));
+            let section = |s: Section| (Page::Section(s), (s.look().1, s.tint()), s.look().0.into());
+            lists.extend(Section::ALL.map(section));
         } else {
-            vec![
-                (Page::Own, "\u{E9E9}", "Changed right here"),
-                (Page::Windows, "\u{E713}", "Windows’ settings"),
-                (Page::Panel, "\u{E90F}", "Control Panel"),
-                (Page::Tools, "\u{EC7A}", "Tools"),
-                (Page::Top, "\u{E977}", "This PC"),
-            ]
-        };
+            let own = self.kinds.iter().enumerate();
+            lists.extend(own.map(|(at, name)| (Page::Own(at), look::kind(name).0, name.to_string())));
+            lists.extend([
+                (Page::Windows, ("\u{E713}", Tint::Grey), "Windows’ settings".into()),
+                (Page::Panel, ("\u{E90F}", Tint::Sky), "Control Panel".into()),
+                (Page::Tools, ("\u{EC7A}", Tint::Orange), "Tools".into()),
+                (Page::Top, ("\u{E977}", Tint::Violet), "This PC".into()),
+            ]);
+        }
+        let first = if about_pc { usize::MAX } else { self.kinds.len() };
+        lists.extend([
+            (Page::Settings, ("\u{E115}", Tint::Grey), "This app".into()),
+            (Page::About, ("\u{EB52}", Tint::Pink), "About".into()),
+        ]);
+        // in a low window they move closer together
+        let (top, gap) = (bar.top + 54.0 * d, 9.0 * d);
+        let high = ((bar.bottom - 8.0 * d - top - 2.0 * gap) / lists.len() as f32).clamp(26.0 * d, 36.0 * d);
         let now = if matches!(self.page, Page::Group(_)) { Page::Windows } else { self.page };
         let searching = self.searching();
-        let item = |p: &mut Paper<Hit>, (page, symbol, name): (Page, &str, &str), y: f32| {
-            let area = rect(16.0 * d, y, (SIDE - 16.0) * d, y + 38.0 * d);
-            let open = !searching && page == now;
-            p.side_item(area, &TabItem { symbol, name, open, action: Hit::Page(page) })
-        };
-        for one in pages {
-            let y = p.y;
-            item(&mut p, one, y)?;
-            p.y += 42.0 * d;
+        let mut p = Paper { canvas: c, hot: self.hot, spots: Vec::new(), left: 0.0, right: 0.0, y: top };
+        let last = lists.len() - 2;
+        for (at, (page, badge, name)) in lists.iter().enumerate() {
+            if at == first {
+                p.y += gap;
+            }
+            if at == last {
+                p.y = bar.bottom - 8.0 * d - 2.0 * high; // always at the bottom
+            }
+            let area = rect(bar.left + 8.0 * d, p.y.round(), bar.right - 8.0 * d, (p.y + high - 2.0 * d).round());
+            let open = !searching && *page == now;
+            p.side_badge(area, &TabItem { symbol: badge.0, name, open, action: Hit::Page(*page) }, badge.1)?;
+            p.y += high;
         }
-        let y = c.height - 96.0 * d;
-        item(&mut p, (Page::Settings, "\u{E115}", "This app"), y)?;
-        item(&mut p, (Page::About, "\u{EB52}", "About"), y + 42.0 * d)?;
         self.spots.extend(p.spots);
         Ok(())
     }
 
-    fn paint_bar(&mut self, c: &Canvas) -> Result<()> {
+    fn paint_search(&mut self, c: &Canvas, area: Rect) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        let (y, high) = (TITLE * d + 3.0 * d, 42.0 * d);
-        let pc = self.page.about_pc();
-        let more = rect(c.width - 50.0 * d, y, c.width - 8.0 * d, y + high);
-        if pc {
-            c.round_box(more, 10.0, t.raised, 0.75 + 0.25 * c.fade("more", more, self.hot == Some(Hit::More)));
-            c.symbol("\u{E8C8}", more, 15.0, t.text)?;
-            self.spots.push((more, Hit::More));
-        }
-        let area = rect(SIDE * d, y, if pc { more.left - 8.0 * d } else { more.right }, y + high);
-        c.field(area, true);
-        c.symbol("\u{E721}", rect(area.left + 6.0 * d, y, area.left + 38.0 * d, y + high), 15.0, t.dim)?;
-        let end = area.right - 40.0 * d;
-        let field = rect(area.left + 42.0 * d, y, end, y + high);
-        self.words.draw(c, field, 16.0, true, "Dark mode, mouse speed, proxy, BIOS version…")?;
+        let searching = self.searching();
+        c.round_box(area, CONTROL, if t.dark { 0x000000 } else { 0x2a2550 }, if t.dark { 0.24 } else { 0.07 });
+        c.ring(area, CONTROL, t.accent, 0.9 * c.fade("searching", area, searching));
+        let (y, end) = (area.top, area.bottom);
+        c.symbol("\u{E721}", rect(area.left + 4.0 * d, y, area.left + 32.0 * d, end), 13.0, t.dim)?;
+        let right = area.right - if searching { 32.0 } else { 8.0 } * d;
+        self.words.draw(c, rect(area.left + 34.0 * d, y, right, end), 14.0, true, "Search everything")?;
         self.spots.push((area, Hit::Words));
         if !self.words.is_empty() {
-            let clear = rect(end + 4.0 * d, y + 6.0 * d, area.right - 6.0 * d, y + high - 6.0 * d);
-            c.round_box(clear, 7.0, t.raised, c.fade("clear", clear, self.hot == Some(Hit::Clear)));
-            c.symbol("\u{E711}", clear, 11.0, t.dim)?;
+            let clear = rect(area.right - 30.0 * d, y + 5.0 * d, area.right - 4.0 * d, end - 5.0 * d);
+            c.round_box(clear, 7.0, t.text, 0.12 * c.fade("clear", clear, self.hot == Some(Hit::Clear)));
+            c.symbol("\u{E711}", clear, 10.0, t.dim)?;
             self.spots.push((clear, Hit::Clear));
-        }
-        // how much was found, next to the buttons of the window
-        if self.searching() && !self.rows.is_empty() {
-            let place = rect(SIDE * d, 0.0, c.width - (BUTTONS + 12.0) * d, TITLE * d);
-            let words = format!("{} found", text::count(self.rows.len() as u64));
-            c.line_in(&words, place, 12.0, false, Align::Left, t.dim)?;
         }
         Ok(())
     }
 
+    /// What is at the top of a page: its symbol, its name, and a few words.
+    fn header(&self) -> Option<(Badge, String, String)> {
+        let some = |badge, name: &str, words: &str| Some((badge, name.to_string(), words.to_string()));
+        match self.page {
+            _ if self.searching() => None,
+            Page::Own(at) => {
+                let name = self.kinds.get(at)?;
+                let (badge, words) = look::kind(name);
+                some(badge, name, words)
+            }
+            Page::Windows => {
+                some(("\u{E713}", Tint::Grey), "Windows’ settings", "They open right where they are in Windows")
+            }
+            Page::Group(page) => {
+                let page = self.pages.get(page)?;
+                let words = if page.count == 1 { "1 setting".into() } else { format!("{} settings", page.count) };
+                some(page.badge, look::short(&page.name), &format!("{words}. They open in Windows."))
+            }
+            Page::Panel => {
+                some(("\u{E90F}", Tint::Sky), "Control Panel", "Everything Windows has kept from earlier days")
+            }
+            Page::Tools => some(("\u{EC7A}", Tint::Orange), "Tools", "The windows that are hard to find otherwise"),
+            Page::Top => {
+                some(("\u{E977}", Tint::Violet), "This PC", "What is asked for most. A click on the symbol copies it.")
+            }
+            Page::Section(s) => some((s.look().1, s.tint()), s.look().0, "A click on the symbol copies a line"),
+            Page::Settings | Page::About => None,
+        }
+    }
+
+    /// Where every line goes, in units of 96 dpi from the top of the page.
+    pub fn place_rows(&mut self) {
+        let mut y = if self.searching() { 4.0 } else { HEADER };
+        self.places.clear();
+        for (at, row) in self.rows.iter().enumerate() {
+            let high = if matches!(row, Row::Head(_)) {
+                y += if at > 0 { GAP } else { 0.0 };
+                HEAD
+            } else {
+                ROW
+            };
+            self.places.push((y, y + high));
+            y += high;
+        }
+        self.long = y + 20.0;
+    }
+
     fn paint_list(&mut self, c: &Canvas, area: Rect) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        c.card(area, CARD);
-        self.list_area = rect(area.left, area.top + 8.0 * d, area.right, area.bottom - 8.0 * d);
-        let list = self.list_area;
-        let row_high = ROW * d;
-        self.fit = (((list.bottom - list.top) / row_high) as usize).max(1);
+        self.place_rows();
+        self.view = (area.bottom - area.top) / d;
+        self.scroll = self.scroll.clamp(0.0, self.most());
+        self.shown = if std::mem::take(&mut self.jump) { self.scroll } else { c.glide(self.shown, self.scroll) };
+        let (left, right) = page::middle(c, SIDE * d, 760.0);
+        let top = area.top - self.shown * d;
+        if let Some((badge, name, words)) = self.header() {
+            let side = (56.0 * d).round();
+            let tile = rect(left, (top + 10.0 * d).round(), left + side, (top + 10.0 * d).round() + side);
+            c.badge(badge.0, tile, badge.1)?;
+            let x = tile.right + 16.0 * d;
+            c.line_in(&name, rect(x, tile.top + 2.0 * d, right, tile.top + 34.0 * d), 24.0, true, Align::Left, t.text)?;
+            let below = rect(x, tile.top + 33.0 * d, right, tile.top + 55.0 * d);
+            c.line_in(&words, below, 13.0, false, Align::Left, t.dim)?;
+        }
         if self.rows.is_empty() {
             self.line.hide();
             let waiting = match self.page {
@@ -129,128 +197,153 @@ impl System {
                 false => c.message(area, "Nothing found", "Try another word, such as sound, screen, update or driver."),
             };
         }
-        let count = self.rows.len();
-        self.scroll = self.scroll.min(count.saturating_sub(self.fit));
-        let searching = self.searching();
-        let top = !searching && self.page == Page::Top;
-        let wide = area.right - area.left;
-        // the names, and while searching what they belong to at the end
-        let names = (wide * 0.3).clamp(150.0 * d, 260.0 * d);
-        let groups = if searching { (wide * 0.27).min(260.0 * d) } else { 0.0 };
-        for at in self.scroll..(self.scroll + self.fit).min(count) {
-            let y = list.top + (at - self.scroll) as f32 * row_high;
-            let line = rect(area.left + 8.0 * d, y + d, area.right - 14.0 * d, y + row_high - d);
-            let i = match &self.rows[at] {
-                Row::Head(words) => {
-                    let place = rect(line.left + 12.0 * d, y + 8.0 * d, line.right, y + row_high);
-                    c.line_in(words, place, 14.0, true, Align::Left, t.accent)?;
+        let (from, to) = (self.shown, self.shown + self.view);
+        let mut at = 0;
+        while at < self.rows.len() {
+            let (y, end) = self.places[at];
+            if let Row::Head(words) = &self.rows[at] {
+                if end > from && y < to {
+                    let place = rect(left + 14.0 * d, top + y * d, right, top + (end - 4.0) * d);
+                    c.line_in(words, place, 13.0, true, Align::Left, t.dim)?;
+                }
+                at += 1;
+                continue;
+            }
+            // all lines up to the next heading lie on one card
+            let next = (at..self.rows.len()).find(|i| matches!(self.rows[*i], Row::Head(_))).unwrap_or(self.rows.len());
+            let card_end = self.places[next - 1].1;
+            if card_end > from && y < to {
+                // a very long one only as far as it can be seen
+                let (a, b) = (y.max(from - 40.0), card_end.min(to + 40.0));
+                c.card(rect(left, (top + a * d).round(), right, (top + b * d).round()), CARD);
+            }
+            for row in at..next {
+                let (y, end) = self.places[row];
+                if end <= from || y >= to {
                     continue;
                 }
-                Row::Page(page) => {
-                    self.paint_page(c, at, *page, line)?;
-                    continue;
+                let line = rect(left, (top + y * d).round(), right, (top + end * d).round());
+                let text = self.paint_row(c, row, line, area.top)?;
+                if row + 1 < next {
+                    c.fill(rect(text, line.bottom - 1.0, right - 12.0 * d, line.bottom), t.text, 0.075);
                 }
-                Row::Entry(source, i) => {
-                    let Some(entry) = self.list(*source).get(*i).cloned() else { continue };
-                    self.paint_entry(c, at, &entry, line, if searching { groups } else { 0.0 })?;
-                    continue;
-                }
-                Row::Fact(i) => *i,
-            };
-            let fact = &self.facts[i];
-            let hit = Hit::Row(at);
-            let copy = Hit::Copy(at);
-            let hot = self.hot == Some(hit) || self.hot == Some(copy);
-            if self.marked == Some(at) {
-                c.round_box(line, 8.0, t.accent, 0.2);
-            } else {
-                c.round_box(line, 8.0, t.raised, 0.8 * c.fade(("row", at), line, hot));
             }
-            self.spots.push((line, hit));
-            let mut right = line.right - 10.0 * d;
-            if hot || self.marked == Some(at) {
-                let button =
-                    rect(line.right - 36.0 * d, line.top + 3.0 * d, line.right - 4.0 * d, line.bottom - 3.0 * d);
-                c.round_box(button, 6.0, t.raised, c.fade(("copy", at), button, self.hot == Some(copy)));
-                c.symbol("\u{E8C8}", button, 13.0, t.dim)?;
-                self.spots.push((button, copy));
-                right = button.left - 6.0 * d;
-            }
-            if searching {
-                let place = rect(line.right - groups, line.top, right, line.bottom);
-                let words = if fact.group == fact.name { fact.section.look().0 } else { &fact.group };
-                c.line_in(words, place, 12.0, false, Align::Left, t.dim)?;
-                right = place.left - 12.0 * d;
-            }
-            let name = fact.top.filter(|_| top).unwrap_or(&fact.name);
-            let left = line.left + 12.0 * d;
-            c.line_in(
-                name,
-                rect(left, line.top, left + names - 12.0 * d, line.bottom),
-                13.0,
-                false,
-                Align::Left,
-                t.dim,
-            )?;
-            let value = rect(left + names, line.top, right, line.bottom);
-            c.line_in(&fact.value, value, 14.0, true, Align::Left, t.text)?;
+            at = next;
         }
-        let most = count.saturating_sub(self.fit).max(1) as f32;
-        let part = self.fit as f32 / count as f32;
-        self.line.draw(c, list, area.right - 7.0 * d, part, self.scroll as f32 / most, t.dim);
+        let most = self.most().max(1.0);
+        let bar = rect(area.left, area.top + 4.0 * d, area.right, area.bottom - 8.0 * d);
+        self.line.draw(c, bar, c.width - 8.0 * d, self.view / self.long, self.shown / most, t.dim);
         Ok(())
     }
 
-    /// What is behind a line, and that it can be pressed.
-    fn paint_line(&mut self, c: &Canvas, at: usize, line: Rect) {
-        let (t, hit) = (c.theme, Hit::Row(at));
+    /// One line. Returns where its text begins.
+    fn paint_row(&mut self, c: &Canvas, at: usize, line: Rect, top: f32) -> Result<f32> {
+        let (d, t) = (c.dpi, c.theme);
+        let (hit, copy) = (Hit::Row(at), Hit::Copy(at));
+        let hot = self.hot == Some(hit) || self.hot == Some(copy);
+        let inner = inset(line, 3.0 * d);
         if self.marked == Some(at) {
-            c.round_box(line, 8.0, t.accent, 0.2);
+            c.round_box(inner, CONTROL, t.accent, 0.22);
         }
-        c.round_box(line, 8.0, t.raised, 0.8 * c.fade(("row", at), line, self.hot == Some(hit)));
-        self.spots.push((line, hit));
+        c.round_box(inner, CONTROL, t.text, 0.06 * c.fade(("row", at), Rect::default(), hot));
+        // what is scrolled away can't be pressed
+        self.spots.push((rect(line.left, line.top.max(top), line.right, line.bottom), hit));
+        let searching = self.searching();
+        let begin = line.left + 14.0 * d;
+        let badge = |badge: Badge| {
+            let side = (28.0 * d).round();
+            let y = ((line.top + line.bottom - side) / 2.0).round();
+            c.badge(badge.0, rect(begin, y, begin + side, y + side), badge.1)?;
+            Ok::<_, windows::core::Error>(begin + side + 12.0 * d)
+        };
+        match self.rows[at] {
+            Row::Head(_) => Ok(begin),
+            Row::Page(page) => {
+                let Some(page) = self.pages.get(page) else { return Ok(begin) };
+                let left = badge(page.badge)?;
+                let end = rect(line.right - 30.0 * d, line.top, line.right - 10.0 * d, line.bottom);
+                c.symbol("\u{E76C}", end, 11.0, t.dim)?;
+                let number = rect(end.left - 60.0 * d, line.top, end.left - 4.0 * d, line.bottom);
+                c.line_in(&page.count.to_string(), number, 13.0, false, Align::Right, t.dim)?;
+                let name = rect(left, line.top, number.left, line.bottom);
+                c.line_in(look::short(&page.name), name, 14.0, false, Align::Left, t.text)?;
+                Ok(left)
+            }
+            Row::Entry(source, i) => {
+                let Some(entry) = self.list(source).get(i).cloned() else { return Ok(begin) };
+                let left = if searching {
+                    badge(match (&entry.opens, source) {
+                        (Opens::Page(id, _), _) => look::page(&entry.place, id).0,
+                        (_, Source::Panel) => look::page(&entry.place, &entry.name).0,
+                        _ => look::kind(&entry.place).0,
+                    })?
+                } else {
+                    begin
+                };
+                self.paint_entry(c, &entry, line, left)?;
+                Ok(left)
+            }
+            Row::Fact(i) => {
+                let fact = &self.facts[i];
+                let left = if searching { badge((fact.section.look().1, fact.section.tint()))? } else { begin };
+                let mut right = line.right - 14.0 * d;
+                if hot || self.marked == Some(at) {
+                    let (y, half) = ((line.top + line.bottom) / 2.0, 15.0 * d);
+                    let button = rect(line.right - 8.0 * d - 2.0 * half, y - half, line.right - 8.0 * d, y + half);
+                    c.round_box(button, 8.0, t.text, 0.12 * c.fade(("copy", at), button, self.hot == Some(copy)));
+                    c.symbol("\u{E8C8}", button, 13.0, t.dim)?;
+                    self.spots.push((button, copy));
+                    right = button.left - 6.0 * d;
+                }
+                let top = !searching && self.page == Page::Top;
+                let name = fact.top.filter(|_| top).unwrap_or(&fact.name);
+                let wide = c.measure(name, 14.0, false)?.min((line.right - left) * 0.45);
+                let middle = left + (line.right - left) * 0.45;
+                let words = rect(left, line.top, if searching { middle } else { left + wide + d }, line.bottom);
+                let place = if fact.group == fact.name { fact.section.look().0 } else { &fact.group };
+                self.two_lines(c, words, name, if searching { place } else { "" })?;
+                let value = rect(words.right + 16.0 * d, line.top, right, line.bottom);
+                c.line_in(&fact.value, value, 14.0, false, Align::Right, if top { t.text } else { t.dim })?;
+                Ok(left)
+            }
+        }
     }
 
-    fn paint_page(&mut self, c: &Canvas, at: usize, page: usize, line: Rect) -> Result<()> {
+    /// A name, and below it a few small words if there are any.
+    fn two_lines(&self, c: &Canvas, area: Rect, name: &str, words: &str) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        self.paint_line(c, at, line);
-        let Some((name, count)) = self.pages.get(page) else { return Ok(()) };
-        let end = rect(line.right - 30.0 * d, line.top, line.right - 8.0 * d, line.bottom);
-        c.symbol("\u{E76C}", end, 11.0, t.dim)?;
-        let number = rect(end.left - 60.0 * d, line.top, end.left - 4.0 * d, line.bottom);
-        c.line_in(&count.to_string(), number, 12.0, false, Align::Right, t.dim)?;
-        let name_area = rect(line.left + 12.0 * d, line.top, number.left, line.bottom);
-        c.line_in(name, name_area, 14.0, true, Align::Left, t.text)
+        if words.is_empty() {
+            return c.line_in(name, area, 14.0, false, Align::Left, t.text);
+        }
+        let middle = (area.top + area.bottom) / 2.0;
+        let upper = rect(area.left, middle - 18.0 * d, area.right, middle + 2.0 * d);
+        c.line_in(name, upper, 14.0, false, Align::Left, t.text)?;
+        let lower = rect(area.left, middle + 1.0 * d, area.right, middle + 17.0 * d);
+        c.line_in(words, lower, 11.5, false, Align::Left, t.dim)
     }
 
     /// A setting: its name, where it is, and how to change it or that it opens elsewhere.
-    fn paint_entry(&mut self, c: &Canvas, at: usize, entry: &Entry, line: Rect, place: f32) -> Result<()> {
+    fn paint_entry(&self, c: &Canvas, entry: &Entry, line: Rect, left: f32) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
-        self.paint_line(c, at, line);
-        let mut right = line.right - 10.0 * d;
+        let mut right = line.right - 14.0 * d;
         let middle = (line.top + line.bottom) / 2.0;
-        let mut words = if place > 0.0 { entry.place.as_str() } else { "" };
+        let mut words = if self.searching() { look::short(&entry.place) } else { "" };
         if let Some(own) = entry.own() {
             // always what Windows says now
             let now = own.read().unwrap_or_default();
             match own.kind {
                 Kind::Switch(on, _) => {
-                    let area = rect(right - 40.0 * d, middle - 11.0 * d, right, middle + 11.0 * d);
-                    let way = c.fade("switch", area, now == on);
-                    c.round_box(area, 11.0, t.raised, 1.0);
-                    c.ring(area, 11.0, t.dim, 0.5 * (1.0 - way));
-                    c.round_box(area, 11.0, t.accent, way);
-                    let x = area.left + 11.0 * d + (area.right - area.left - 22.0 * d) * way;
-                    c.circle(x, middle, 7.0 * d, if now == on { t.on_accent } else { t.dim });
+                    let area = rect(right - 42.0 * d, middle - 12.0 * d, right, middle + 12.0 * d);
+                    c.switch(area, c.fade(("switch", own.id), Rect::default(), now == on));
                     right = area.left - 12.0 * d;
                 }
                 Kind::Pick(_) => {
                     let value = own.words_for(now);
-                    let wide = c.measure(&value, 13.0, true)? + 38.0 * d;
+                    let wide = c.measure(&value, 13.0, false)? + 38.0 * d;
                     let area = rect(right - wide, middle - 14.0 * d, right, middle + 14.0 * d);
-                    c.round_box(area, 8.0, t.raised, 1.0);
+                    c.round_box(area, 8.0, t.text, 0.09);
                     let text = rect(area.left + 12.0 * d, area.top, area.right - 24.0 * d, area.bottom);
-                    c.line_in(&value, text, 13.0, true, Align::Left, t.text)?;
+                    c.line_in(&value, text, 13.0, false, Align::Left, t.text)?;
                     let arrow = rect(area.right - 26.0 * d, area.top, area.right - 6.0 * d, area.bottom);
                     c.symbol("\u{E70D}", arrow, 9.0, t.dim)?;
                     right = area.left - 12.0 * d;
@@ -260,25 +353,28 @@ impl System {
                 words = own.note;
             }
         } else {
-            let end = rect(right - 22.0 * d, line.top, right, line.bottom);
+            let end = rect(right - 20.0 * d, line.top, right, line.bottom);
             c.symbol("\u{E8A7}", end, 12.0, t.dim)?;
             right = end.left - 8.0 * d;
         }
-        if !words.is_empty() {
-            let wide = c.measure(words, 12.0, false)?.min((right - line.left) * 0.42);
-            let area = rect(right - wide - d, line.top, right, line.bottom);
-            c.line_in(words, area, 12.0, false, Align::Right, t.dim)?;
-            right = area.left - 12.0 * d;
-        }
-        let name = rect(line.left + 12.0 * d, line.top, right, line.bottom);
-        c.line_in(&entry.name, name, 14.0, true, Align::Left, t.text)
+        self.two_lines(c, rect(left, line.top, right, line.bottom), &entry.name, words)
     }
 
     fn paint_settings(&mut self, c: &Canvas, area: Rect) -> Result<()> {
         let d = c.dpi;
         let (left, right) = page::middle(c, SIDE * d, 720.0);
         let mut p = Paper { canvas: c, hot: self.hot, spots: Vec::new(), left, right, y: area.top + 12.0 * d };
-        if self.page == Page::Settings {
+        let (page, icon) = (self.page, self.icon.as_ref());
+        c.arriving((false, format!("{page:?}")), || {
+            if page == Page::About {
+                return p.about(
+                    "Fast Settings",
+                    "Every setting of Windows, and everything about this PC",
+                    "windows-rs",
+                    icon,
+                    [Hit::Author, Hit::Project, Hit::Launcher],
+                );
+            }
             p.title("Settings of this app")?;
             p.theme(Hit::Theme)?;
             p.card(
@@ -296,19 +392,17 @@ impl System {
             p.card(
                 "This PC",
                 "It only looks. A click on the symbol at the end of a line copies it. What you copy for others can leave out \
-                 names, addresses and serial numbers: the button next to the search does that.",
+                 names, addresses and serial numbers: the button at the top right does that.",
                 0.0,
-            )?;
-        } else {
-            p.about(
-                "Fast Settings",
-                "Every setting of Windows, and everything about this PC",
-                "windows-rs",
-                self.icon.as_ref(),
-                [Hit::Author, Hit::Project, Hit::Launcher],
-            )?;
-        }
+            )
+            .map(|_| ())
+        })?;
         self.spots.extend(p.spots);
         Ok(())
     }
+}
+
+/// How many were found, as the heading over them.
+pub fn found(count: usize) -> String {
+    if count == 1 { "1 found".into() } else { format!("{} found", text::count(count as u64)) }
 }

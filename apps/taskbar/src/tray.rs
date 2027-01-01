@@ -1,5 +1,5 @@
 //! The icons that other programs have next to the clock. Only Windows' own taskbar knows them, and only while it is
-//! shown. So it is shown for a moment right behind ours, where nobody sees it, and asked the way a screen reader does.
+//! shown. So it is shown behind ours for a moment, made invisible before, and asked the way a screen reader does.
 
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -89,8 +89,10 @@ pub fn open(bar: isize, tell: impl FnOnce(Vec<Icon>, Sender<Choice>) + Send + 's
     std::thread::spawn(move || {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if let Some(own) = own::find().first().map(|o| o.hwnd()) {
+            own::veil(own);
             let icons = look(own, bar);
             if icons.is_empty() {
+                own::away(own);
                 BEFORE.store(0, Relaxed);
                 return watch::peek(); // an older Windows: its own taskbar, then
             }
@@ -108,6 +110,7 @@ pub fn open(bar: isize, tell: impl FnOnce(Vec<Icon>, Sender<Choice>) + Send + 's
                 let _ = press(element, right);
                 stay(own, bar);
             }
+            own::away(own);
         }
         BEFORE.store(0, Relaxed);
         watch::look_now();

@@ -286,6 +286,19 @@ pub fn file_list(paths: &[PathBuf]) -> Vec<u8> {
 /// Width, height and BGRA pixels multiplied by their alpha.
 pub type Pixels = (u32, u32, Vec<u8>);
 
+/// An icon that is kept as a PNG.
+pub fn png_icon(data: &[u8]) -> Option<Pixels> {
+    if !data.starts_with(b"\x89PNG") {
+        return None;
+    }
+    unsafe {
+        let icon = CreateIconFromResourceEx(data, true, 0x30000, 0, 0, LR_DEFAULTCOLOR).ok()?;
+        let pixels = icon_pixels(icon);
+        let _ = DestroyIcon(icon);
+        pixels
+    }
+}
+
 fn multiply(data: &mut [u8]) {
     for p in data.as_chunks_mut::<4>().0 {
         let a = p[3] as u32;

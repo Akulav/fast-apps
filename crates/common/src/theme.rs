@@ -76,6 +76,25 @@ pub enum Tint {
     Red,
     Pink,
     Violet,
+    Grey,
+}
+
+impl Tint {
+    /// Strong enough for a white symbol on it, in both themes.
+    pub fn strong(self) -> u32 {
+        match self {
+            Tint::Blue => 0x0a7aff,
+            Tint::Sky => 0x1f9fe0,
+            Tint::Teal => 0x12a5a0,
+            Tint::Green => 0x2fb454,
+            Tint::Yellow => 0xe5a100,
+            Tint::Orange => 0xf7821b,
+            Tint::Red => 0xf24a41,
+            Tint::Pink => 0xef4576,
+            Tint::Violet => 0x8263f5,
+            Tint::Grey => 0x7d7d8a,
+        }
+    }
 }
 
 pub const DARK: Theme = Theme {
@@ -85,7 +104,7 @@ pub const DARK: Theme = Theme {
     raised: 0x2b2b39,
     line: 0x272734,
     text: 0xf4f4f9,
-    dim: 0xa0a0b2,
+    dim: 0xababbd,
     accent: 0x8c82ff,
     on_accent: 0x0e0b22,
     good: 0x3ecf8e,
@@ -100,7 +119,7 @@ pub const LIGHT: Theme = Theme {
     raised: 0xe0deec,
     line: 0xd9d6e6,
     text: 0x16151f,
-    dim: 0x5a5869,
+    dim: 0x525061,
     accent: 0x6a4de0,
     on_accent: 0xffffff,
     good: 0x0f7f50,
@@ -120,6 +139,7 @@ impl Theme {
             Tint::Red => (0xff7d7d, 0xc42b2b),
             Tint::Pink => (0xff86b3, 0xbf2f74),
             Tint::Violet => (0xb794ff, 0x7a45d6),
+            Tint::Grey => (0xa0a0b2, 0x5a5869),
         };
         if self.dark { dark } else { light }
     }
@@ -186,8 +206,15 @@ mod tests {
                 assert!(contrast(t.dim, behind) >= 4.5, "{:x} on {behind:x}: {}", t.dim, contrast(t.dim, behind));
             }
             // and where the light in the corners is brightest
-            for [r, g, b, _] in crate::canvas::light_pixels(&t) {
-                let behind = [r, g, b].iter().fold(0, |all, c| all << 8 | (c >> 8) as u32);
+            let lights = crate::canvas::light_pixels(&t).into_iter();
+            let lights = lights.map(|p| p[..3].iter().fold(0, |all, c| all << 8 | (c >> 8) as u32));
+            // and with any wallpaper behind it, on a card too
+            let card = if t.dark { 0.055 } else { 0.66 };
+            let frost = crate::frost::tests::worst(&t).into_iter();
+            let (veil, share) = crate::canvas::veil(t.dark);
+            let over = |c| [c, crate::canvas::mix(c, veil, share)];
+            let frost = frost.flat_map(|c| [c, crate::canvas::mix(c, 0xffffff, card)]).flat_map(over);
+            for behind in lights.chain(frost) {
                 let (text, dim) = (contrast(t.text, behind), contrast(t.dim, behind));
                 assert!(text >= 7.0 && dim >= 4.5, "on {behind:x}: {text} {dim}");
             }
@@ -196,7 +223,7 @@ mod tests {
                 assert!(contrast(ink, t.surface) >= 4.5);
             }
             use Tint::*;
-            for tint in [Blue, Sky, Teal, Green, Yellow, Orange, Red, Pink, Violet] {
+            for tint in [Blue, Sky, Teal, Green, Yellow, Orange, Red, Pink, Violet, Grey] {
                 for behind in [t.background, t.surface, t.raised] {
                     assert!(contrast(t.tint(tint), behind) >= 3.0, "{tint:?} on {behind:x}"); // for symbols
                 }

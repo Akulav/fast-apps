@@ -206,8 +206,7 @@ impl Files {
         }
         for (at, transfer) in shown.iter().rev().take(MOST) {
             let card = rect(left, bottom - HEIGHT * d, right, bottom);
-            c.round_box(card, 14.0, t.raised, 1.0);
-            c.outline(card, 14.0, t.line);
+            c.panel(card, 14.0);
             self.spots.push((card, Hit::Card));
             let room = inset(card, 16.0 * d);
             let words = transfer.words();
@@ -594,8 +593,7 @@ impl Files {
         let (left, top) = (field.left - 12.0 * d, field.bottom + 4.0 * d);
         let all = self.suggested.len() as f32 * height + 12.0 * d;
         let area = rect(left, top, field.right + 10.0 * d, top + all);
-        c.round_box(area, 10.0, t.raised, 1.0);
-        c.outline(area, 10.0, t.line);
+        c.panel(area, 10.0);
         self.spots.push((area, Hit::Card));
         for (i, path) in self.suggested.clone().iter().enumerate() {
             let y = area.top + 6.0 * d + i as f32 * height;

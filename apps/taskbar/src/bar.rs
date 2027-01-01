@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::sync::{LazyLock, Mutex};
 
-use fast_common::canvas::{Align, CARD, Canvas, Rect, inset, rect};
+use fast_common::canvas::{Align, CONTROL, Canvas, Rect, inset, rect};
 use fast_common::page::{self, Spot};
 use fast_common::pictures::{self, Pictures};
 use fast_common::shell::Pixels;
@@ -20,7 +20,7 @@ use windows::core::{HSTRING, Result, w};
 use crate::pins::{self, Pin};
 use crate::status::{self, Network};
 use crate::watch::{self, Program, State, Win};
-use crate::{KEY, end, own, tip, tray};
+use crate::{KEY, end, flyout, own, tip, tray};
 
 /// The bars that want to hear what the watcher sees, and what it saw last, for a bar that comes later.
 static BARS: LazyLock<Mutex<(Vec<Poster<Message>>, State)>> = LazyLock::new(Default::default);
@@ -105,8 +105,8 @@ struct Bar {
     seconds: u32,
     /// How many of `shown` have room.
     room: usize,
-    /// Where the two islands end and begin, as they were drawn last.
-    islands: (f32, f32, f32),
+    /// The mouse button is down on it.
+    held: Option<Hit>,
     /// The edges of the Start button, for Fast Start.
     start: (f32, f32),
 }
@@ -175,7 +175,7 @@ impl Bar {
             clock: status::clock(settings::TASKBAR_SECONDS.on()),
             seconds: 0,
             room: usize::MAX,
-            islands: (0.0, 0.0, 0.0),
+            held: None,
             start: (0.0, 0.0),
         };
         cx.timer(TIME, 1000);
@@ -269,7 +269,7 @@ impl Bar {
                 self.arrange(cx);
             }
             Message::Picture(key, pixels) => self.arrived.push((key, pixels)),
-            Message::Icons(icons, chosen) => self.icons_menu(cx, icons, chosen),
+            Message::Icons(icons, chosen) => self.show_icons(cx, icons, chosen),
             Message::Stays => {
                 if let Some(place) = self.placed {
                     let x = place.left + self.left_of(Hit::Clock) as i32;
@@ -442,21 +442,13 @@ impl Bar {
     }
 
     /// The icons of other programs. A click does what it does on the icon, and so does the right button.
-    fn icons_menu(&self, cx: Context, icons: Vec<tray::Icon>, chosen: Sender<tray::Choice>) {
+    fn show_icons(&self, cx: Context, icons: Vec<tray::Icon>, chosen: Sender<tray::Choice>) {
         let Some(area) = self.placed else { return };
-        let at = POINT { x: area.left + self.left_of(Hit::Peek) as i32, y: area.top };
-        let line = |(at, icon): (usize, tray::Icon)| {
-            let picture = icon.picture.as_deref().and_then(fast_common::menu::Picture::from_png);
-            Item::new(icon.name.replace('&', "&&").replace('\t', " "), at)
-                .symbol(if icon.more { "\u{E70E}" } else { "\u{ECAA}" })
-                .picture(picture)
-        };
-        let items = icons.into_iter().enumerate().map(line).collect();
+        let middle = self.spots.iter().find(|s| s.1 == Hit::Peek).map_or(0.0, |s| (s.0.left + s.0.right) / 2.0);
         let poster = cx.poster.clone();
         cx.later(move |hwnd| {
             tip::hide(hwnd);
-            window::to_front(hwnd);
-            let choice = fast_common::menu::menu_either(hwnd, items, at);
+            let choice = flyout::choose(hwnd, icons, area.left + middle as i32, area);
             if choice.is_none() {
                 poster.post(Message::Chose(None));
             }
@@ -540,7 +532,7 @@ impl Bar {
         let d = c.dpi;
         let area = rect(right - width * d, 4.0 * d, right, c.height - 4.0 * d);
         let hot = c.fade("item", area, self.hot == Some(hit));
-        c.round_box(area, 7.0, c.theme.raised, hot);
+        c.round_box(area, CONTROL, c.theme.text, 0.1 * hot);
         self.spots.push((area, hit));
         (area, area.left)
     }
@@ -548,13 +540,10 @@ impl Bar {
     fn right_side(&mut self, c: &Canvas) -> Result<f32> {
         let (d, t) = (c.dpi, c.theme);
         let mut right = c.width;
-        if !settings::TASKBAR_WHOLE.on() {
-            right -= 6.0 * d; // the edge of the island
-        }
         // a thin strip in the corner, where the mouse can be thrown
         let corner = rect(c.width - 6.0 * d, 0.0, c.width, c.height);
         if self.hot == Some(Hit::Desktop) {
-            c.fill(corner, t.raised, 1.0);
+            c.fill(corner, t.text, 0.2);
         }
         self.spots.push((corner, Hit::Desktop));
         right -= 8.0 * d;
@@ -620,7 +609,7 @@ impl Bar {
     fn start_button(&mut self, c: &Canvas, left: f32) -> f32 {
         let (d, t) = (c.dpi, c.theme);
         let area = rect(left, 4.0 * d, left + WIDE * d, c.height - 4.0 * d);
-        c.round_box(area, 8.0, t.raised, c.fade("start", area, self.hot == Some(Hit::Start)));
+        c.round_box(area, CONTROL, t.text, 0.1 * c.fade("start", area, self.hot == Some(Hit::Start)));
         let (x, y) = (((area.left + area.right) / 2.0).round(), ((area.top + area.bottom) / 2.0).round());
         let (side, gap) = ((8.0 * d).round(), (1.0 * d).round());
         for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
@@ -640,16 +629,20 @@ impl Bar {
         let front = app.windows.iter().any(|w| w.window == self.state.front);
         let calling = app.windows.iter().any(|w| self.state.calling.contains(&w.window));
         let id = &app.icon;
-        c.round_box(area, 8.0, t.raised, c.fade(("app", id), area, front || self.hot == Some(Hit::App(at))));
+        let hot = c.fade(("app", id), area, self.hot == Some(Hit::App(at)));
+        let held = c.fade(("held", id), area, self.held == Some(Hit::App(at)));
+        c.round_box(area, CONTROL, t.text, 0.07 * hot + 0.1 * c.fade(("open", id), area, front));
         if calling {
-            c.round_box(area, 8.0, t.bad, 0.25);
+            c.round_box(area, CONTROL, t.bad, 0.25);
         }
         let side = (24.0 * d).round();
         let left = if named { area.left + 10.0 * d } else { (area.left + area.right - side) / 2.0 }.round();
         let top = ((area.top + area.bottom - side) / 2.0).round();
         let place = rect(left, top, left + side, top + side);
+        // it comes a little closer under the mouse, and gives way when it is pressed
+        let lively = inset(place, side * (0.08 * held - 0.05 * hot));
         match self.pictures.get(id, side as u32) {
-            Some(image) => c.draw_image(&image, place, 1.0),
+            Some(image) => c.draw_image(&image, lively, 1.0),
             None if id.is_empty() => c.symbol("\u{E737}", place, 16.0, t.dim)?,
             None => {}
         }
@@ -682,24 +675,14 @@ impl Bar {
     fn paint(&mut self, c: &Canvas) -> Result<()> {
         let (d, t) = (c.dpi, c.theme);
         self.spots.clear();
-        let whole = settings::TASKBAR_WHOLE.on();
-        if whole {
-            c.fill(rect(0.0, 0.0, c.width, c.height), t.surface, 1.0);
-            c.fill(rect(0.0, 0.0, c.width, 1.0), t.line, 1.0);
-        } else {
-            let (from, to, next) = self.islands;
-            for (left, right) in [(from, to), (next, c.width - 6.0 * d)] {
-                if right > left {
-                    c.panel(rect(left, 2.0 * d, right, c.height - 2.0 * d), CARD);
-                }
-            }
-        }
-        let edge = if whole { 0.0 } else { 6.0 * d };
+        // frosted glass from side to side, with a thin light edge
+        c.frosted(rect(0.0, 0.0, c.width, c.height), 0.0);
+        c.fill(rect(0.0, 0.0, c.width, 1.0), t.text, 0.1);
         let next = self.right_side(c)?;
-        let end = next - 6.0 * d - 2.0 * edge;
+        let end = next - 6.0 * d;
         let (middle, names) = (settings::TASKBAR_PLACE.on(), settings::TASKBAR_NAMES.on());
         let named = |app: &Shown| names && !app.windows.is_empty();
-        let begin = 6.0 * d + edge + (WIDE + 2.0) * d;
+        let begin = 6.0 * d + (WIDE + 2.0) * d;
         let room = end - begin;
         // first the titles get shorter, then the buttons narrower, and what is left goes into a menu
         let many = self.shown.iter().filter(|a| named(a)).count() as f32;
@@ -727,7 +710,7 @@ impl Bar {
             self.room += 1;
         }
         let long = (WIDE + 2.0) * d + used;
-        let first = 6.0 * d + edge;
+        let first = 6.0 * d;
         let left = if middle { ((c.width - long) / 2.0).min(end - long).max(first) } else { first };
         let mut x = self.start_button(c, left.round());
         for at in 0..self.room {
@@ -739,15 +722,9 @@ impl Bar {
         }
         if self.room < self.shown.len() {
             let area = rect(x, 4.0 * d, x + (NARROW - 2.0) * d, c.height - 4.0 * d);
-            c.round_box(area, 8.0, t.raised, c.fade("more", area, self.hot == Some(Hit::More)));
+            c.round_box(area, CONTROL, t.text, 0.1 * c.fade("more", area, self.hot == Some(Hit::More)));
             c.symbol("\u{E712}", area, 14.0, t.text)?;
             self.spots.push((area, Hit::More));
-            x = area.right;
-        }
-        // they are drawn below what is on them, so where they end is known for the next frame
-        let islands = (left.round() - edge, x.round() + edge, next.round() - edge);
-        if islands != std::mem::replace(&mut self.islands, islands) && !whole {
-            c.keep_moving();
         }
         Ok(())
     }
@@ -776,7 +753,7 @@ impl App for Bar {
                 }
             }
             Event::Leave => {
-                self.hot = None;
+                (self.hot, self.held) = (None, None);
                 cx.stop_timer(TIP);
                 cx.later(tip::hide);
                 cx.redraw();
@@ -784,9 +761,18 @@ impl App for Bar {
             Event::Down { button: Button::Left, x, y, .. } => {
                 cx.stop_timer(TIP);
                 cx.later(tip::hide);
-                if let Some(hit) = page::hit(&self.spots, x, y) {
+                let hit = page::hit(&self.spots, x, y);
+                self.held = hit;
+                cx.redraw();
+                // the arrow closes what it opened
+                let open = flyout::close();
+                if let Some(hit) = hit.filter(|h| !open || *h != Hit::Peek) {
                     self.pressed(cx, hit);
                 }
+            }
+            Event::Up { button: Button::Left, .. } => {
+                self.held = None;
+                cx.redraw();
             }
             Event::Up { button: Button::Middle, x, y } => match page::hit(&self.spots, x, y) {
                 Some(Hit::App(at)) => self.another(at),

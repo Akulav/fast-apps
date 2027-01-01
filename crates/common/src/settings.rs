@@ -158,16 +158,6 @@ pub const TASKBAR_PLACE: Setting = Setting {
     choices: &[("Left", 0), ("Middle", 1)],
     ..switch(TASKBAR, "Middle", true, "Where the apps are", "At the left edge, or in the middle.")
 };
-pub const TASKBAR_WHOLE: Setting = Setting {
-    choices: &[("Islands", 0), ("One strip", 1)],
-    ..switch(
-        TASKBAR,
-        "Whole",
-        false,
-        "Look",
-        "Two islands that float over your wallpaper, or a strip from side to side.",
-    )
-};
 pub const TASKBAR_NAMES: Setting = switch(
     TASKBAR,
     "Names",
@@ -178,14 +168,32 @@ pub const TASKBAR_NAMES: Setting = switch(
 pub const TASKBAR_SECONDS: Setting =
     switch(TASKBAR, "Seconds", false, "Seconds in the clock", "It is drawn once a second then.");
 
+const NOTEPAD: &str = "Software\\Akulav\\Fast Notepad";
+pub const WRAP: Setting =
+    switch(NOTEPAD, "Wrap", true, "Long lines go on below", "As wide as the window. Alt+Z switches it too.");
+pub const NUMBERS: Setting = switch(NOTEPAD, "Numbers", true, "Line numbers", "At the left of the text.");
+pub const SPACES: Setting = switch(NOTEPAD, "Spaces", false, "Show spaces and tabs", "As small dots and arrows.");
+pub const TAB: Setting = Setting {
+    choices: &[("Tab", 0), ("2 spaces", 2), ("4 spaces", 4)],
+    ..switch(NOTEPAD, "Tab", false, "The Tab key writes", "A file that is indented already goes on as it is.")
+};
+pub const KEEP: Setting = switch(
+    NOTEPAD,
+    "Keep",
+    true,
+    "Keep what isn’t saved",
+    "Closed without a question, and everything is there again the next time. Otherwise it asks.",
+);
+
 /// The apps that have settings of this kind, each with a short name for its tab.
 pub const ALL: &[(App, &str, &[Setting])] = &[
     (apps::FILES, "Files", &[VIEW, HIDDEN, FOLDER_SIZES, PREVIEW, REOPEN, DIALOGS]),
     (apps::PHOTOS, "Photos", &[HDR, WHEEL_ZOOMS, FULL_SCREEN, BLACK]),
     (apps::VIDEOS, "Videos", &[GO_ON, LOOP]),
+    (apps::NOTEPAD, "Notepad", &[WRAP, NUMBERS, SPACES, TAB, KEEP]),
     (apps::TASKS, "Tasks", &[PAUSE, GROUPED, EVERY_THREAD, STAY_ON_TOP]),
     (apps::START, "Start", &[START_ON, START_REPLACES, START_FILES, START_TASKS]),
-    (apps::TASKBAR, "Taskbar", &[TASKBAR_ON, TASKBAR_WHOLE, TASKBAR_PLACE, TASKBAR_NAMES, TASKBAR_SECONDS]),
+    (apps::TASKBAR, "Taskbar", &[TASKBAR_ON, TASKBAR_PLACE, TASKBAR_NAMES, TASKBAR_SECONDS]),
 ];
 
 #[cfg(test)]

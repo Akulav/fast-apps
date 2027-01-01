@@ -54,6 +54,10 @@ pub fn remove(component: &str) -> Result<(), String> {
             return Err("It still shares folders, and Windows needs your permission to stop that. Try again.".into());
         }
     }
+    if app.exe == apps::NOTEPAD.exe {
+        // gives Notepad its place back, and puts what was never saved into the recycle bin
+        let _ = std::process::Command::new(&program).arg("--remove").status();
+    }
     // the program first: if that fails, the app is still whole
     delete(&program).map_err(|e| format!("{} could not be deleted: {e}", app.exe))?;
     if app.exe == apps::FILES.exe {

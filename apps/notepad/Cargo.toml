@@ -1,0 +1,32 @@
+[package]
+name = "fast-notepad"
+description = "Fast Notepad - a text editor with tabs that opens huge files. Made by Akulav."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish.workspace = true
+build = "../../assets/build.rs"
+
+[dependencies]
+fast-common.workspace = true
+memchr.workspace = true
+rayon.workspace = true
+regex.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = [
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Registry",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+winresource.workspace = true

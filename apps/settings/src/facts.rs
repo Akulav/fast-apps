@@ -1,6 +1,7 @@
 //! What is known about the PC, line by line, and the search in it.
 
 use crate::find::Question;
+use fast_common::theme::Tint;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Section {
@@ -37,6 +38,19 @@ impl Section {
             Section::Disks => ("Disks", "\u{EDA2}"),
             Section::Network => ("Network", "\u{E968}"),
             Section::Devices => ("All devices", "\u{E772}"),
+        }
+    }
+
+    pub fn tint(self) -> Tint {
+        match self {
+            Section::Windows => Tint::Blue,
+            Section::Board => Tint::Teal,
+            Section::Processor => Tint::Violet,
+            Section::Memory => Tint::Green,
+            Section::Graphics => Tint::Pink,
+            Section::Disks => Tint::Grey,
+            Section::Network => Tint::Sky,
+            Section::Devices => Tint::Orange,
         }
     }
 

@@ -12,41 +12,8 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
+use crate::canvas::mix;
 use crate::theme::Theme;
-
-/// A small picture for a line, such as a program's icon.
-pub struct Picture {
-    icon: HICON,
-    /// How light it is, from 0 to 1. Many icons are white alone, made for a dark taskbar.
-    light: f32,
-}
-
-/// How light a few pixels are together, each by how much of it can be seen. They are multiplied with that already.
-fn lightness(bgra: &[u8]) -> f32 {
-    let (light, seen) = bgra.as_chunks::<4>().0.iter().fold((0.0, 0.0), |(light, seen), p| {
-        let [b, g, r, a] = p.map(|v| v as f32);
-        (light + 0.2 * r + 0.7 * g + 0.1 * b, seen + a)
-    });
-    if seen > 0.0 { light / seen } else { 0.5 }
-}
-
-impl Picture {
-    pub fn from_png(data: &[u8]) -> Option<Self> {
-        if !data.starts_with(b"\x89PNG") {
-            return None;
-        }
-        unsafe { CreateIconFromResourceEx(data, true, 0x30000, 0, 0, LR_DEFAULTCOLOR) }.ok().map(|icon| {
-            let light = crate::shell::icon_pixels(icon).map_or(0.5, |p| lightness(&p.2));
-            Picture { icon, light }
-        })
-    }
-}
-
-impl Drop for Picture {
-    fn drop(&mut self) {
-        let _ = unsafe { DestroyIcon(self.icon) };
-    }
-}
 
 /// One line of a right-click menu. Without a name it is a separator.
 pub struct Item<T> {
@@ -54,22 +21,16 @@ pub struct Item<T> {
     pub name: String,
     /// A character of Windows' symbol font.
     pub symbol: &'static str,
-    /// Shown instead of the symbol.
-    pub picture: Option<Rc<Picture>>,
     pub enabled: bool,
     pub value: Option<T>,
 }
 
 impl<T> Item<T> {
     pub fn new(name: impl Into<String>, value: T) -> Self {
-        Item { name: name.into(), symbol: "", picture: None, enabled: true, value: Some(value) }
+        Item { name: name.into(), symbol: "", enabled: true, value: Some(value) }
     }
     pub fn symbol(mut self, symbol: &'static str) -> Self {
         self.symbol = symbol;
-        self
-    }
-    pub fn picture(mut self, picture: Option<Picture>) -> Self {
-        self.picture = picture.map(Rc::new);
         self
     }
     pub fn when(mut self, enabled: bool) -> Self {
@@ -78,7 +39,7 @@ impl<T> Item<T> {
     }
     /// Only to read.
     pub fn info(name: impl Into<String>) -> Self {
-        Item { name: name.into(), symbol: "", picture: None, enabled: false, value: None }
+        Item { name: name.into(), symbol: "", enabled: false, value: None }
     }
     pub fn line() -> Self {
         Item::info("")
@@ -99,7 +60,7 @@ pub fn with_hook<R>(hook: Hook, show: impl FnOnce() -> R) -> R {
 
 /// For the window procedure: messages that belong to the open menu.
 pub fn message(message: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
-    let known = [WM_INITMENUPOPUP, WM_DRAWITEM, WM_MEASUREITEM, WM_MENUCHAR, WM_ENTERIDLE, WM_MENURBUTTONUP];
+    let known = [WM_INITMENUPOPUP, WM_DRAWITEM, WM_MEASUREITEM, WM_MENUCHAR, WM_ENTERIDLE];
     if !known.contains(&message) {
         return None;
     }
@@ -110,7 +71,6 @@ struct Line {
     name: Vec<u16>,
     keys: Vec<u16>,
     symbol: Vec<u16>,
-    picture: Option<Rc<Picture>>,
 }
 
 /// Made from those of the theme.
@@ -127,12 +87,12 @@ struct Colours {
 }
 
 impl Colours {
-    fn of(t: &Theme) -> Self {
-        let behind = t.surface;
+    /// `behind`: the colour of the whole menu.
+    fn of(t: &Theme, behind: u32) -> Self {
         Colours {
             behind,
-            hot: t.raised,
-            line: t.line,
+            hot: mix(behind, t.text, 0.12),
+            line: mix(behind, t.text, 0.11),
             edge: mix(behind, t.text, 0.14),
             text: t.text,
             dim: t.dim,
@@ -327,14 +287,6 @@ fn colour(rgb: u32) -> COLORREF {
     COLORREF((rgb & 0xff) << 16 | rgb & 0xff00 | rgb >> 16)
 }
 
-fn mix(a: u32, b: u32, part: f32) -> u32 {
-    let one = |shift: u32| {
-        let (a, b) = ((a >> shift & 255) as f32, (b >> shift & 255) as f32);
-        ((a + (b - a) * part).round() as u32) << shift
-    };
-    one(16) | one(8) | one(0)
-}
-
 fn fill(dc: HDC, area: RECT, rgb: u32) {
     unsafe {
         let brush = CreateSolidBrush(colour(rgb));
@@ -364,7 +316,7 @@ fn round(dc: HDC, area: RECT, radius: f32, rgb: u32, behind: u32) {
 }
 
 impl Look {
-    fn new<T>(hwnd: HWND, items: &[Item<T>]) -> Self {
+    fn new<T>(hwnd: HWND, items: &[Item<T>], at: POINT) -> Self {
         let d = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
         let font = |size: f32, family: PCWSTR| unsafe {
             let (weight, quality) = (FW_NORMAL.0 as i32, CLEARTYPE_QUALITY);
@@ -375,26 +327,17 @@ impl Look {
         let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
         let lines = items.iter().map(|item| {
             let (name, keys) = item.name.split_once('\t').unwrap_or((&item.name, ""));
-            Line {
-                name: wide(&name.replace("&&", "&")),
-                keys: wide(keys),
-                symbol: wide(item.symbol),
-                picture: item.picture.clone(),
-            }
+            Line { name: wide(&name.replace("&&", "&")), keys: wide(keys), symbol: wide(item.symbol) }
         });
         let theme = Theme::current();
         Look {
             lines: lines.collect(),
             theme,
-            colours: Colours::of(&theme),
+            colours: Colours::of(&theme, crate::frost::colour_at(&theme, at)),
             d,
             font: font(13.0, w!("Segoe UI")),
-            symbols: font(15.0, w!("Segoe MDL2 Assets")),
-            indent: if items.iter().any(|i| !i.symbol.is_empty() || i.picture.is_some()) {
-                (28.0 * d) as i32
-            } else {
-                0
-            },
+            symbols: font(15.0, crate::canvas::symbols()),
+            indent: if items.iter().any(|i| !i.symbol.is_empty()) { (28.0 * d) as i32 } else { 0 },
             behind: RefCell::new(None),
             shaped: Cell::new(false),
         }
@@ -465,22 +408,7 @@ impl Look {
                 };
                 let left = self.px(14.0);
                 let symbol = RECT { left, right: left + self.px(18.0), ..area };
-                if let Some(picture) = &line.picture {
-                    let hidden = if self.theme.dark { picture.light < 0.2 } else { picture.light > 0.8 };
-                    let side = self.px(if hidden { 14.0 } else { 16.0 });
-                    let (x, y) = (left + (self.px(18.0) - side) / 2, (height - side) / 2);
-                    if hidden {
-                        // on a small box of the other kind, or it could hardly be seen
-                        let more = self.px(3.0);
-                        let tile =
-                            RECT { left: x - more, top: y - more, right: x + side + more, bottom: y + side + more };
-                        let under = if item.itemState.0 & ODS_SELECTED.0 != 0 && !grey { t.hot } else { t.behind };
-                        round(dc, tile, 5.0 * self.d, mix(t.behind, t.text, 0.75), under);
-                    }
-                    let _ = DrawIconEx(dc, x, y, picture.icon, side, side, 0, None, DI_NORMAL);
-                } else {
-                    write(&line.symbol, self.symbols, symbol, if grey { t.faint } else { t.text }, DT_CENTER);
-                }
+                write(&line.symbol, self.symbols, symbol, if grey { t.faint } else { t.text }, DT_CENTER);
                 let keys = RECT { right: width - self.px(16.0), ..area };
                 write(&line.keys, self.font, keys, if grey { t.faint } else { t.dim }, DT_RIGHT);
                 let taken = if line.keys.is_empty() { 0 } else { self.width(&line.keys) + self.px(12.0) };
@@ -564,16 +492,7 @@ pub fn menu<T>(hwnd: HWND, items: Vec<Item<T>>) -> Option<T> {
 
 /// The same at another place on the screen.
 pub fn menu_at<T>(hwnd: HWND, items: Vec<Item<T>>, at: POINT) -> Option<T> {
-    open(hwnd, items, at, false).map(|chosen| chosen.0)
-}
-
-/// The same, where the right button means something else: true if that one was used.
-pub fn menu_either<T>(hwnd: HWND, items: Vec<Item<T>>, at: POINT) -> Option<(T, bool)> {
-    open(hwnd, items, at, true)
-}
-
-fn open<T>(hwnd: HWND, items: Vec<Item<T>>, at: POINT, either: bool) -> Option<(T, bool)> {
-    let look = Rc::new(Look::new(hwnd, &items));
+    let look = Rc::new(Look::new(hwnd, &items, at));
     look.theme.apply_to_menus(); // its frame
     unsafe {
         let menu = CreatePopupMenu().ok()?;
@@ -603,24 +522,13 @@ fn open<T>(hwnd: HWND, items: Vec<Item<T>>, at: POINT, either: bool) -> Option<(
             };
             let _ = InsertMenuItemW(menu, i as u32, true, &info);
         }
-        let right = Rc::new(Cell::new(None));
-        let pressed = right.clone();
-        let hook = move |message, w: WPARAM, l| {
-            if message == WM_MENURBUTTONUP {
-                pressed.set(Some(w.0));
-                let _ = EndMenu();
-                return Some(LRESULT(0));
-            }
-            look.message(message, w, l)
-        };
-        // at once, and drawn right into its window. Windows tells of the right button only if it doesn't choose.
-        let button = if either { TPM_LEFTBUTTON } else { TPM_RIGHTBUTTON };
-        let flags = TPM_RETURNCMD | button | TPM_NOANIMATION;
+        let hook = move |message, w, l| look.message(message, w, l);
+        // at once, and drawn right into its window
+        let flags = TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NOANIMATION;
         let chosen = with_hook(Box::new(hook), || TrackPopupMenu(menu, flags, at.x, at.y, None, hwnd, None).0 as usize);
         let _ = DestroyMenu(menu);
         let _ = DeleteObject(behind.into());
-        let at = right.get().or(chosen.checked_sub(1))?;
-        items.into_iter().nth(at)?.value.map(|value| (value, right.get().is_some()))
+        items.into_iter().nth(chosen.checked_sub(1)?)?.value
     }
 }
 
@@ -629,44 +537,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn how_light_an_icon_is() {
-        assert!(lightness(&[255, 255, 255, 255, 0, 0, 0, 0]) > 0.99, "what can't be seen doesn't count");
-        assert!(lightness(&[128, 128, 128, 128]) > 0.99, "half transparent white is white");
-        assert!(lightness(&[0, 0, 0, 255]) < 0.01);
-        assert_eq!(lightness(&[0; 4]), 0.5);
-    }
-
-    /// Draws a line as Windows asks for it.
-    #[test]
-    fn a_line_with_a_picture() {
-        let png = include_bytes!("../../../assets/icons/fast-files.png");
-        assert!(Picture::from_png(b"no picture").is_none() && Picture::from_png(&png[..20]).is_none());
-        let items = [Item::new("Fast Files", 1).picture(Picture::from_png(png)), Item::new("Another", 2)];
-        let look = Look::new(HWND::default(), &items);
-        let (w, h) = (look.px(200.0), look.px(32.0));
-        let count = |line: usize| unsafe {
-            let screen = GetDC(None);
-            let dc = CreateCompatibleDC(Some(screen));
-            let bitmap = CreateCompatibleBitmap(screen, w, h);
-            let old = SelectObject(dc, bitmap.into());
-            let area = RECT { left: 0, top: 0, right: w, bottom: h };
-            look.draw(&DRAWITEMSTRUCT { itemData: line, hDC: dc, rcItem: area, ..Default::default() });
-            let behind = colour(look.colours.behind);
-            let room = (0..look.indent + look.px(8.0)).flat_map(|x| (0..h).map(move |y| (x, y)));
-            let count = room.filter(|(x, y)| GetPixel(dc, *x, *y) != behind).count();
-            SelectObject(dc, old);
-            let _ = DeleteObject(bitmap.into());
-            let _ = DeleteDC(dc);
-            ReleaseDC(None, screen);
-            count
-        };
-        assert!(look.indent > 0 && count(0) > 100, "the picture is there");
-        assert_eq!(count(1), 0, "the room for it stays free");
-    }
-
-    #[test]
     fn behind_a_menu() {
-        let colours = Colours::of(&crate::theme::DARK);
+        let colours = Colours::of(&crate::theme::DARK, crate::theme::DARK.surface);
         for d in [1.0, 1.25, 2.0] {
             let (w, h, pixels) = paint_behind((200, 120), d, &colours, 0.45);
             assert_eq!(pixels.len(), (w * h) as usize);

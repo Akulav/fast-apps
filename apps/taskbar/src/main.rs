@@ -4,6 +4,7 @@
 
 mod bar;
 mod end;
+mod flyout;
 mod own;
 mod pins;
 mod status;
@@ -70,13 +71,8 @@ enum Hit {
     Launcher,
 }
 
-const ALL: [settings::Setting; 5] = [
-    settings::TASKBAR_ON,
-    settings::TASKBAR_WHOLE,
-    settings::TASKBAR_PLACE,
-    settings::TASKBAR_NAMES,
-    settings::TASKBAR_SECONDS,
-];
+const ALL: [settings::Setting; 4] =
+    [settings::TASKBAR_ON, settings::TASKBAR_PLACE, settings::TASKBAR_NAMES, settings::TASKBAR_SECONDS];
 
 struct Settings {
     tab: Tab,
@@ -146,7 +142,7 @@ impl App for Settings {
                 p.card(
                     "Good to know",
                     "Right-click an app to pin it, or to close its windows. A click with the middle button opens another \
-                     one. The wheel over the loudspeaker changes the volume. The small arrow lists the icons \
+                     one. The wheel over the loudspeaker changes the volume. The small arrow shows the icons \
                      that other programs have next to the clock: click one, or right-click it for its own menu.",
                     0.0,
                 )?;

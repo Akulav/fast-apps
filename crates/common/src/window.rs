@@ -6,7 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, TerminateProcess};
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
@@ -94,6 +95,8 @@ pub enum Event<M> {
     Active(bool),
     /// Files were dropped on a window that asked for them with `Cx::accept_files`.
     Dropped(Vec<PathBuf>),
+    /// The same program was started once more, with these files: `hand_over`.
+    Handed(Vec<PathBuf>),
     Message(M),
 }
 
@@ -126,6 +129,11 @@ pub trait App: 'static {
     /// The colour behind the window's own buttons.
     fn title_colour(&self, theme: &Theme) -> u32 {
         theme.background
+    }
+    /// The window is about to close, or Windows to shut down. False: it has to ask something first, which it can't once
+    /// it `is_broken`.
+    fn closing(&mut self, _cx: &Cx<Self::Message>) -> bool {
+        true
     }
     /// The window's own buttons, over what the app draws.
     fn buttons(&self) -> Buttons {
@@ -256,6 +264,7 @@ trait Running {
     fn canvas(&mut self) -> &mut Canvas;
     fn handle(&mut self, event: Event<()>) -> Vec<Later>;
     fn messages(&mut self) -> Vec<Later>;
+    fn closing(&mut self) -> (bool, Vec<Later>);
     fn draggable(&self, x: f32, y: f32) -> bool;
     fn cx_redraw(&self);
     /// Asks again for what was missed.
@@ -385,8 +394,12 @@ impl<A: App> Window<A> {
             if look == Buttons::Hidden || BEFORE.get().is_some() {
                 break;
             }
-            if look == Buttons::Solid {
-                c.fill(area, self.app.title_colour(&t), 1.0);
+            // what is dark behind a question is dark there too
+            if look == Buttons::Solid && !c.is_covered() {
+                match self.app.title_colour(&t) {
+                    own if own != t.background => c.fill(area, own, 1.0),
+                    _ => c.backdrop_in(area),
+                }
             }
             let (hot, held) = (OVER.get() == code, HELD.get() == code);
             let ink = if hot && code == HTCLOSE {
@@ -421,6 +434,8 @@ fn start_over(hwnd: HWND) {
     if !POPUP.get() {
         save_placement(hwnd, KEY.get());
     }
+    // there is no window to ask in: it writes down what must not be lost
+    may_close(hwnd);
     if Busy::nobody() {
         AGAIN.set(true);
         let _ = unsafe { DestroyWindow(hwnd) };
@@ -486,6 +501,7 @@ impl<A: App> Running for Window<A> {
             Event::Active(a) => Event::Active(a),
             Event::Settings => Event::Settings,
             Event::Dropped(files) => Event::Dropped(files),
+            Event::Handed(files) => Event::Handed(files),
             Event::Message(()) => return Vec::new(),
         };
         self.app.event(event, &self.cx);
@@ -497,6 +513,11 @@ impl<A: App> Running for Window<A> {
             self.app.event(Event::Message(message), &self.cx);
         }
         self.cx.later.take()
+    }
+
+    fn closing(&mut self) -> (bool, Vec<Later>) {
+        let closes = self.app.closing(&self.cx);
+        (closes, self.cx.later.take())
     }
 
     fn draggable(&self, x: f32, y: f32) -> bool {
@@ -517,6 +538,60 @@ fn dispatch(hwnd: HWND, event: Event<()>) {
     for work in with(|r| r.handle(event)).unwrap_or_default() {
         work(hwnd);
     }
+}
+
+/// Asks the app if the window may close. Not while it is busy.
+fn may_close(hwnd: HWND) -> Option<bool> {
+    let (closes, later) = with(|r| r.closing())?;
+    later.into_iter().for_each(|work| work(hwnd));
+    Some(closes)
+}
+
+/// What `hand_over` sends: files with a line for each.
+const HANDED: usize = 0xFA57_0001;
+
+/// Gives files to the window of this program that is open already. False if there is none, or it doesn't answer.
+pub fn hand_over(name: &str, files: &[PathBuf]) -> bool {
+    let class = HSTRING::from(name.replace(' ', ""));
+    let mut words: Vec<u16> = Vec::new();
+    for file in files {
+        words.extend(file.as_os_str().encode_wide().chain([10]));
+    }
+    let data = COPYDATASTRUCT { dwData: HANDED, cbData: words.len() as u32 * 2, lpData: words.as_ptr() as _ };
+    unsafe {
+        // one that isn't seen anymore only ends its work
+        let mut window = HWND::default();
+        loop {
+            match FindWindowExW(None, Some(window), &class, None) {
+                Ok(next) => window = next,
+                Err(_) => return false,
+            }
+            if IsWindowVisible(window).as_bool() {
+                break;
+            }
+        }
+        // only the program in front may put another one there
+        let mut id = 0;
+        GetWindowThreadProcessId(window, Some(&mut id));
+        let _ = AllowSetForegroundWindow(id);
+        let (mut answer, data) = (0, LPARAM(&raw const data as isize));
+        SendMessageTimeoutW(window, WM_COPYDATA, WPARAM(0), data, SMTO_ABORTIFHUNG, 5000, Some(&mut answer));
+        answer == 1
+    }
+}
+
+fn handed(lparam: LPARAM) -> Option<Vec<PathBuf>> {
+    let data = unsafe { (lparam.0 as *const COPYDATASTRUCT).as_ref() }?;
+    if data.dwData != HANDED || data.cbData > 1 << 20 || (data.cbData > 0 && data.lpData.is_null()) {
+        return None;
+    }
+    // Windows made this copy and knows how long it is; it may begin anywhere
+    let bytes = match data.cbData {
+        0 => &[],
+        long => unsafe { std::slice::from_raw_parts(data.lpData as *const u8, long as usize) },
+    };
+    let words: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|b| u16::from_ne_bytes(*b)).collect();
+    Some(words.split(|w| *w == 10).filter(|w| !w.is_empty()).map(|w| OsString::from_wide(w).into()).collect())
 }
 
 fn redraw() {
@@ -577,6 +652,10 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         if with(|r| std::mem::replace(&mut r.canvas().theme, now) != now) == Some(true) {
             now.apply(hwnd);
             redraw();
+        }
+        // another wallpaper, perhaps
+        if message == WM_SETTINGCHANGE && (wparam.0 == SPI_SETDESKWALLPAPER.0 as usize || wparam.0 == 0) {
+            crate::frost::look(hwnd);
         }
         return other();
     }
@@ -653,6 +732,12 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             }
         }
         WM_ERASEBKGND => return LRESULT(1),
+        // the colours behind it stay where they are on the screen
+        WM_MOVE => {
+            if with(|r| r.canvas().placed.get()) == Some(true) {
+                redraw();
+            }
+        }
         WM_GETMINMAXINFO => {
             let scale = unsafe { GetDpiForWindow(hwnd) } as i32;
             let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
@@ -792,7 +877,23 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             redraw();
         }
         WM_TIMER => dispatch(hwnd, Event::Timer(wparam.0)),
+        WM_COPYDATA => {
+            let Some(files) = handed(lparam) else { return other() };
+            dispatch(hwnd, Event::Handed(files));
+            return LRESULT(1);
+        }
+        // Windows shuts down
+        WM_QUERYENDSESSION => return LRESULT(may_close(hwnd).unwrap_or(true) as isize),
         WM_CLOSE => {
+            match may_close(hwnd) {
+                Some(true) => {}
+                Some(false) => return LRESULT(0),
+                None => {
+                    // it is in the middle of something: once more when it is done
+                    let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+                    return LRESULT(0);
+                }
+            }
             if !POPUP.get() {
                 save_placement(hwnd, KEY.get());
             }
@@ -978,6 +1079,10 @@ pub fn show_popup(hwnd: HWND, area: RECT) {
         with(|r| {
             r.canvas().dpi = GetDpiForWindow(hwnd) as f32 / 96.0;
             r.paint();
+            // from where the taskbar is
+            let screen =
+                crate::frost::screen(POINT { x: (area.left + area.right) / 2, y: (area.top + area.bottom) / 2 });
+            let _ = r.canvas().rise(if area.top + area.bottom > screen.top + screen.bottom { 22.0 } else { -22.0 });
         });
         let _ = ShowWindow(hwnd, SW_SHOW);
         to_front(hwnd);

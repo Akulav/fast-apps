@@ -9,7 +9,7 @@ use crate::canvas::{Align, CARD, CONTROL, Canvas, Image, Rect, inset, inside, re
 use crate::glow::Look;
 use crate::search::{Status, UNKNOWN};
 use crate::settings::Setting;
-use crate::theme::Choice;
+use crate::theme::{Choice, Tint};
 use crate::window::TITLE;
 use crate::{VERSION, service};
 
@@ -187,6 +187,23 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
         Ok(())
     }
 
+    /// The same with a symbol on a small tile in a strong colour.
+    pub fn side_badge(&mut self, area: Rect, item: &TabItem<A>, tint: Tint) -> Result<()> {
+        let (d, t, c) = (self.d(), self.canvas.theme, self.canvas);
+        if self.is_hot(&item.action) {
+            c.light(SIDE, (0.0, 0.0), area, CONTROL);
+        }
+        let open = c.fade(("open", item.name), area, item.open);
+        c.round_box(area, CONTROL, t.accent, 0.9 * open);
+        let side = (22.0 * d).min(area.bottom - area.top - 4.0 * d).round();
+        let (x, y) = ((area.left + 8.0 * d).round(), ((area.top + area.bottom - side) / 2.0).round());
+        c.badge(item.symbol, rect(x, y, x + side, y + side), tint)?;
+        let name = rect(x + side + 10.0 * d, area.top, area.right - 6.0 * d, area.bottom);
+        c.line_in(item.name, name, 14.0, item.open, Align::Left, if item.open { t.on_accent } else { t.text })?;
+        self.spots.push((area, item.action.clone()));
+        Ok(())
+    }
+
     /// "Made by Akulav" and a red heart.
     pub fn signature(&self, x: f32, y: f32, size: f32) -> Result<()> {
         let (words, t, d) = ("Made by Akulav", self.canvas.theme, self.d());
@@ -207,7 +224,7 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
         let room = rect(side(c), top - 8.0 * d, c.width, c.height);
         self.y -= at * d;
         let begin = self.y;
-        c.clipped(room, || draw(self))?;
+        c.clipped(room, || c.arriving(id, || draw(self)))?;
         let most = ((self.y - begin - (c.height - top)) / d).max(0.0);
         let mut to = at;
         let hot = self.spots[fixed..].iter().find(|s| self.is_hot(&s.1)).map(|s| s.0);
@@ -220,11 +237,7 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
                 to += (hot.bottom - c.height) / d + 8.0;
             }
         }
-        to = to.clamp(0.0, most);
-        if to != at {
-            c.keep_moving(); // it is drawn where it belongs in the next frame
-        }
-        c.set_scrolled(id, to, most);
+        c.set_scrolled(id, (to != at).then_some(to), most);
         // what is scrolled away can still be reached with the keyboard, but not with the mouse
         for (area, _) in &mut self.spots[fixed..] {
             area.top = area.top.max(room.top);
@@ -232,7 +245,7 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
         if most > 0.0 {
             let long = c.height - top;
             let size = (long * long / (long + most * d)).max(28.0 * d);
-            let y = top + (long - size) * to / most;
+            let y = top + (long - size) * at.min(most) / most;
             let line = rect(c.width - 8.0 * d, y, c.width - 4.5 * d, y + size - 4.0 * d);
             c.round_box(line, 1.75, c.theme.dim, 0.5);
         }
@@ -302,10 +315,7 @@ impl<'a, A: Clone + PartialEq> Page<'a, A> {
         let area = rect(card.right - 60.0 * d, y - 12.0 * d, card.right - 16.0 * d, y + 12.0 * d);
         self.ring(area, 12.0, &action);
         let way = self.canvas.fade("switch", area, on);
-        self.canvas.round_box(area, 12.0, t.raised, 1.0);
-        self.canvas.round_box(area, 12.0, t.accent, way);
-        let x = area.left + 12.0 * d + (area.right - area.left - 24.0 * d) * way;
-        self.canvas.circle(x, y, 8.0 * d, if on { t.on_accent } else { t.dim });
+        self.canvas.switch(area, way);
         self.spots.push((card, action));
         Ok(())
     }

@@ -472,8 +472,8 @@ impl Recovery {
             c.round_box(
                 rect(thumb.right - wide, thumb.top, thumb.right, thumb.bottom),
                 3.0,
-                if hot { t.dim } else { t.raised },
-                1.0,
+                t.dim,
+                if hot { 1.0 } else { 0.4 },
             );
             self.spots.push((rect(list.right - 12.0 * d, list.top, area.right, list.bottom), Hit::Scroll));
         }

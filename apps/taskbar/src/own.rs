@@ -55,9 +55,51 @@ pub fn fits() -> bool {
     !hides && find().iter().all(|o| o.area.right - o.area.left > o.area.bottom - o.area.top)
 }
 
+/// Makes one that is hidden see-through to the last, so that it can be shown without being seen. `show` and `away` end
+/// that, and so does the guard.
+pub fn veil(own: HWND) {
+    unsafe {
+        let style = GetWindowLongPtrW(own, GWL_EXSTYLE);
+        SetWindowLongPtrW(own, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
+        let _ = SetLayeredWindowAttributes(own, COLORREF(0), 0, LWA_ALPHA);
+    }
+}
+
+/// Only what `veil` did is undone.
+fn unveil(own: HWND) {
+    unsafe {
+        let style = GetWindowLongPtrW(own, GWL_EXSTYLE);
+        let (mut alpha, mut how) = (255, LWA_ALPHA);
+        if style & WS_EX_LAYERED.0 as isize != 0
+            && GetLayeredWindowAttributes(own, None, Some(&mut alpha), Some(&mut how)).is_ok()
+            && how == LWA_ALPHA
+            && alpha == 0
+        {
+            let _ = SetLayeredWindowAttributes(own, COLORREF(0), 255, LWA_ALPHA);
+            SetWindowLongPtrW(own, GWL_EXSTYLE, style & !(WS_EX_LAYERED.0 as isize));
+        }
+    }
+}
+
+/// Hides one that was shown behind a veil, which is lifted only once it is really gone.
+pub fn away(own: HWND) {
+    unsafe {
+        let _ = ShowWindowAsync(own, SW_HIDE);
+        for _ in 0..50 {
+            if !IsWindowVisible(own).as_bool() {
+                return unveil(own);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
 pub fn show(own: &[Own], on: bool) {
     for own in own {
         unsafe {
+            if on {
+                unveil(own.hwnd());
+            }
             if IsWindowVisible(own.hwnd()).as_bool() != on {
                 // never waits for Explorer
                 let _ = ShowWindowAsync(own.hwnd(), if on { SW_SHOWNA } else { SW_HIDE });
@@ -83,5 +125,42 @@ pub fn guard(process: u32) {
     std::thread::sleep(std::time::Duration::from_millis(400));
     if TASKBAR.window().is_none() {
         show(&find(), true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On a window of the test's own, which nobody sees.
+    #[test]
+    fn a_veil_is_lifted_again() {
+        unsafe {
+            let style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            let (x, y) = (-30000, -30000);
+            let window =
+                CreateWindowExW(style, w!("Static"), None, WS_POPUP, x, y, 10, 10, None, None, None, None).unwrap();
+            let look = || GetWindowLongPtrW(window, GWL_EXSTYLE);
+            let before = look();
+            let alpha = || {
+                let mut alpha = 77;
+                GetLayeredWindowAttributes(window, None, Some(&mut alpha), None).is_ok().then_some(alpha)
+            };
+            veil(window);
+            assert_eq!(alpha(), Some(0));
+            // whoever shows it, the guard included, shows it so that it can be seen
+            let own = Own { window: window.0 as isize, screen: 0, area: RECT::default() };
+            show(&[own], true);
+            assert_eq!((look() & WS_EX_LAYERED.0 as isize, alpha()), (0, None));
+            veil(window);
+            away(window);
+            assert_eq!(look(), before);
+            // one that is see-through for another reason is left alone
+            SetWindowLongPtrW(window, GWL_EXSTYLE, before | WS_EX_LAYERED.0 as isize);
+            SetLayeredWindowAttributes(window, COLORREF(0), 200, LWA_ALPHA).unwrap();
+            unveil(window);
+            assert_eq!(alpha(), Some(200));
+            let _ = DestroyWindow(window);
+        }
     }
 }

@@ -153,30 +153,24 @@ enum View {
 
 /// The colours of Windows 11's own menus.
 struct Colours {
-    panel: u32,
     edge: u32,
     hover: u32,
     line: u32,
-    field: u32,
     text: u32,
     dim: u32,
 }
 
 const DARK: Colours = Colours {
-    panel: theme::DARK.surface,
     edge: 0x3a3a4a,
     hover: theme::DARK.raised,
     line: theme::DARK.line,
-    field: 0x232330,
     text: theme::DARK.text,
     dim: theme::DARK.dim,
 };
 const LIGHT: Colours = Colours {
-    panel: theme::LIGHT.background,
     edge: 0xcbc8da,
     hover: theme::LIGHT.raised,
     line: theme::LIGHT.line,
-    field: theme::LIGHT.surface,
     text: theme::LIGHT.text,
     dim: theme::LIGHT.dim,
 };
@@ -1063,20 +1057,9 @@ impl Menu {
             c.height - (SHADOW * d).round(),
         );
         (self.panel, self.dpi) = (panel, d);
-        // a soft shadow, a little lower than the panel: one line next to the other, as nothing is seen below the panel
-        let (lower, wide) = ((3.0 * d).round(), (14.0 * d).round());
-        let mut shade = 0.0;
-        for i in (1 - lower as i32..=wide as i32).rev() {
-            let i = i as f32;
-            if i >= 1.0 {
-                shade += (1.0 - shade) * 0.035 * (1.0 - i / wide);
-            }
-            let around = rect(panel.left - i, panel.top - i + lower, panel.right + i, panel.bottom + i + lower);
-            c.edge(around, PANEL + i / d, 0x000000, shade);
-        }
-        c.round_box(panel, PANEL, k.panel, 1.0);
-        c.outline(panel, PANEL, k.edge);
-        c.glow("start", (0.0, 0.0), Look { rgb: k.hover, alpha: 1.0, line: false, bouncy: false });
+        c.shadow(panel, PANEL);
+        c.panel(panel, PANEL);
+        c.glow("start", (0.0, 0.0), Look { rgb: c.theme.text, alpha: 0.1, line: false, bouncy: false });
 
         let mut spots = Vec::new();
         let searching = self.searching();
@@ -1157,7 +1140,7 @@ impl Menu {
         // the strip at the bottom
         let (top, bottom) = (strip + 10.0 * d, panel.bottom - 12.0 * d);
         let field = rect(panel.left + 12.0 * d, top, split - pad, bottom);
-        c.round_box(field, CONTROL, k.field, 1.0);
+        c.card(field, CONTROL);
         c.ring(field, CONTROL, c.theme.accent, 1.0);
         c.symbol("\u{E721}", rect(field.left + 4.0 * d, top, field.left + 30.0 * d, bottom), 12.0, k.dim)?;
         let inner = rect(field.left + 33.0 * d, top, field.right - 8.0 * d, bottom);

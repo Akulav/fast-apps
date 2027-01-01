@@ -2850,6 +2850,7 @@ impl App for Files {
             }
             Event::Active(false) => self.name_clicked = None,
             Event::Dropped(_) => {} // see `ops::accept_drops`
+            Event::Handed(_) => {}
             Event::Settings => {
                 self.preferences = Preferences::load();
                 self.sort_tabs();

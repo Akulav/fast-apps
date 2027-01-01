@@ -1,10 +1,10 @@
 # How it works, and why
 
-One Rust workspace: a shared library, the recovery engine and fifteen programs. No UI framework, no web view, no runtime to install.
+One Rust workspace: a shared library, the recovery engine and sixteen programs. No UI framework, no web view, no runtime to install.
 
 This page explains each part twice: what it does, and why it does it that way. The *why* is what to read before changing something: most of what looks odd in the code is there because the obvious way was slower, or went wrong.
 
-**Contents:** [Decisions](#the-decisions-behind-it) · [What all apps share](#shared) · [Launcher](#the-launcher) · [Files](#fast-files) · [Documents](#fast-documents) · [Disk Space](#fast-disk-space) · [File Recovery](#fast-file-recovery) · [Disk Eraser](#fast-disk-eraser) · [Task Manager](#fast-task-manager) · [Settings](#fast-settings) · [Start](#fast-start) · [Taskbar](#fast-taskbar) · [Debloat](#fast-debloat) · [Registry](#fast-registry) · [Video Viewer](#fast-video-viewer) · [Photo Viewer](#fast-photo-viewer) · [Search](SEARCH.md) · [Checking a change](#checking-a-change)
+**Contents:** [Decisions](#the-decisions-behind-it) · [What all apps share](#shared) · [Launcher](#the-launcher) · [Files](#fast-files) · [Notepad](#fast-notepad) · [Documents](#fast-documents) · [Disk Space](#fast-disk-space) · [File Recovery](#fast-file-recovery) · [Disk Eraser](#fast-disk-eraser) · [Task Manager](#fast-task-manager) · [Settings](#fast-settings) · [Start](#fast-start) · [Taskbar](#fast-taskbar) · [Debloat](#fast-debloat) · [Registry](#fast-registry) · [Video Viewer](#fast-video-viewer) · [Photo Viewer](#fast-photo-viewer) · [Search](SEARCH.md) · [Checking a change](#checking-a-change)
 
 ## The decisions behind it
 
@@ -25,6 +25,7 @@ This page explains each part twice: what it does, and why it does it that way. T
 | [`apps/photo-viewer`](../apps/photo-viewer/src) | `fast-photo-viewer.exe` | Fast Photo Viewer |
 | [`apps/video-viewer`](../apps/video-viewer/src) | `fast-video-viewer.exe` | Fast Video Viewer |
 | [`apps/files`](../apps/files/src) | `fast-files.exe` | Fast Files |
+| [`apps/notepad`](../apps/notepad/src) | `fast-notepad.exe` | Fast Notepad |
 | [`apps/documents`](../apps/documents/src) | `fast-documents.exe` | Fast Documents |
 | [`apps/disk-space`](../apps/disk-space/src) | `fast-disk-space.exe` | Fast Disk Space |
 | [`apps/recovery`](../apps/recovery/src) | `fast-file-recovery.exe` | Fast File Recovery |
@@ -59,6 +60,7 @@ The programs sit next to each other in one folder and find each other there. Eac
 | `resident.rs` | The parts that stay in the background: starting, finding and ending them |
 | `folders.rs` | Choosing a folder inside of an app's window |
 | `settings.rs` | The settings of all apps in one list, for the apps and for the launcher |
+| `notepad.rs` | Fast Notepad in the place of Windows' own, and back |
 | `hive.rs` | The whole registry, for the apps that work on it: reading, changing, `.reg` files |
 | `shell.rs`, `registry.rs`, `apps.rs` | Clipboard, recycle bin, drives; settings; the other apps |
 
@@ -97,7 +99,7 @@ An app implements `window::App`: `draw` puts everything on the canvas, `event` c
 
 ### Writing to the disk
 
-Idle, no app writes anything. Settings are a few values in the registry, written when one is changed or a window is closed. There are no logs, no caches and no databases: thumbnails come from Windows' own, the index lives in memory only. What is written is what you asked for: a copied file, an archive, a saved picture. There are two exceptions. Fast Documents keeps the text of the documents it read, and writes only when one is new or changed. And files opened from inside an archive: a program can only open what is on the disk, so they are taken out to `%TEMP%\Fast Files`, only the ones you open, and deleted a day later.
+Idle, no app writes anything. Settings are a few values in the registry, written when one is changed or a window is closed, and the blurred wallpaper, written when there is another one. There are no logs, no caches and no databases: thumbnails come from Windows' own, the index lives in memory only. What is written is what you asked for: a copied file, an archive, a saved picture. There are three exceptions. Fast Notepad writes down what you typed and didn't save, some seconds after you stopped: no more than 1 GB in a day, and for large texts less often. Fast Documents keeps the text of the documents it read, and writes only when one is new or changed. And files opened from inside an archive: a program can only open what is on the disk, so they are taken out to `%TEMP%\Fast Files`, only the ones you open, and deleted a day later.
 
 ### The look
 
@@ -105,12 +107,15 @@ One set of shapes, so that all windows belong together. Nothing in an app draws 
 
 | | For |
 | --- | --- |
-| `Canvas::backdrop` | The background with its light in two corners, a picture of 64 × 48 that is stretched. Gradients of Direct2D look the same and took 3.5 MB in every window |
+| `Canvas::backdrop`, `frosted` | What is behind everything: the wallpaper as through frosted glass (`frost.rs`) |
 | `Canvas::card` | What belongs together: lets the background through. Corners: `CARD` |
-| `Canvas::panel` | What lies over the rest: nothing is seen through it. Corners: `PANEL` |
-| `Canvas::field`, `chosen`, `tile`, `resting` | Where one can write; the chosen one of a few; a symbol in its colour; a button with nothing to do. Corners: `CONTROL` |
+| `Canvas::panel`, `shadow` | What lies over the rest, on glass of its own: nothing of the window is seen through it. Corners: `PANEL` |
+| `Canvas::field`, `chosen`, `tile`, `badge`, `switch`, `resting` | Where one can write; the chosen one of a few; a symbol in its colour; a white one on a strong colour; a switch; a button with nothing to do. Corners: `CONTROL` |
+| `Canvas::arriving`, `glide`, `rise` | What moves: a new page, scrolling, a window without a frame that opens |
 | `window::name`, `window::gear` | The name at the top left, the settings next to the window's own buttons |
 | `page::side_bar`, `Page::side_item` | Every side bar |
+
+**The glass** is no blur of what is behind a window at that moment: Windows does that only while its transparency is on, and the graphics card has to do it again for every frame. Instead the wallpaper is made as small as 64 × 36, blurred once, and kept in the registry (7 KB, written only when there is another wallpaper), so a window has it in its first frame. It is drawn where it lies on the screen, so moving a window shows another part. Where the processor draws (the taskbar, the Start menu), it is stretched once and kept: doing it again for each frame took 11 % of a core for a clock with seconds. Whatever the wallpaper, the glass is made so dark or so light that all text stays readable; a test tries the worst colours. While no wallpaper is known, a soft light in two corners takes its place. Such pictures are stretched because gradients of Direct2D took 3.5 MB in every window.
 
 The accent colour is for what is on, for the main button and for progress, not for what is merely chosen.
 
@@ -120,7 +125,7 @@ System, Light or Dark, one choice for all apps (`Theme` in the registry). A chan
 
 ### Settings
 
-In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Video Viewer`, `Fast Files`, `Fast Disk Space`, `Fast File Recovery`, `Fast Disk Eraser`, `Fast Task Manager`, `Fast Start`, `Fast Taskbar`, `Fast Debloat` (also what was there before each change), `Fast Registry`, `Fast Documents`, `Fast Settings`. The uninstaller removes them, and what is kept in `%LOCALAPPDATA%\Akulav`: what Fast Documents read, searches of Fast File Recovery, and copies of keys that Fast Debloat and Fast Registry deleted, and the names of Windows' settings. Two apps had other names until 2.8 (Fast System Info, Fast Leftovers): `apps::renamed` takes over what they kept, and the setup still calls their components `systeminfo` and `leftovers`, so that an update gives the new ones to whoever had the old.
+In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Video Viewer`, `Fast Files`, `Fast Notepad`, `Fast Disk Space`, `Fast File Recovery`, `Fast Disk Eraser`, `Fast Task Manager`, `Fast Start`, `Fast Taskbar`, `Fast Debloat` (also what was there before each change), `Fast Registry`, `Fast Documents`, `Fast Settings`. The uninstaller removes them, and what is kept in `%LOCALAPPDATA%\Akulav`: Fast Notepad's list of tabs (texts that were never saved go to the recycle bin), what Fast Documents read, searches of Fast File Recovery, and copies of keys that Fast Debloat and Fast Registry deleted, and the names of Windows' settings. Two apps had other names until 2.8 (Fast System Info, Fast Leftovers): `apps::renamed` takes over what they kept, and the setup still calls their components `systeminfo` and `leftovers`, so that an update gives the new ones to whoever had the old.
 
 The simple ones stand in `settings.rs`, once: the app's own settings page and the launcher's show the same entry. A change made in the launcher is announced to all windows (`Event::Settings`); what has no window is started with `--follow`. The launcher needs no app to be open for it, and no app needs the launcher. This saves no memory, as a settings page isn't there before it is opened; it saves looking for it.
 
@@ -194,6 +199,27 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 - **A new account by default.** It is in no group and Windows is told not to let it sign in to the PC (`only_from_network`), so a password that gets known opens that one folder and nothing else. The share lets in only this account.
 - **What fails is undone**, and stopping undoes everything: the share, the right on the folder, the account, and Windows' service for sharing if it was off before.
 - The firewall is opened with Windows' own rule for it, and only for private networks. A public one becomes private only if the user says that it is theirs.
+
+## Fast Notepad
+
+| File | What it does |
+| --- | --- |
+| `text.rs` | A text of any size, as a list of pieces |
+| `doc.rs` | A document: its carets, changing it, undoing that |
+| `cells.rs`, `layout.rs` | Lines broken into rows, and where each letter stands |
+| `lang.rs` | Colours for 25 languages |
+| `find.rs`, `lines.rs` | Finding and replacing; sorting, joining and tidying lines |
+| `file.rs` | Reading and writing, with encodings and line ends |
+| `session.rs` | Keeps what isn't saved |
+| `editor.rs`, `main.rs`, `view.rs` | What keyboard and mouse do in the text; the window |
+
+- **The text is a list of pieces that never change.** A file is read once and shared. A letter copies one piece of 64 KB at most, undoing copies nothing, and another thread can search, save or write down the text of that moment while one goes on typing.
+- **Letters stand in a grid of cells**, so where one is needs no drawing. Only the lines that are seen are broken into rows and coloured. In a file of 300 MB the line number comes from the pieces, which know how many lines end in them.
+- **Every search is a regular expression** in the end: the library looks for plain words with the processor's widest registers.
+- **What a thread does quickly is waited for**, 40 ms at most. Without that, a small file would flicker as an empty window first; without the limit, a large one would hold up the window.
+- **Saving writes a new file** next to the old one, which takes its place when it is complete. If another program changed the file since it was read, one is asked. Letters that the file's encoding doesn't have are never turned into question marks: one is asked too.
+- **One window for all files.** A second start hands its files over (`window::hand_over`) and ends. So only one program writes into the folder of what isn't saved; it holds a lock there.
+- **In Notepad's place** (`notepad.rs`) is a few keys of the user, where Windows looks for what opens a file and for the word `notepad`. Windows also has a way to redirect a program for everybody (Image File Execution Options). It would catch a program that starts `notepad.exe` by its path as well, but it needs an administrator, security software takes it for an attack, and programs with an administrator's rights would start ours from a folder that anybody can write to.
 
 ## Fast Documents
 
@@ -295,6 +321,7 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 | `smbios.rs` | The table in which the firmware describes the PC. No `unsafe` |
 | `devices.rs`, `gather.rs` | Every device and its driver; everything else Windows knows about the PC |
 | `facts.rs` | The lines about the PC |
+| `look.rs` | The icon and the topic of each page |
 | `main.rs`, `view.rs` | The window |
 
 - **Windows' own lists say what there is**, so nothing has to be kept up to date here: the one its settings app is searched with (`ImmersiveControlPanel\Settings\AllSystemSettings_*.xml`, with other words people use for each), the folder with all tasks of the Control Panel, and the Control Panel itself. Only the tools are a list of ours, and those that aren't on the PC are left out.
@@ -330,12 +357,12 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 | `watch.rs` | A thread that knows the windows, and where Windows' own taskbars are |
 | `bar.rs` | The bar, one for each screen |
 | `own.rs` | Hiding Windows' own taskbars and showing them again |
-| `tray.rs` | The icons of other programs next to the clock |
+| `tray.rs`, `flyout.rs` | The icons of other programs next to the clock; the small window that shows them |
 | `end.rs` | Ending a program that hangs |
 | `pins.rs`, `status.rs`, `tip.rs` | Pinned apps; volume, network, battery, language; the names above the icons |
 
 - **Windows' own are hidden, not removed.** Explorer keeps the room for them, so other windows end where they did, and the icons next to the clock go on working.
-- **Those icons** belong to Windows' taskbar, and nothing else can have them. For the arrow's menu, Windows' taskbar is shown *behind* ours, its buttons are read as a screen reader does it (UI Automation), and the chosen one is pressed there. If none can be read, Windows' own taskbar is shown for a moment instead. Their pictures are those Windows keeps in the registry (`NotifyIconSettings`), found by the name or the program.
+- **Those icons** belong to Windows' taskbar, and nothing else can have them. For the arrow, Windows' taskbar is made see-through to the last (`own::veil`) and shown *behind* ours, its buttons are read as a screen reader does it (UI Automation), and the chosen one is pressed there. If none can be read, Windows' own taskbar is shown for a moment instead. The veil is lifted once it is hidden again, and by everything that shows it, the guard included. Their pictures are those Windows keeps in the registry (`NotifyIconSettings`), found by the name or the program.
 - **End task** never ends Explorer or what Windows can't run without, and looks again that the process is still the same program.
 - **They must come back whatever happens.** A second process (`--guard`) sleeps until the first ends, and shows them. That works even when the first is killed.
 - It lies exactly on Windows' own, so it needs no agreement with Windows about the edge of the screen, which would be left over after a crash.

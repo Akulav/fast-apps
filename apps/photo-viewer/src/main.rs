@@ -1115,6 +1115,9 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
                 a.update();
             });
         }
+        if message == WM_SETTINGCHANGE && with(|a| a.canvas.placed.get()) == Some(true) {
+            fast_common::frost::look(hwnd);
+        }
         return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
     }
     if message == fast_common::settings::changed_message() {
@@ -1150,6 +1153,14 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             }
         }
         WM_ERASEBKGND => return LRESULT(1),
+        // the colours behind it stay where they are on the screen
+        WM_MOVE => {
+            with(|a| {
+                if a.canvas.placed.get() {
+                    a.update();
+                }
+            });
+        }
         WM_GETMINMAXINFO => {
             // room for the settings
             let scale = unsafe { GetDpiForWindow(hwnd) } as i32;

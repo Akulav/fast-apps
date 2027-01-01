@@ -9,6 +9,7 @@ mod devices;
 mod facts;
 mod find;
 mod gather;
+mod look;
 mod own;
 mod smbios;
 mod view;
@@ -17,7 +18,7 @@ use std::path::PathBuf;
 
 use fast_common::canvas::{Canvas, Image, Rect, inside};
 use fast_common::page::{self, Spot};
-use fast_common::scroll::{Line, Wheel};
+use fast_common::scroll::Line;
 use fast_common::text::{Edited, Field};
 use fast_common::theme::Choice;
 use fast_common::window::{self, App, Button, Cx, Event, Item, Key, Options};
@@ -36,8 +37,8 @@ const NOTICE: usize = 1;
 /// What is shown in the middle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Page {
-    /// What is changed right here.
-    Own,
+    /// What is changed right here: one of `System::kinds`.
+    Own(usize),
     /// The pages of Windows' settings app.
     Windows,
     /// One of them, by its number in `System::pages`.
@@ -61,7 +62,7 @@ impl Page {
     fn back(self) -> Option<Page> {
         match self {
             Page::Group(_) => Some(Page::Windows),
-            Page::Top | Page::Section(_) => Some(Page::Own),
+            Page::Top | Page::Section(_) => Some(Page::Own(0)),
             _ => None,
         }
     }
@@ -129,20 +130,35 @@ enum Row {
 
 type Context<'a> = &'a Cx<Message>;
 
+/// A page of Windows' settings app.
+struct Group {
+    name: String,
+    /// How many settings are on it.
+    count: usize,
+    badge: look::Badge,
+    topic: usize,
+}
+
 struct System {
     facts: Vec<Fact>,
     /// For each source; None while it is looked for.
     entries: [Option<Vec<Entry>>; 4],
-    /// The pages of Windows' settings app and how many settings are on them.
-    pages: Vec<(String, usize)>,
+    pages: Vec<Group>,
+    /// The groups of what is changed right here.
+    kinds: Vec<String>,
     words: Field,
     page: Page,
     rows: Vec<Row>,
     marked: Option<usize>,
-    scroll: usize,
-    fit: usize,
-    list_area: Rect,
-    wheel: Wheel,
+    /// How far the page is scrolled, and where it is on its way there. In units of 96 dpi, like all of these.
+    scroll: f32,
+    shown: f32,
+    /// It is another page: nothing glides there.
+    jump: bool,
+    /// Where each of `rows` is, how long the page is, and how much of it can be seen.
+    places: Vec<(f32, f32)>,
+    long: f32,
+    view: f32,
     line: Line,
     spots: Vec<Spot<Hit>>,
     hot: Option<Hit>,
@@ -164,13 +180,16 @@ impl System {
             entries: [Some(catalog::own()), Some(catalog::tools()), None, None],
             pages: Vec::new(),
             words: Field::new(&words),
-            page: Page::Own,
+            kinds: Vec::new(),
+            page: Page::Own(0),
             rows: Vec::new(),
             marked: None,
-            scroll: 0,
-            fit: 1,
-            list_area: Rect::default(),
-            wheel: Wheel::default(),
+            scroll: 0.0,
+            shown: 0.0,
+            jump: true,
+            places: Vec::new(),
+            long: 0.0,
+            view: 600.0,
             line: Line::default(),
             spots: Vec::new(),
             hot: None,
@@ -178,6 +197,11 @@ impl System {
             notice: None,
             notice_area: Rect::default(),
         };
+        for entry in new.entries[Source::Own as usize].iter().flatten() {
+            if new.kinds.last() != Some(&entry.place) {
+                new.kinds.push(entry.place.clone());
+            }
+        }
         new.fill();
         new
     }
@@ -192,11 +216,14 @@ impl System {
 
     /// Puts together what the list shows.
     fn fill(&mut self) {
-        (self.marked, self.scroll) = (None, 0);
+        (self.marked, self.scroll, self.jump) = (None, 0.0, true);
         self.rows.clear();
         if self.searching() {
             self.rows = self.search();
-            self.marked = (!self.rows.is_empty()).then_some(0);
+            if !self.rows.is_empty() {
+                self.rows.insert(0, Row::Head(view::found(self.rows.len())));
+                self.marked = Some(1);
+            }
             return;
         }
         match self.page {
@@ -213,16 +240,28 @@ impl System {
                     self.rows.push(Row::Fact(i));
                 }
             }
-            Page::Own => self.fill_by_place(Source::Own),
+            Page::Own(kind) => {
+                let Some(name) = self.kinds.get(kind) else { return };
+                let all = self.list(Source::Own).iter().enumerate().filter(|e| e.1.place == *name);
+                self.rows = all.map(|e| Row::Entry(Source::Own, e.0)).collect();
+            }
             Page::Panel => self.fill_by_place(Source::Panel),
             Page::Tools => self.fill_by_place(Source::Tools),
-            Page::Windows => self.rows.extend((0..self.pages.len()).map(Row::Page)),
+            Page::Windows => {
+                for topic in 0..=look::REST {
+                    let pages = self.pages.iter().enumerate().filter(|p| p.1.topic == topic).map(|p| Row::Page(p.0));
+                    let pages: Vec<Row> = pages.collect();
+                    if !pages.is_empty() {
+                        let name = look::TOPICS.get(topic).unwrap_or(&look::SYSTEM);
+                        self.rows.push(Row::Head(name.to_string()));
+                        self.rows.extend(pages);
+                    }
+                }
+            }
             Page::Group(page) => {
-                let Some((name, _)) = self.pages.get(page).cloned() else { return };
-                let all = self.list(Source::Windows).iter().enumerate();
-                let rows = all.filter(|e| e.1.place == name).map(|e| Row::Entry(Source::Windows, e.0));
-                let rows: Vec<Row> = [Row::Head(name.clone())].into_iter().chain(rows).collect();
-                self.rows = rows;
+                let Some(name) = self.pages.get(page).map(|p| &p.name) else { return };
+                let all = self.list(Source::Windows).iter().enumerate().filter(|e| e.1.place == *name);
+                self.rows = all.map(|e| Row::Entry(Source::Windows, e.0)).collect();
             }
             Page::Settings | Page::About => {}
         }
@@ -341,9 +380,28 @@ impl System {
         }
         let at = at as usize;
         self.marked = Some(at);
-        // the head of the group stays in sight
-        let top = if at > 0 && self.is_head(at - 1) { at - 1 } else { at };
-        self.scroll = self.scroll.min(top).max((at + 1).saturating_sub(self.fit));
+        self.see(at);
+    }
+
+    /// Scrolls until a line can be seen, and what is right above it: a heading, or the top of the page.
+    fn see(&mut self, at: usize) {
+        let Some((top, bottom)) = self.places.get(at).copied() else { return };
+        let above = match at.checked_sub(1) {
+            Some(head) if self.is_head(head) => self.places[head].0 - 8.0,
+            None => 0.0,
+            _ => top - 8.0,
+        };
+        self.scroll = self.scroll.min(above).max(bottom + 12.0 - self.view);
+    }
+
+    /// How far the page can be scrolled.
+    fn most(&self) -> f32 {
+        (self.long - self.view).max(0.0)
+    }
+
+    /// Lines that fit into the window.
+    fn fit(&self) -> isize {
+        (self.view / 46.0).max(1.0) as isize
     }
 
     fn copy(&mut self, cx: Context, text: &str, said: &str) {
@@ -479,9 +537,13 @@ impl System {
                 if source == Source::Windows {
                     self.pages.clear();
                     for entry in &entries {
-                        match self.pages.last_mut().filter(|p| p.0 == entry.place) {
-                            Some(page) => page.1 += 1,
-                            None => self.pages.push((entry.place.clone(), 1)),
+                        match self.pages.last_mut().filter(|p| p.name == entry.place) {
+                            Some(page) => page.count += 1,
+                            None => {
+                                let id = if let Opens::Page(id, _) = &entry.opens { id } else { "" };
+                                let (badge, topic) = look::page(&entry.place, id);
+                                self.pages.push(Group { name: entry.place.clone(), count: 1, badge, topic });
+                            }
                         }
                     }
                 }
@@ -526,7 +588,7 @@ impl System {
         match key.code {
             VK_ESCAPE if self.searching() => self.press(cx, Hit::Clear),
             VK_ESCAPE if self.page.back().is_some() => self.back(cx),
-            VK_ESCAPE if self.page != Page::Own => self.press(cx, Hit::Page(Page::Own)),
+            VK_ESCAPE if self.page != Page::Own(0) => self.press(cx, Hit::Page(Page::Own(0))),
             VK_ESCAPE => cx.close(),
             VK_F5 => self.chose(cx, Command::Again),
             VK_F | VK_L if key.ctrl => self.words.select_all(),
@@ -534,8 +596,8 @@ impl System {
             VK_TAB => self.hot = page::next_spot(&self.spots, self.hot.as_ref(), key.shift),
             VK_UP => self.step(-1),
             VK_DOWN => self.step(1),
-            VK_PRIOR => self.step(-(self.fit as isize)),
-            VK_NEXT => self.step(self.fit as isize),
+            VK_PRIOR => self.step(-self.fit()),
+            VK_NEXT => self.step(self.fit()),
             VK_RETURN => match (self.marked, self.hot) {
                 (_, Some(hit @ (Hit::Page(_) | Hit::Theme(_) | Hit::More | Hit::Launcher | Hit::Project))) => {
                     self.press(cx, hit)
@@ -564,15 +626,18 @@ impl System {
             self.press(cx, Hit::Page(page));
             if let Page::Group(at) = from {
                 // the page one comes from is in sight again
-                self.marked = Some(at);
-                self.scroll = at.saturating_sub(self.fit / 2);
+                self.marked = self.rows.iter().position(|r| *r == Row::Page(at));
+                self.place_rows();
+                if let Some(at) = self.marked {
+                    self.scroll = self.places[at].0 - self.view / 2.0;
+                }
             }
         }
     }
 
     fn dragged(&mut self, cx: Context, x: f32, y: f32) -> bool {
         if let Some(part) = self.line.drag(y) {
-            self.scroll = (part * self.rows.len().saturating_sub(self.fit) as f32).round() as usize;
+            (self.scroll, self.jump) = (part * self.most(), true);
         } else if !self.words.drag(x) {
             return false;
         }
@@ -665,7 +730,7 @@ impl App for System {
                 self.right_click(cx);
             }
             Event::Wheel { by, .. } => {
-                self.scroll = self.wheel.scroll(by, self.scroll, self.rows.len(), self.fit);
+                self.scroll = (self.scroll - by * 120.0).clamp(0.0, self.most());
                 cx.redraw();
             }
             Event::Timer(NOTICE) => {
@@ -716,6 +781,6 @@ fn main() {
         return;
     }
     apps::renamed("Fast System Info", "Fast Settings");
-    let options = Options { name: "Fast Settings", key: KEY, size: (1040, 740), smallest: (760, 540), video: false };
+    let options = Options { name: "Fast Settings", key: KEY, size: (1040, 760), smallest: (800, 600), video: false };
     window::run(options, |cx, canvas| System::new(cx, canvas, words.join(" ")))
 }

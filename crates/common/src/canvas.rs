@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HMODULE, HWND};
+use windows::Win32::Foundation::{HMODULE, HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
@@ -15,7 +15,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
-use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, VIRTUAL_KEY, VK_DOWN, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_TAB, VK_UP,
 };
@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, DestroyIcon, GetCaretBlinkTime, LR_DEFAULTCOLOR, SPI_GETCLIENTAREAANIMATION, SetTimer,
     SystemParametersInfoW,
 };
-use windows::core::{BOOL, Interface, Result, w};
+use windows::core::{BOOL, Interface, PCWSTR, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::glow::{self, Glow, Look};
@@ -93,6 +93,15 @@ pub fn device(video: bool, small: bool) -> Result<ID3D11Device> {
     Ok(device)
 }
 
+/// The font with Windows' symbols: Windows 11 has a newer one, with rounder lines.
+pub fn symbols() -> PCWSTR {
+    static NEW: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let windows = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        std::path::Path::new(&windows).join("Fonts\\SegoeIcons.ttf").exists()
+    });
+    if *NEW { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") }
+}
+
 /// Has DirectWrite find the fonts, which it then remembers for the canvas.
 pub fn load_fonts() -> Result<IDWriteFactory> {
     let (style, stretch) = (DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL);
@@ -101,7 +110,7 @@ pub fn load_fonts() -> Result<IDWriteFactory> {
         for (family, weight, text) in [
             (w!("Segoe UI"), DWRITE_FONT_WEIGHT_NORMAL, "Fast"),
             (w!("Segoe UI"), DWRITE_FONT_WEIGHT_SEMI_BOLD, "Fast"),
-            (w!("Segoe MDL2 Assets"), DWRITE_FONT_WEIGHT_NORMAL, "\u{E8BB}"),
+            (symbols(), DWRITE_FONT_WEIGHT_NORMAL, "\u{E8BB}"),
         ] {
             let format = write.CreateTextFormat(family, None, weight, style, stretch, 12.0, w!("en-us"))?;
             let text: Vec<u16> = text.encode_utf16().collect();
@@ -136,6 +145,14 @@ pub struct Image {
     pub height: f32,
 }
 
+/// A font in which every letter is as wide as the next, in one size.
+#[derive(Clone, Copy, Default)]
+pub struct Mono {
+    /// How wide a letter is, and how high a line, in pixels.
+    pub cell: f32,
+    pub line: f32,
+}
+
 /// A line of text that is ready to be drawn.
 struct Laid {
     text: Box<str>,
@@ -151,6 +168,7 @@ const LINES: usize = 600;
 /// What a kept line is, where it is not a line with an alignment.
 const MEASURED: u8 = 10;
 const SYMBOL: u8 = 11;
+const CODE: u8 = 12;
 
 /// The window's timer for the next blink of the caret.
 pub const BLINK: usize = 0xFA58;
@@ -177,6 +195,8 @@ struct Kept<T> {
 struct Long {
     page: u64,
     at: f32,
+    /// Where it is drawn: it glides to `at`.
+    shown: f32,
     /// How far it can go.
     most: f32,
     /// The frame it was last drawn in.
@@ -214,9 +234,24 @@ pub struct Canvas {
     composed: Option<(IDCompositionDevice, IDCompositionTarget, IDCompositionVisual)>,
     write: IDWriteFactory,
     brush: ID2D1SolidColorBrush,
-    /// The light in the corners, and the background it is made for.
-    light: RefCell<Option<(u32, ID2D1Bitmap1)>>,
+    /// What is behind everything, and the background and the wallpaper it is made for.
+    light: RefCell<Option<(u32, u32, ID2D1Bitmap1, bool)>>,
+    /// The colours behind this window belong to a place on the screen: they stay there when it is moved.
+    pub placed: Cell<bool>,
+    /// The processor draws this window.
+    software: bool,
+    /// Frosted glass as it was drawn last, and for what: what, where on the screen, and how large.
+    glass: RefCell<Option<(Glass, ID2D1Bitmap1)>>,
+    /// The shine on a tile.
+    shine: RefCell<Option<ID2D1Bitmap1>>,
+    /// What came into the window last, and how far it has come.
+    coming: Cell<(u64, f32, u32)>,
     formats: RefCell<HashMap<Font, IDWriteTextFormat>>,
+    /// Something lies over all that the window shows.
+    over: Cell<bool>,
+    /// The font of `code` as it was used last, and its size.
+    mono: RefCell<Option<(u32, IDWriteTextFormat, Mono)>>,
+    inks: RefCell<HashMap<u32, ID2D1SolidColorBrush>>,
     dots: RefCell<HashMap<Font, IDWriteInlineObject>>,
     /// Lines of text drawn lately. Most of them are the same in the next frame, and laying them out takes longest.
     lines: RefCell<HashMap<u64, Laid>>,
@@ -229,6 +264,41 @@ pub struct Canvas {
     /// Set while the window is composed in HDR: how bright white is.
     pub white: Option<f32>,
 }
+
+/// A part of a small picture that is stretched over `area`, `w` by `h` from the corner at 0, 0: as smooth as the graphics
+/// card does it, for windows that the processor draws. The last of the four colours is how solid a pixel is: always.
+fn stretch(pixels: &[[u16; 4]], (wide, high): (usize, usize), area: Rect, (w, h): (usize, usize)) -> Vec<[u8; 4]> {
+    assert_eq!(pixels.len(), wide * high);
+    // which four neighbours a place lies between, and how much there is of each
+    let taps = |at: usize, from: f32, to: f32, size: usize| {
+        let place = (at as f32 + 0.5 - from) * size as f32 / (to - from).max(1.0) - 0.5;
+        let (first, f) = (place.floor(), place - place.floor());
+        let parts = [
+            (1.0 - f).powi(3) / 6.0,
+            (3.0 * f.powi(3) - 6.0 * f * f + 4.0) / 6.0,
+            (-3.0 * f.powi(3) + 3.0 * f * f + 3.0 * f + 1.0) / 6.0,
+            f.powi(3) / 6.0,
+        ];
+        std::array::from_fn::<_, 4, _>(|i| ((first + i as f32 - 1.0).clamp(0.0, size as f32 - 1.0) as usize, parts[i]))
+    };
+    let across: Vec<_> = (0..w).map(|x| taps(x, area.left, area.right, wide)).collect();
+    let mut large = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let down = taps(y, area.top, area.bottom, high);
+        let line: Vec<[f32; 3]> = (0..wide)
+            .map(|x| [0, 1, 2].map(|c| down.iter().map(|(y, part)| pixels[y * wide + x][c] as f32 * part).sum()))
+            .collect();
+        large.extend(across.iter().map(|taps| {
+            let [red, green, blue] =
+                [0, 1, 2].map(|c| (taps.iter().map(|(x, part)| line[*x][c] * part).sum::<f32>() / 257.0 + 0.5) as u8);
+            [blue, green, red, 255]
+        }));
+    }
+    large
+}
+
+/// The background and the wallpaper the glass is made of, and its box on the screen.
+type Glass = (u32, u32, [i32; 6]);
 
 pub fn bitmap_properties(
     format: DXGI_FORMAT,
@@ -265,7 +335,10 @@ impl Canvas {
         unsafe {
             let dxgi: IDXGIDevice1 = device.cast()?;
             dxgi.SetMaximumFrameLatency(1)?; // the newest mouse position, not one from three frames ago
-            let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
+            let adapter = dxgi.GetAdapter()?;
+            // Microsoft's own adapter is the software renderer
+            let software = adapter.GetDesc().is_ok_and(|d| (d.VendorId, d.DeviceId) == (0x1414, 0x8c));
+            let factory: IDXGIFactory2 = adapter.GetParent()?;
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: width.max(1),
                 Height: height.max(1),
@@ -322,7 +395,15 @@ impl Canvas {
                 write,
                 brush,
                 light: Default::default(),
+                placed: Default::default(),
+                software,
+                glass: Default::default(),
+                shine: Default::default(),
+                coming: Default::default(),
                 formats: Default::default(),
+                over: Default::default(),
+                mono: Default::default(),
+                inks: Default::default(),
                 dots: Default::default(),
                 lines: Default::default(),
                 frame: Default::default(),
@@ -508,8 +589,14 @@ impl Canvas {
     /// Something lies over all that was drawn so far: the text fields below it are out of reach, and the page
     /// stays where it is.
     pub fn covered(&self) {
+        self.over.set(true);
         self.writable.borrow_mut().clear();
         self.long.set(Long { most: 0.0, ..self.long.get() });
+    }
+
+    /// Was that so in this picture?
+    pub fn is_covered(&self) -> bool {
+        self.over.get()
     }
 
     pub fn is_writable(&self, x: f32, y: f32) -> bool {
@@ -621,35 +708,240 @@ impl Canvas {
         unsafe { self.context.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED) };
     }
 
+    /// What is raised is no colour of its own: a thin veil over the glass, which keeps the colours behind it.
+    fn veil(&self, rgb: u32, a: f32) -> (u32, f32) {
+        let (own, share) = veil(self.theme.dark);
+        if rgb == self.theme.raised { (own, share * a) } else { (rgb, a) }
+    }
+
     pub fn fill(&self, r: Rect, rgb: u32, a: f32) {
+        let (rgb, a) = self.veil(rgb, a);
         unsafe { self.context.FillRectangle(&r, self.paint(rgb, a)) };
     }
 
     pub fn round_box(&self, r: Rect, radius: f32, rgb: u32, a: f32) {
+        let (rgb, a) = self.veil(rgb, a);
         let radius = radius * self.dpi;
         let shape = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
         self.smooth(|| unsafe { self.context.FillRoundedRectangle(&shape, self.paint(rgb, a)) });
     }
 
-    /// The colours behind everything: a soft light in two corners. Without it a window is one flat colour.
+    /// The colours behind everything: the wallpaper behind frosted glass, or a soft light in two corners as long as none is
+    /// known. Without it a window is one flat colour.
     pub fn backdrop(&self) {
         if self.composed.is_some() || self.white.is_some() {
             return;
         }
-        let mut light = self.light.borrow_mut();
-        if light.as_ref().is_none_or(|l| l.0 != self.theme.background) {
-            let (w, h) = LIGHT_SIZE;
-            // finer steps than a screen has: none of them can be seen once it is stretched
-            let format = DXGI_FORMAT_R16G16B16A16_UNORM;
-            let props = bitmap_properties(format, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BITMAP_OPTIONS_NONE);
-            let (size, pixels) = (D2D_SIZE_U { width: w, height: h }, light_pixels(&self.theme));
-            let made = unsafe { self.context.CreateBitmap(size, Some(pixels.as_ptr().cast()), w * 8, &props) };
-            let Ok(bitmap) = made else { return };
-            *light = Some((self.theme.background, bitmap));
+        // a straight line from one colour to the next would be seen as an edge
+        let mode = if self.software { D2D1_INTERPOLATION_MODE_LINEAR } else { D2D1_INTERPOLATION_MODE_CUBIC };
+        self.with_light(|bitmap, area| unsafe {
+            self.context.DrawBitmap(bitmap, Some(&area), 1.0, mode, None, None);
+        });
+    }
+
+    /// The same in a part of the window that was drawn on.
+    pub fn backdrop_in(&self, area: Rect) {
+        self.clipped(area, || {
+            self.fill(area, self.theme.background, 1.0);
+            self.backdrop();
+        });
+    }
+
+    /// A soft shadow around a panel, a little lower than it: one line next to the other, as nothing is seen below the panel.
+    pub fn shadow(&self, panel: Rect, radius: f32) {
+        let d = self.dpi;
+        let (lower, wide) = ((3.0 * d).round(), (14.0 * d).round());
+        let mut shade = 0.0;
+        for i in (1 - lower as i32..=wide as i32).rev() {
+            let i = i as f32;
+            if i >= 1.0 {
+                shade += (1.0 - shade) * 0.035 * (1.0 - i / wide);
+            }
+            let around = rect(panel.left - i, panel.top - i + lower, panel.right + i, panel.bottom + i + lower);
+            self.edge(around, radius + i / d, 0x000000, shade);
         }
-        let Some((_, bitmap)) = &*light else { return };
-        let (area, mode) = (rect(0.0, 0.0, self.width, self.height), D2D1_INTERPOLATION_MODE_LINEAR);
-        unsafe { self.context.DrawBitmap(bitmap, Some(&area), 1.0, mode, None, None) };
+    }
+
+    /// A box of frosted glass.
+    pub fn frosted(&self, r: Rect, radius: f32) {
+        let radius = radius * self.dpi;
+        let shape = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+        let mut done = false;
+        self.with_light(|bitmap, area| {
+            let size = unsafe { bitmap.GetSize() };
+            let scale = ((area.right - area.left) / size.width, (area.bottom - area.top) / size.height);
+            // smooth stretching is a lot of work for the processor, and the next frame has the same
+            let kept = if self.software { self.keep_glass(r, area) } else { None };
+            if let Some(brush) = kept.or_else(|| self.stretched(bitmap, (area.left, area.top), scale)) {
+                self.smooth(|| unsafe { self.context.FillRoundedRectangle(&shape, &brush) });
+                done = true;
+            }
+        });
+        if !done {
+            self.round_box(r, radius / self.dpi, self.theme.surface, 1.0);
+        }
+    }
+
+    fn keep_glass(&self, r: Rect, area: Rect) -> Option<ID2D1BitmapBrush1> {
+        let (w, h) = ((r.right - r.left).ceil(), (r.bottom - r.top).ceil());
+        let inner = rect(area.left - r.left, area.top - r.top, area.right - r.left, area.bottom - r.top);
+        let place = [inner.left as i32, inner.top as i32, area.right as i32, area.bottom as i32, w as i32, h as i32];
+        let (background, turn, placed) = self.light.borrow().as_ref().map(|l| (l.0, l.1, l.3))?;
+        let what = (background, turn, place);
+        let mut glass = self.glass.borrow_mut();
+        unsafe {
+            if glass.as_ref().is_none_or(|g| g.0 != what) {
+                let (pixels, size) = match crate::frost::pixels(&self.theme).filter(|_| placed) {
+                    Some(pixels) => (pixels, crate::frost::SIZE),
+                    None => (light_pixels(&self.theme), (LIGHT_SIZE.0 as usize, LIGHT_SIZE.1 as usize)),
+                };
+                let large = stretch(&pixels, size, inner, (w as usize, h as usize));
+                let (format, alpha) = (DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+                let props = bitmap_properties(format, alpha, D2D1_BITMAP_OPTIONS_NONE);
+                let size = D2D_SIZE_U { width: w as u32, height: h as u32 };
+                let picture =
+                    self.context.CreateBitmap(size, Some(large.as_ptr().cast()), w as u32 * 4, &props).ok()?;
+                *glass = Some((what, picture));
+            }
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+            };
+            let brush = self.context.CreateBitmapBrush(&glass.as_ref()?.1, Some(&props), None).ok()?;
+            brush.SetTransform(&Matrix3x2 { m11: 1.0, m12: 0.0, m21: 0.0, m22: 1.0, m31: r.left, m32: r.top });
+            Some(brush)
+        }
+    }
+
+    fn stretched(
+        &self,
+        bitmap: &ID2D1Bitmap1,
+        (x, y): (f32, f32),
+        (wide, high): (f32, f32),
+    ) -> Option<ID2D1BitmapBrush1> {
+        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_CUBIC,
+        };
+        let place = Matrix3x2 { m11: wide, m12: 0.0, m21: 0.0, m22: high, m31: x, m32: y };
+        unsafe {
+            let brush = self.context.CreateBitmapBrush(bitmap, Some(&props), None).ok()?;
+            brush.SetTransform(&place);
+            Some(brush)
+        }
+    }
+
+    /// The little picture of what is behind everything, and the box in this window it belongs to.
+    fn with_light(&self, draw: impl FnOnce(&ID2D1Bitmap1, Rect)) {
+        if crate::frost::turn() == 0 {
+            crate::frost::first(self.hwnd);
+        }
+        let mut light = self.light.borrow_mut();
+        let turn = crate::frost::turn();
+        if light.as_ref().is_none_or(|l| (l.0, l.1) != (self.theme.background, turn)) {
+            let frost = crate::frost::pixels(&self.theme);
+            let placed = frost.is_some();
+            let (w, h) = if placed { (crate::frost::SIZE.0 as u32, crate::frost::SIZE.1 as u32) } else { LIGHT_SIZE };
+            let Some(bitmap) = self.tiny((w, h), &frost.unwrap_or_else(|| light_pixels(&self.theme))) else { return };
+            *light = Some((self.theme.background, turn, bitmap, placed));
+        }
+        let Some((_, _, bitmap, placed)) = light.clone() else { return };
+        drop(light);
+        self.placed.set(placed);
+        let mut area = rect(0.0, 0.0, self.width, self.height);
+        if placed {
+            let (mut corner, mut middle) =
+                (POINT::default(), POINT { x: self.width as i32 / 2, y: self.height as i32 / 2 });
+            unsafe {
+                let _ = ClientToScreen(self.hwnd, &mut corner);
+                let _ = ClientToScreen(self.hwnd, &mut middle);
+            }
+            let s = crate::frost::screen(middle);
+            let part = |v: i32, from: i32| (v - from) as f32;
+            area =
+                rect(part(s.left, corner.x), part(s.top, corner.y), part(s.right, corner.x), part(s.bottom, corner.y));
+        }
+        draw(&bitmap, area);
+    }
+
+    /// A picture that is stretched later. Finer steps than a screen has: none of them can be seen.
+    fn tiny(&self, (w, h): (u32, u32), pixels: &[[u16; 4]]) -> Option<ID2D1Bitmap1> {
+        assert_eq!(pixels.len(), (w * h) as usize);
+        let format = DXGI_FORMAT_R16G16B16A16_UNORM;
+        let props = bitmap_properties(format, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BITMAP_OPTIONS_NONE);
+        let size = D2D_SIZE_U { width: w, height: h };
+        unsafe { self.context.CreateBitmap(size, Some(pixels.as_ptr().cast()), w * 8, &props) }.ok()
+    }
+
+    /// What is shown here now comes up softly when it is something else than before. Only for one place in a window.
+    pub fn arriving<R>(&self, what: impl Hash, draw: impl FnOnce() -> R) -> R {
+        let mut hash = DefaultHasher::new();
+        what.hash(&mut hash);
+        let what = hash.finish();
+        let (known, mut way, seen) = self.coming.get();
+        let frame = self.frame.get();
+        // what a window begins with is simply there
+        if seen == 0 || self.still.get() {
+            way = 1.0;
+        } else if known != what {
+            way = 0.0;
+        }
+        if way < 1.0 {
+            way += (1.0 - way) * (1.0 - (-self.passed() / 0.06).exp());
+            if way > 0.995 {
+                way = 1.0;
+            } else {
+                self.keep_moving();
+            }
+        }
+        self.coming.set((what, way, frame));
+        if way >= 1.0 {
+            return draw();
+        }
+        let far = 16.0 * self.dpi * (1.0 - way);
+        let all = rect(0.0, 0.0, self.width, self.height);
+        let layer = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: all,
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_ALIASED,
+            maskTransform: Matrix3x2::identity(),
+            opacity: way,
+            ..Default::default()
+        };
+        unsafe {
+            self.context.PushLayer(&layer, None);
+            self.context.SetTransform(&Matrix3x2::translation(0.0, far));
+        }
+        let result = draw();
+        unsafe {
+            self.context.SetTransform(&Matrix3x2::identity());
+            self.context.PopLayer();
+        }
+        result
+    }
+
+    /// A window without a frame comes up from a little below, or from above. Windows moves it by itself, whatever the app
+    /// does meanwhile.
+    pub fn rise(&self, from: f32) -> Result<()> {
+        let mut on = BOOL(1);
+        unsafe {
+            let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&raw mut on as _), Default::default());
+            let Some((composer, _, visual)) = self.composed.as_ref().filter(|_| on.as_bool()) else { return Ok(()) };
+            // fast at first, and then ever slower: what is left of the way goes with the cube of the time that is left
+            let ease = |from: f32, to: f32, time: f32| {
+                let (way, animation) = (to - from, composer.CreateAnimation()?);
+                let (a, b, c) = (3.0 * way / time, -3.0 * way / time.powi(2), way / time.powi(3));
+                animation.AddCubic(0.0, from, a, b, c)?;
+                animation.End(time as f64, to)?;
+                Ok::<_, windows::core::Error>(animation)
+            };
+            visual.SetOffsetY(&ease(from * self.dpi, 0.0, 0.26)?)?;
+            let look = composer.CreateEffectGroup()?;
+            look.SetOpacity(&ease(0.0, 1.0, 0.16)?)?;
+            visual.SetEffect(&look)?;
+            composer.Commit()
+        }
     }
 
     /// A card: a little lighter than what is behind it, with a thin edge.
@@ -668,7 +960,8 @@ impl Canvas {
 
     /// Something that lies over the rest of the window: nothing of that can be seen through it.
     pub fn panel(&self, r: Rect, radius: f32) {
-        self.round_box(r, radius, self.theme.surface, 1.0);
+        self.frosted(r, radius);
+        self.round_box(r, radius, 0xffffff, if self.theme.dark { 0.05 } else { 0.55 });
         self.edge(r, radius, self.theme.text, 0.12);
     }
 
@@ -693,6 +986,46 @@ impl Canvas {
         let side = (r.bottom - r.top) / self.dpi;
         self.round_box(r, side * 0.28, rgb, if self.theme.dark { 0.18 } else { 0.14 });
         self.symbol(symbol, r, side * 0.47, rgb)
+    }
+
+    /// A white symbol on a box in a strong colour with a soft shine.
+    pub fn badge(&self, symbol: &str, r: Rect, tint: Tint) -> Result<()> {
+        let side = (r.bottom - r.top) / self.dpi;
+        let radius = side * 0.235;
+        self.round_box(r, radius, tint.strong(), 1.0);
+        if self.shine.borrow().is_none() {
+            // white at the top and black at the bottom, both nearly invisible
+            let steps = (0..16).map(|i| {
+                let at = (i as f32 + 0.5) / 16.0;
+                let (white, black) = ((0.5 - at).max(0.0) * 0.5, (at - 0.5).max(0.0) * 0.26);
+                let of = |v: f32| (v * 65535.0) as u16;
+                [of(white), of(white), of(white), of(white + black)]
+            });
+            *self.shine.borrow_mut() = self.tiny((1, 16), &steps.collect::<Vec<_>>());
+        }
+        if let Some(shine) = &*self.shine.borrow()
+            && let Some(brush) = self.stretched(shine, (r.left, r.top), (r.right - r.left, (r.bottom - r.top) / 16.0))
+        {
+            let round = radius * self.dpi;
+            let shape = D2D1_ROUNDED_RECT { rect: r, radiusX: round, radiusY: round };
+            self.smooth(|| unsafe { self.context.FillRoundedRectangle(&shape, &brush) });
+        }
+        self.symbol(symbol, r, side * 0.56, 0xffffff)
+    }
+
+    /// A switch; `way` is how far it has come to being on.
+    pub fn switch(&self, r: Rect, way: f32) {
+        let (d, t) = (self.dpi, self.theme);
+        let half = (r.bottom - r.top) / 2.0;
+        self.round_box(r, half / d, if t.dark { 0xffffff } else { 0x2a2550 }, if t.dark { 0.17 } else { 0.16 });
+        self.round_box(r, half / d, t.accent, way);
+        let (x, y) = (r.left + half + (r.right - r.left - 2.0 * half) * way, r.top + half);
+        let knob = |more: f32, down: f32, rgb: u32, a: f32| {
+            let size = half - 2.0 * d + more;
+            self.round_box(rect(x - size, y - size + down, x + size, y + size + down), size / d, rgb, a);
+        };
+        knob(0.8 * d, 0.9 * d, 0x000000, 0.18);
+        knob(0.0, 0.0, 0xffffff, 1.0);
     }
 
     /// A line one pixel wide, just inside a box.
@@ -759,13 +1092,35 @@ impl Canvas {
     /// How far this page is scrolled, and if it has to go to what the keyboard has reached. One that was not there a frame
     /// ago begins at the top.
     pub(crate) fn scrolled(&self, page: u64) -> (f32, bool) {
-        let long = self.long.get();
+        let mut long = self.long.get();
         let there = long.page == page && self.frame.get().wrapping_sub(long.seen) <= 1;
-        if there { (long.at, long.follow) } else { (0.0, false) }
+        if !there {
+            long = Long::default();
+        }
+        long.shown = self.glide(long.shown, long.at);
+        self.long.set(long);
+        (long.shown, long.follow)
     }
 
-    pub(crate) fn set_scrolled(&self, page: u64, at: f32, most: f32) {
-        self.long.set(Long { page, at, most, seen: self.frame.get(), follow: false });
+    /// `to`: where the keyboard wants it, if it does.
+    pub(crate) fn set_scrolled(&self, page: u64, to: Option<f32>, most: f32) {
+        let long = self.long.get();
+        let at = to.unwrap_or(long.at).clamp(0.0, most);
+        if at != long.at {
+            self.keep_moving();
+        }
+        let shown = long.shown.min(most);
+        self.long.set(Long { page, at, shown, most, seen: self.frame.get(), follow: false });
+    }
+
+    /// A place on its way to another, in units of 96 dpi: fast at first, then softly.
+    pub fn glide(&self, from: f32, to: f32) -> f32 {
+        let way = to - from;
+        if way.abs() < 0.3 || self.still.get() {
+            return to;
+        }
+        self.keep_moving();
+        from + way * (1.0 - (-self.passed() / 0.055).exp())
     }
 
     /// Moves the page that is shown. False if there is none, or if all of it can be seen.
@@ -808,7 +1163,7 @@ impl Canvas {
             return Ok((font, format.clone()));
         }
         let weight = if bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
-        let family = if symbols { w!("Segoe MDL2 Assets") } else { w!("Segoe UI") };
+        let family = if symbols { self::symbols() } else { w!("Segoe UI") };
         let (style, stretch) = (DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL);
         let format =
             unsafe { self.write.CreateTextFormat(family, None, weight, style, stretch, size * self.dpi, w!("en-us"))? };
@@ -924,6 +1279,67 @@ impl Canvas {
         let metrics = metrics(&layout)?;
         lines.insert(key, Laid { text: text.into(), layout: layout.clone(), metrics, seen });
         Ok((layout, metrics))
+    }
+
+    fn mono_font(&self, size: f32) -> Result<(IDWriteTextFormat, Mono)> {
+        let wanted = (size * self.dpi * 100.0) as u32;
+        if let Some((_, format, mono)) = self.mono.borrow().as_ref().filter(|m| m.0 == wanted) {
+            return Ok((format.clone(), *mono));
+        }
+        static NEW: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            let windows = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+            std::path::Path::new(&windows).join("Fonts\\CascadiaMono.ttf").exists()
+        });
+        let family = if *NEW { w!("Cascadia Mono") } else { w!("Consolas") };
+        let (weight, style, stretch) =
+            (DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL);
+        unsafe {
+            let size = size * self.dpi;
+            let format = self.write.CreateTextFormat(family, None, weight, style, stretch, size, w!("en-us"))?;
+            format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            let m = metrics(&self.write.CreateTextLayout(&[b'x' as u16; 100], &format, 100_000.0, 1000.0)?)?;
+            let mono = Mono { cell: m.width / 100.0, line: (m.height * 1.14).round() };
+            *self.mono.borrow_mut() = Some((wanted, format.clone(), mono));
+            Ok((format, mono))
+        }
+    }
+
+    pub fn mono(&self, size: f32) -> Result<Mono> {
+        Ok(self.mono_font(size)?.1)
+    }
+
+    /// A piece of a program in the middle of a line that is `Mono::line` high. `colours`: where each one begins and ends,
+    /// in units of UTF-16; the rest is in `rgb`.
+    pub fn code(&self, text: &str, colours: &[(u32, u32, u32)], x: f32, y: f32, size: f32, rgb: u32) -> Result<()> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        let (format, mono) = self.mono_font(size)?;
+        // the same words in other colours are another line
+        let mut hash = DefaultHasher::new();
+        colours.hash(&mut hash);
+        let laid = self.kept(text, size, false, CODE, f32::from_bits(hash.finish() as u32), || {
+            let text: Vec<u16> = text.encode_utf16().collect();
+            let layout = unsafe { self.write.CreateTextLayout(&text, &format, 1_000_000.0, 1000.0)? };
+            let mut inks = self.inks.borrow_mut();
+            for &(from, to, rgb) in colours {
+                let ink = match inks.get(&rgb) {
+                    Some(ink) => ink.clone(),
+                    None => {
+                        let ink = unsafe { self.context.CreateSolidColorBrush(&color(rgb, 1.0), None)? };
+                        inks.insert(rgb, ink.clone());
+                        ink
+                    }
+                };
+                let range = DWRITE_TEXT_RANGE { startPosition: from, length: to - from };
+                unsafe { layout.SetDrawingEffect(&ink, range)? };
+            }
+            Ok(layout)
+        })?;
+        let at = Vector2 { x, y: (y + (mono.line - laid.1.height) / 2.0).round() };
+        let options = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+        unsafe { self.context.DrawTextLayout(at, &laid.0, self.paint(rgb, 1.0), options) };
+        Ok(())
     }
 
     /// How wide a line of text is.
@@ -1059,7 +1475,12 @@ impl Canvas {
 }
 
 /// A colour between two others.
-fn mix(from: u32, to: u32, share: f32) -> u32 {
+/// The veil that `raised` is drawn as, and how much of it.
+pub fn veil(dark: bool) -> (u32, f32) {
+    if dark { (0xffffff, 0.09) } else { (0x2a2550, 0.1) }
+}
+
+pub fn mix(from: u32, to: u32, share: f32) -> u32 {
     (0..3).fold(0, |all, at| {
         let of = |rgb: u32| ((rgb >> (at * 8)) & 255) as f32;
         all | (((of(from) + (of(to) - of(from)) * share).round() as u32) << (at * 8))
@@ -1103,6 +1524,20 @@ pub fn metrics(layout: &IDWriteTextLayout) -> Result<DWRITE_TEXT_METRICS> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_pictures_are_stretched_smoothly() {
+        let area = rect(-10.0, -5.0, 90.0, 45.0);
+        let red = [65535, 0, 257 * 9, 65535];
+        assert!(stretch(&[red; 8], (4, 2), area, (70, 30)).iter().all(|p| *p == [9, 0, 255, 255]));
+        // from black to white it only gets brighter, without a jump
+        let steps: Vec<[u16; 4]> = [0, 20000, 40000, 65535].map(|v| [v, v, v, 65535]).to_vec();
+        let line = stretch(&steps, (4, 1), rect(0.0, 0.0, 400.0, 1.0), (400, 1));
+        assert!(line.windows(2).all(|p| p[1][0] >= p[0][0] && p[1][0] - p[0][0] <= 2));
+        assert!(line[0][0] < 15 && line[399][0] > 235, "{:?} {:?}", line[0], line[399]);
+        // places far outside take the colour at the edge
+        assert_eq!(stretch(&steps, (4, 1), rect(500.0, 0.0, 900.0, 1.0), (3, 1)), [[0, 0, 0, 255]; 3]);
+    }
 
     #[test]
     fn blinking() {

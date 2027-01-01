@@ -846,10 +846,7 @@ impl Tasks {
             let knob = rect(line.right - 48.0 * d, middle - 9.0 * d, line.right - 12.0 * d, middle + 9.0 * d);
             let way = c.fade_of(0x5AFE_0000 + at as u64, e.on);
             p.ring(knob, 9.0, &switch);
-            c.round_box(knob, 9.0, t.raised, 1.0);
-            c.round_box(knob, 9.0, t.accent, way);
-            let x = knob.left + 9.0 * d + (knob.right - knob.left - 18.0 * d) * way;
-            c.circle(x, middle, 6.0 * d, if e.on { t.on_accent } else { t.dim });
+            c.switch(knob, way);
             p.spots.push((knob, switch));
             Ok(())
         });

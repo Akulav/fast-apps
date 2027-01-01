@@ -74,6 +74,11 @@ pub const REGISTRY: App = App {
     exe: "fast-registry.exe",
     what: "A registry explorer with search, an address bar and undo.",
 };
+pub const NOTEPAD: App = App {
+    name: "Fast Notepad",
+    exe: "fast-notepad.exe",
+    what: "A text editor with tabs that opens huge files at once and forgets nothing.",
+};
 pub const TASKBAR: App = App {
     name: "Fast Taskbar",
     exe: "fast-taskbar.exe",

@@ -11,7 +11,7 @@
 
 #ifndef AppVersion
   ; scripts\bump-version.ps1 keeps this in sync with Cargo.toml
-  #define AppVersion "2.10.0"
+  #define AppVersion "2.11.0"
 #endif
 #ifndef Built
   ; where cargo put the programs
@@ -25,10 +25,15 @@
 #define Video "Fast Video Viewer"
 #define VideoKey "Software\Akulav\Fast Video Viewer"
 #define VideoProgId "Akulav.FastVideoViewer"
+#define Text "Fast Notepad"
+#define TextKey "Software\Akulav\Fast Notepad"
+#define TextProgId "Akulav.FastNotepad"
 ; the list in apps\photo-viewer\src\decode.rs (a test compares them)
 #define Extensions "jpg,jpeg,jpe,jfif,png,apng,webp,gif,bmp,dib,avif,heic,heif,hif,jxl,tif,tiff,svg,svgz,ico,tga,dds,psd,qoi,hdr,exr,pbm,pgm,ppm,pnm,pam,ff,jxr,wdp,dng,cr2,cr3,nef,arw,orf,rw2,raf,pef,srw"
 ; the list in apps\video-viewer\src\main.rs
 #define VideoExtensions "mp4,m4v,mov,mkv,webm,avi,wmv,asf,mpg,mpeg,ts,m2ts,mts,vob,3gp,3g2"
+; the files of the languages in apps\notepad\src\lang.rs
+#define TextExtensions "txt,text,c,h,cpp,hpp,cc,cxx,hh,hxx,ino,cs,csx,css,scss,less,diff,patch,go,html,htm,xhtml,vue,svelte,ini,cfg,conf,inf,properties,editorconfig,gitconfig,env,desktop,java,kt,kts,gradle,groovy,scala,js,jsx,ts,tsx,mjs,cjs,mts,cts,json,jsonc,json5,webmanifest,ipynb,log,lua,md,markdown,mkd,php,phtml,ps1,psm1,psd1,py,pyw,pyi,rb,rake,gemspec,rs,sh,bash,zsh,fish,profile,bashrc,zshrc,makefile,mk,gitignore,sql,toml,lock,xml,svg,xaml,xsd,xsl,xslt,csproj,vcxproj,props,targets,config,manifest,plist,rss,resx,iml,yml,yaml"
 
 [Setup]
 ; never change the AppId: it is how an update or the uninstaller finds this install
@@ -82,6 +87,7 @@ Name: "launcher"; Description: "Fast Apps: starts and updates the others"; Types
 Name: "photos"; Description: "Fast Photo Viewer"; Types: all
 Name: "videos"; Description: "Fast Video Viewer"; Types: all
 Name: "files"; Description: "Fast Files: a file explorer"; Types: all
+Name: "notepad"; Description: "Fast Notepad: a text editor with tabs, for huge files too"; Types: all
 Name: "documents"; Description: "Fast Documents: finds words in PDFs and Word files"; Types: all
 Name: "diskspace"; Description: "Fast Disk Space: what fills a disk"; Types: all
 Name: "recovery"; Description: "Fast File Recovery: brings deleted files back"; Types: all
@@ -110,6 +116,8 @@ Type: files; Name: "{app}\fast-video-viewer.exe"; Components: not videos
 Type: files; Name: "{autoprograms}\{#Video}.lnk"; Components: not videos
 Type: files; Name: "{app}\fast-files.exe"; Components: not files
 Type: files; Name: "{autoprograms}\Fast Files.lnk"; Components: not files
+Type: files; Name: "{app}\fast-notepad.exe"; Components: not notepad
+Type: files; Name: "{autoprograms}\{#Text}.lnk"; Components: not notepad
 Type: files; Name: "{app}\fast-documents.exe"; Components: not documents
 Type: files; Name: "{autoprograms}\Fast Documents.lnk"; Components: not documents
 Type: files; Name: "{app}\fast-disk-space.exe"; Components: not diskspace
@@ -138,6 +146,7 @@ Source: "{#Built}\fast-apps.exe"; DestDir: "{app}"; Components: launcher; Flags:
 Source: "{#Built}\fast-photo-viewer.exe"; DestDir: "{app}"; Components: photos; Flags: ignoreversion
 Source: "{#Built}\fast-video-viewer.exe"; DestDir: "{app}"; Components: videos; Flags: ignoreversion
 Source: "{#Built}\fast-files.exe"; DestDir: "{app}"; Components: files; Flags: ignoreversion
+Source: "{#Built}\fast-notepad.exe"; DestDir: "{app}"; Components: notepad; Flags: ignoreversion
 Source: "{#Built}\fast-documents.exe"; DestDir: "{app}"; Components: documents; Flags: ignoreversion
 Source: "{#Built}\fast-disk-space.exe"; DestDir: "{app}"; Components: diskspace; Flags: ignoreversion
 Source: "{#Built}\fast-file-recovery.exe"; DestDir: "{app}"; Components: recovery; Flags: ignoreversion
@@ -156,6 +165,7 @@ Name: "{autoprograms}\{#Name}"; Filename: "{app}\fast-apps.exe"
 Name: "{autoprograms}\{#Photo}"; Filename: "{app}\fast-photo-viewer.exe"; Components: photos
 Name: "{autoprograms}\{#Video}"; Filename: "{app}\fast-video-viewer.exe"; Components: videos
 Name: "{autoprograms}\Fast Files"; Filename: "{app}\fast-files.exe"; Components: files
+Name: "{autoprograms}\{#Text}"; Filename: "{app}\fast-notepad.exe"; Components: notepad
 Name: "{autoprograms}\Fast Documents"; Filename: "{app}\fast-documents.exe"; Components: documents
 Name: "{autoprograms}\Fast Search"; Filename: "{app}\fast-files.exe"; Parameters: "--search"; IconFilename: "{app}\fast-search.exe"; Components: files and search
 Name: "{autoprograms}\Fast Disk Space"; Filename: "{app}\fast-disk-space.exe"; Components: diskspace
@@ -240,6 +250,21 @@ Root: HKCU; Subkey: "{#VideoKey}\Capabilities\FileAssociations"; ValueType: stri
 Root: HKCU; Subkey: "Software\Classes\.{#Ext}\OpenWithProgids"; ValueType: string; ValueName: "{#VideoProgId}"; ValueData: ""; Flags: uninsdeletevalue; Components: videos
 #endsub
 #for {0; Len(Rest) > 0; 0} AssociateVideo
+Root: HKCU; Subkey: "{#TextKey}"; Flags: uninsdeletekey; Components: notepad
+Root: HKCU; Subkey: "{#TextKey}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#Text}"; Components: notepad
+Root: HKCU; Subkey: "{#TextKey}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "A fast text editor, made by Akulav"; Components: notepad
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#Text}"; ValueData: "{#TextKey}\Capabilities"; Flags: uninsdeletevalue; Components: notepad
+Root: HKCU; Subkey: "Software\Classes\{#TextProgId}"; ValueType: string; ValueData: "Text"; Flags: uninsdeletekey; Components: notepad
+Root: HKCU; Subkey: "Software\Classes\{#TextProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\fast-notepad.exe,0"; Components: notepad
+Root: HKCU; Subkey: "Software\Classes\{#TextProgId}\shell\open\command"; ValueType: string; ValueData: """{app}\fast-notepad.exe"" ""%1"""; Components: notepad
+#expr Rest = TextExtensions + ","
+#sub AssociateText
+  #expr Ext = Copy(Rest, 1, Pos(",", Rest) - 1)
+  #expr Rest = Copy(Rest, Pos(",", Rest) + 1)
+Root: HKCU; Subkey: "{#TextKey}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".{#Ext}"; ValueData: "{#TextProgId}"; Components: notepad
+Root: HKCU; Subkey: "Software\Classes\.{#Ext}\OpenWithProgids"; ValueType: string; ValueName: "{#TextProgId}"; ValueData: ""; Flags: uninsdeletevalue; Components: notepad
+#endsub
+#for {0; Len(Rest) > 0; 0} AssociateText
 
 [Run]
 Filename: "{app}\fast-apps.exe"; Description: "{cm:LaunchProgram,{#Name}}"; Flags: nowait postinstall skipifsilent
@@ -320,6 +345,14 @@ begin
   Exec(ExpandConstant('{app}\fast-taskbar.exe'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+// Notepad gets its place back, and what was never saved goes to the recycle bin.
+procedure RemoveNotepad();
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{app}\fast-notepad.exe'), '--remove', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
   if Step = usUninstall then
@@ -327,6 +360,7 @@ begin
     QuitTray();
     RemoveService();
     GiveBackExplorer();
+    RemoveNotepad();
     QuitStart();
     QuitTaskbar();
   end;
@@ -336,6 +370,8 @@ procedure CurStepChanged(Step: TSetupStep);
 begin
   if (Step = ssInstall) and not WizardIsComponentSelected('files') then
     GiveBackExplorer();
+  if (Step = ssInstall) and not WizardIsComponentSelected('notepad') then
+    RemoveNotepad();
   if (Step = ssInstall) and not WizardIsComponentSelected('start') then
     QuitStart();
   if (Step = ssInstall) and not WizardIsComponentSelected('taskbar') then

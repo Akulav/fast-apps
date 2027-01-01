@@ -4,6 +4,25 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.11.0] - 2027-01-01
+
+### Added
+
+- **Fast Notepad**: a text editor with tabs that opens a 300 MB log in an eighth of a second and never forgets a text you didn't save. Colours for 25 languages, several carets, selecting columns, find and replace with regular expressions in all tabs, and tools for lines. One switch, off at first, puts it in the place of Windows' Notepad.
+- **Frosted glass** behind every window, the taskbar, the Start menu, menus and panels: the soft colours of your wallpaper shine through. It works with Windows' own transparency turned off too, and costs nothing while nothing moves.
+- **Softer motion:** pages come up gently, scrolling glides, switches and highlights move more calmly, icons in the taskbar answer to the mouse, and the Start menu rises from the taskbar. All of it is off if animations are off in Windows.
+
+### Changed
+
+- **Fast Settings looks new:** every list has an icon in a colour of its own, each group is on a card, and the search is at the top of the side bar. What is changed right there is in the side bar, and the many pages of Windows' settings are sorted by topic.
+- **Fast Taskbar goes from side to side again.** The two islands of 2.10.0 and the setting for them are gone.
+- Fast Taskbar: behind the arrow there are only the icons. The name appears under the mouse.
+- On Windows 11, all symbols are its newer, rounder ones.
+
+### Fixed
+
+- Fast Taskbar: Windows' own taskbar could be seen for a moment after a click on the arrow.
+
 ## [2.10.0] - 2027-01-01
 
 ### Changed
