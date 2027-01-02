@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use half::slice::HalfFloatSliceExt;
 use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
 use image::metadata::Orientation;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
@@ -26,6 +27,59 @@ const RAW: &[&str] = &["dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "
 
 const MAX_BYTES: u64 = 4 << 30;
 
+impl Pixels {
+    /// As large as the largest screen (`room`) needs it, turned or not, if that is half or less: a photo has many times
+    /// the pixels of a screen. Whole squares of pixels become one, so nothing gets blurred on the way.
+    pub fn shrunk(self, room: (u32, u32)) -> Self {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let fit = |w: usize, h: usize| (room.0 as f32 / w as f32).min(room.1 as f32 / h as f32);
+        let by = (1.0 / fit(w, h).max(fit(h, w))).min(128.0) as usize; // no room at all would be endless
+        let pixel = if self.wide { 8 } else { 4 };
+        if room.0 == 0 || room.1 == 0 || by < 2 || self.rgba.len() < w * h * pixel {
+            return self;
+        }
+        let (width, height) = (w.div_ceil(by), h.div_ceil(by));
+        let mut rgba = vec![0u8; width * height * pixel];
+        let rows = rgba.par_chunks_mut(width * pixel).zip(self.rgba[..w * h * pixel].par_chunks(w * pixel * by));
+        if self.wide {
+            let halves = || (vec![half::f16::ZERO; w * 4], vec![0f32; w * 4], vec![0f32; w * 4]);
+            rows.for_each_init(halves, |(halves, line, sum), (out, rows)| {
+                sum.fill(0.0);
+                for row in rows.chunks(w * 8) {
+                    halves.iter_mut().zip(row.as_chunks::<2>().0).for_each(|(h, b)| *h = half::f16::from_le_bytes(*b));
+                    halves.convert_to_f32_slice(line);
+                    sum.iter_mut().zip(line.iter()).for_each(|(s, v)| *s += v);
+                }
+                for (out, square) in out.as_chunks_mut::<8>().0.iter_mut().zip(sum.chunks(by * 4)) {
+                    let count = (square.len() / 4 * (rows.len() / (w * 8))) as f32;
+                    for c in 0..4 {
+                        let light: f32 = square.iter().skip(c).step_by(4).sum();
+                        out[c * 2..][..2].copy_from_slice(&half::f16::from_f32(light / count).to_le_bytes());
+                    }
+                }
+            });
+        } else {
+            // a core does a thousand rows in a few milliseconds: waking all of them for less costs more than it saves
+            rows.with_min_len(1000).for_each_init(
+                || vec![0u16; w * 4],
+                |sum, (out, rows)| {
+                    sum.fill(0);
+                    rows.chunks(w * 4).for_each(|row| add(sum, row));
+                    let (out, rows) = (out.as_chunks_mut::<4>().0, rows.len() / (w * 4));
+                    // the usual ones as loops of a fixed length, which the compiler makes several times as fast
+                    match by {
+                        2 => middle_of::<2>(sum, out, rows),
+                        3 => middle_of::<3>(sum, out, rows),
+                        4 => middle_of::<4>(sum, out, rows),
+                        _ => middle(sum.chunks(by * 4), out, rows),
+                    }
+                },
+            );
+        }
+        Pixels { width: width as u32, height: height as u32, rgba, ..self }
+    }
+}
+
 pub struct Pixels {
     pub width: u32,
     pub height: u32,
@@ -33,6 +87,43 @@ pub struct Pixels {
     pub rgba: Vec<u8>,
     pub wide: bool,
     pub transparent: bool,
+}
+
+/// Adds a row to others: 128 of them fit. On its own, so that the compiler knows that the two are apart.
+#[inline(never)]
+fn add(sum: &mut [u16], row: &[u8]) {
+    sum.iter_mut().zip(row).for_each(|(s, v)| *s += *v as u16);
+}
+
+/// One pixel of the middle of each square. `sums`: the squares' pixels, added up over this many rows.
+#[inline(always)]
+fn middle<'a>(sums: impl Iterator<Item = &'a [u16]>, out: &mut [[u8; 4]], rows: usize) {
+    for (out, square) in out.iter_mut().zip(sums) {
+        let part = 1.0 / (square.len() / 4 * rows) as f32;
+        let all = square.as_chunks::<4>().0.iter().fold([0u32; 4], |mut all, p| {
+            (0..4).for_each(|c| all[c] += p[c] as u32);
+            all
+        });
+        *out = all.map(|v| (v as f32 * part + 0.5) as u8);
+    }
+}
+
+/// The same for the usual squares, of a width the compiler knows and up to 4 x 4: in 16 bits, which processors do for
+/// several pixels at once.
+#[inline(never)]
+fn middle_of<const N: usize>(sum: &[u16], out: &mut [[u8; 4]], rows: usize) {
+    let (whole, last) = sum.as_chunks::<4>().0.as_chunks::<N>();
+    let (last, count) = (last.as_flattened(), whole.len());
+    let pixels = (N * rows) as u32;
+    let (half, part) = ((pixels / 2) as u16, (1u32 << 16).div_ceil(pixels) as u16);
+    for (out, square) in out.iter_mut().zip(whole) {
+        let mut all = [half; 4];
+        for p in square {
+            (0..4).for_each(|c| all[c] += p[c]);
+        }
+        *out = all.map(|v| ((v as u32 * part as u32) >> 16) as u8);
+    }
+    middle((!last.is_empty()).then_some(last).into_iter(), &mut out[count..], rows);
 }
 
 /// How to turn the stored pixels: mirror left-right first, then this many clockwise quarter turns.
@@ -651,6 +742,37 @@ mod tests {
         close(pixel(&d, 8, 8), [200, 0, 0, 255], ext);
         close(pixel(&d, 56, 8), [0, 0, 200, 255], ext);
         close(pixel(&d, 30, 44), [0, 200, 0, 255], ext);
+    }
+
+    #[test]
+    fn shrinks_to_the_screen() {
+        let picture = |w: u32, h: u32| Pixels {
+            width: w,
+            height: h,
+            rgba: (0..w * h).flat_map(|i| [if i % w < 4 { 200 } else { 100 }, (i / w) as u8, 0, 255]).collect(),
+            wide: false,
+            transparent: false,
+        };
+        let size = |p: &Pixels| (p.width, p.height, p.rgba.len());
+        // a screen of 20 x 10: half the size still fills it, and it is the same for a picture on its side
+        let small = picture(41, 21).shrunk((20, 10));
+        assert_eq!(size(&small), (21, 11, 21 * 11 * 4));
+        assert_eq!(size(&picture(21, 41).shrunk((20, 10))), (11, 21, 11 * 21 * 4));
+        // four pixels become one; at the edge it is what is left
+        let at = |x: usize, y: usize| &small.rgba[(y * 21 + x) * 4..][..4];
+        assert_eq!(
+            (at(0, 0), at(2, 0), at(20, 10)),
+            (&[200, 1, 0, 255][..], &[100, 1, 0, 255][..], &[100, 20, 0, 255][..])
+        );
+        // not worth it, and no screen
+        assert_eq!(size(&picture(30, 15).shrunk((20, 10))), (30, 15, 30 * 15 * 4));
+        assert_eq!(size(&picture(30, 15).shrunk((0, 0))), (30, 15, 30 * 15 * 4));
+        // light
+        let row = |y: usize, line: &mut [[f32; 4]]| line.fill([if y < 2 { 2.0 } else { 0.5 }, 0.5, 0.25, 1.0]);
+        let light = hdr::develop(8, 4, Screen { headroom: 4.0, white: 1.0 }, row).shrunk((4, 2));
+        assert_eq!((size(&light), light.wide), ((4, 2, 4 * 2 * 8), true));
+        let value = |i: usize| half::f16::from_le_bytes([light.rgba[i * 2], light.rgba[i * 2 + 1]]).to_f32();
+        assert!((value(0) - 2.0).abs() < 0.02 && (value(16) - 0.5).abs() < 0.02 && value(3) == 1.0);
     }
 
     #[test]

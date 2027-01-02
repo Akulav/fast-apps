@@ -4,6 +4,16 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.14.1] - 2027-01-02
+
+### Changed
+
+- **Fast Photo Viewer takes far less memory:** about 70 MB instead of 200 MB or more with a photo open, and about a third of the graphics memory. Photos are kept as large as your screen needs them, and with every pixel as soon as you zoom in. Opening and browsing are as fast as before.
+
+### Fixed
+
+- Fast Photo Viewer: going through pictures while the window was minimized could take gigabytes of memory, which stayed taken.
+
 ## [2.14.0] - 2027-01-02
 
 ### Added

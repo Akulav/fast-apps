@@ -46,7 +46,7 @@ use shell::Preferences;
 
 const NAME: &str = "Fast Photo Viewer";
 /// Graphics memory for the picture and its neighbours.
-const CACHE_BYTES: u64 = 1 << 30;
+const CACHE_BYTES: u64 = 1 << 28;
 const MAX_ZOOM: f32 = 64.0;
 
 const TIMER_FRAME: usize = 1;
@@ -177,6 +177,8 @@ struct App {
     /// 1 when going forward, -1 backward: which neighbour to decode first.
     direction: isize,
     cache: Vec<(PathBuf, Rc<Result<Picture, String>>)>,
+    /// Could not be read a second time, for every pixel of it: it stays as it is.
+    blurred: Option<PathBuf>,
     shown: Option<Shown>,
     player: Option<Player>,
     /// The animation frame on screen.
@@ -299,7 +301,7 @@ impl App {
         let Some(current) = self.current().map(Path::to_path_buf) else {
             self.cache.clear();
             (self.shown, self.player, self.frame) = (None, None, None);
-            self.loader.want(Vec::new());
+            self.loader.want(Vec::new(), Vec::new());
             if self.starts() {
                 self.load_icon();
             }
@@ -315,6 +317,7 @@ impl App {
         let mut keep: Vec<PathBuf> = Vec::new();
         let mut wanted = Vec::new();
         let mut bytes = 0;
+        let mut waiting = false;
         for offset in [0, 1, -1, 2, -2] {
             let index = (self.index as isize + offset * self.direction).rem_euclid(self.files.len() as isize);
             let path = &self.files[index as usize].path;
@@ -325,21 +328,24 @@ impl App {
             match cached(&self.cache, path).as_deref() {
                 Some(Ok(picture)) => bytes += picture.texture.bytes(),
                 Some(Err(_)) => {}
+                None if waiting => {}
                 None => {
                     wanted.push(path.clone());
-                    if offset == 0 {
-                        break; // the picture asked for gets the whole processor
-                    }
+                    waiting = offset == 0; // the picture asked for gets the whole processor
                 }
             }
             if bytes > CACHE_BYTES {
                 break;
             }
         }
-        if keep.len() > 1 || wanted.is_empty() {
-            self.cache.retain(|c| keep.contains(&c.0));
+        let before = self.cache.len();
+        self.cache.retain(|c| keep.contains(&c.0));
+        if self.cache.len() < before
+            && let Some(device) = self.loader.device.get()
+        {
+            device.flush();
         }
-        self.loader.want(wanted);
+        self.loader.want(wanted, keep);
         self.update();
     }
 
@@ -368,6 +374,11 @@ impl App {
         match message {
             Message::Loaded { path, result } => {
                 self.loader.collected(&path);
+                let kept = self.cache.iter().any(|c| c.0 == path && c.1.is_ok());
+                if kept && result.is_err() {
+                    self.blurred = Some(path);
+                    return;
+                }
                 self.cache.retain(|c| c.0 != path);
                 self.cache.push((path, Rc::new(result)));
                 self.refresh();
@@ -385,6 +396,7 @@ impl App {
                 }
                 // files saved again since the last listing, and those that could not be read, get another try
                 let old = std::mem::take(&mut self.files);
+                self.blurred = None;
                 self.cache.retain(|(path, picture)| {
                     let modified = |list: &[Entry]| list.iter().find(|e| e.path == *path).and_then(|e| e.modified);
                     let (before, now) = (modified(&old), modified(&files));
@@ -597,8 +609,20 @@ impl App {
         (self.canvas.width / 2.0, self.canvas.height / 2.0)
     }
 
+    /// Zoomed in further than the texture goes: the file is read again for every pixel. Until then it is a little soft.
+    fn sharpen(&self) {
+        let needed = self.shown.as_ref().filter(|s| {
+            let soft = |p: &Picture| !p.full && p.size.0 * self.scale() > p.texture.width as f32 * 1.001;
+            self.current() == Some(&s.path)
+                && self.blurred.as_ref() != Some(&s.path)
+                && s.picture.as_ref().as_ref().is_ok_and(soft)
+        });
+        self.loader.want_full(needed.map(|s| s.path.as_path()));
+    }
+
     /// Redraws and writes the title.
     fn update(&self) {
+        self.sharpen();
         let mut title = String::new();
         if let Some(path) = self.current() {
             title += &path.file_name().unwrap_or_default().to_string_lossy();
@@ -1571,7 +1595,8 @@ fn start() -> windows::core::Result<()> {
     if let Some(path) = &path
         && !path.is_dir()
     {
-        loader.want(vec![std::path::absolute(path).unwrap_or(path.clone())]);
+        let first = vec![std::path::absolute(path).unwrap_or(path.clone())];
+        loader.want(first.clone(), first);
     }
     let theme = Theme::current();
     let graphics = std::thread::spawn(Device::new);
@@ -1602,6 +1627,7 @@ fn start() -> windows::core::Result<()> {
         index: 0,
         direction: 1,
         cache: Vec::new(),
+        blurred: None,
         shown: None,
         player: None,
         frame: None,

@@ -94,6 +94,14 @@ impl Device {
         self.hdr.load(Ordering::Relaxed) && before.is_some_and(|b| b != now)
     }
 
+    /// Lets go of what was dropped. Direct3D does that only when something is drawn, and nothing is while the window is
+    /// minimized: gigabytes came together there. Only from the window's thread.
+    pub fn flush(&self) {
+        if let Ok(context) = unsafe { self.d3d.GetImmediateContext() } {
+            unsafe { context.Flush() };
+        }
+    }
+
     pub fn upload(&self, pixels: &Pixels) -> Result<Texture> {
         let (width, height) = (pixels.width, pixels.height);
         let pixel = if pixels.wide { 8 } else { 4 };

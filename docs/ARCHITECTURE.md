@@ -484,7 +484,10 @@ Decoding comes first because it takes longest and needs neither the window nor t
 ### Browsing
 
 - The current picture gets the whole processor. Once it is there, the next, previous and two more neighbours are decoded.
-- Pixels live only in graphics memory. The neighbours are dropped as you move on, and fewer are kept when they pass 1 GB.
+- Pixels live only in graphics memory. The neighbours are dropped as you move on, and fewer are kept when they pass 256 MB. What was decoded for a picture nobody is near any more never gets there.
+- **As large as a screen needs it** (`Pixels::shrunk`): a photo has many times the pixels of a screen, and the graphics driver keeps what it was sent in main memory as well. So whole squares of pixels become one, as long as the picture still fills the largest screen. Whoever zooms in further gets every pixel (`App::sharpen`): the file is read again, and until then, mostly less than a tenth of a second, it is a little soft. Saving and copying read the file themselves.
+- Direct3D lets go of a texture only when something is drawn. A minimized window draws nothing, so `Device::flush` says it each time pictures are dropped.
+- Three files are decoded at once. A fourth is no faster with an arrow key held down, and each takes the memory of a whole picture.
 - Until the new picture is ready the old one stays: no flicker, no empty window.
 - Coming back to the window lists the folder again, so new, changed and deleted files show up.
 - Animations are decoded a few frames ahead while they play, so a long one takes no more memory than a short one.

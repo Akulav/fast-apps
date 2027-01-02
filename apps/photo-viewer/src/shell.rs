@@ -3,16 +3,30 @@
 use std::path::Path;
 
 use fast_common::{registry, settings, shell};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Ole::{CF_DIB, CF_HDROP};
 use windows::Win32::UI::Shell::*;
-use windows::core::{HSTRING, Result};
+use windows::core::{BOOL, HSTRING, Result};
 
 use crate::decode::{Decoded, EXTENSIONS, Turn};
 
 /// The name of our file type in the registry, the same as in the setup script.
 const PROG_ID: &str = "Akulav.FastPhotoViewer";
+
+/// Width and height that no screen has more of: what a picture needs at most to fill one.
+pub fn largest_screen() -> (u32, u32) {
+    unsafe extern "system" fn note(_: HMONITOR, _: HDC, area: *mut RECT, largest: LPARAM) -> BOOL {
+        let (area, largest) = unsafe { (&*area, &mut *(largest.0 as *mut (u32, u32))) };
+        largest.0 = largest.0.max((area.right - area.left) as u32);
+        largest.1 = largest.1.max((area.bottom - area.top) as u32);
+        true.into()
+    }
+    let mut largest = (0, 0);
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(note), LPARAM(&raw mut largest as isize)) };
+    largest
+}
 
 /// The picture types that open in another app, or where Windows still asks.
 pub fn not_default() -> Vec<&'static str> {

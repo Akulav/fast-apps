@@ -20,7 +20,10 @@ pub const WM_WAKE: u32 = WM_APP;
 /// A picture ready to draw.
 pub struct Picture {
     pub texture: Texture,
+    /// At 100%. The texture can be smaller, see `full`.
     pub size: (f32, f32),
+    /// With every pixel of the file. Otherwise as large as a screen needs it, which takes a fraction of the memory.
+    pub full: bool,
     pub turn: Turn,
     pub animated: bool,
     pub hdr: bool,
@@ -62,6 +65,10 @@ pub enum Message {
 #[derive(Default)]
 struct Queue {
     wanted: Vec<PathBuf>,
+    /// What is of use at all: the current picture and those next to it.
+    near: Vec<PathBuf>,
+    /// Zoomed in: every pixel of this one is needed, before anything else.
+    full: Option<PathBuf>,
     /// Being decoded, or decoded and not yet collected by the window.
     busy: Vec<PathBuf>,
 }
@@ -76,13 +83,16 @@ pub struct Loader {
 impl Loader {
     pub fn new(send: Sender<Message>, device: Arc<OnceLock<Device>>) -> Self {
         let loader = Loader { queue: Default::default(), device, window: Default::default(), send };
-        // decoders use more threads themselves; a few files at once keep up with a held arrow key
-        for _ in 0..4 {
+        // decoders use more threads themselves; three files at once keep up with a held arrow key, and each more takes
+        // the memory of a whole picture
+        for _ in 0..3 {
             let (queue, device, post) = (loader.queue.clone(), loader.device.clone(), loader.poster());
             std::thread::spawn(move || {
                 loop {
-                    let path = next(&queue);
-                    post(load(path, &device));
+                    let (path, full) = next(&queue);
+                    if let Some(loaded) = load(path, full, &device, &queue.0) {
+                        post(loaded);
+                    }
                 }
             });
         }
@@ -109,11 +119,22 @@ impl Loader {
         }
     }
 
-    /// Replaces what should be decoded next, most urgent first.
-    pub fn want(&self, paths: Vec<PathBuf>) {
+    /// Replaces what should be decoded next, most urgent first. What is not `near` any more is dropped.
+    pub fn want(&self, paths: Vec<PathBuf>, near: Vec<PathBuf>) {
         let (queue, ready) = &*self.queue;
-        queue.lock().unwrap().wanted = paths;
+        let mut queue = queue.lock().unwrap();
+        (queue.wanted, queue.near) = (paths, near);
         ready.notify_all();
+    }
+
+    /// The picture that is needed with every pixel, if any.
+    pub fn want_full(&self, path: Option<&Path>) {
+        let (queue, ready) = &*self.queue;
+        let mut queue = queue.lock().unwrap();
+        if queue.full.as_deref() != path {
+            queue.full = path.map(Path::to_path_buf);
+            ready.notify_all();
+        }
     }
 
     /// The window has taken this result; the file may be decoded again.
@@ -148,28 +169,58 @@ impl Loader {
     }
 }
 
-fn next(queue: &(Mutex<Queue>, Condvar)) -> PathBuf {
+/// The next file to decode, and if every pixel of it is needed.
+fn next(queue: &(Mutex<Queue>, Condvar)) -> (PathBuf, bool) {
     let (queue, ready) = queue;
     let mut queue = queue.lock().unwrap();
     loop {
-        let Queue { wanted, busy } = &mut *queue;
+        let Queue { wanted, full, busy, .. } = &mut *queue;
+        if let Some(path) = full.take_if(|p| !busy.contains(p)) {
+            busy.push(path.clone());
+            return (path, true);
+        }
         if let Some(i) = wanted.iter().position(|p| !busy.contains(p)) {
             let path = wanted.remove(i);
             busy.push(path.clone());
-            return path;
+            return (path, false);
         }
         queue = ready.wait(queue).unwrap();
     }
 }
 
-fn load(path: PathBuf, device: &OnceLock<Device>) -> Message {
+/// `None` if the user has gone on meanwhile.
+fn load(path: PathBuf, full: bool, device: &OnceLock<Device>, queue: &Mutex<Queue>) -> Option<Message> {
     let start = Instant::now();
-    let result = decode::decode_file(&path, &|| device.wait().screen()).and_then(|d| {
+    let mut smaller = false;
+    let decoded = decode::decode_file(&path, &|| device.wait().screen()).map(|mut d| {
+        // what was drawn for the screen, and what plays, has its size already
+        if !full && !d.animated && d.size == (d.pixels.width as f32, d.pixels.height as f32) {
+            d.pixels = d.pixels.shrunk(shell::largest_screen());
+            smaller = d.size.0 != d.pixels.width as f32;
+        }
+        d
+    });
+    {
+        let mut queue = queue.lock().unwrap();
+        if !queue.near.contains(&path) {
+            queue.busy.retain(|p| *p != path);
+            return None;
+        }
+    }
+    let result = decoded.and_then(|d| {
         let decode_time = start.elapsed();
         let texture = device.wait().upload(&d.pixels).map_err(|_| "The picture does not fit in graphics memory.")?;
-        Ok(Picture { texture, size: d.size, turn: d.turn, animated: d.animated, hdr: d.hdr, decode_time })
+        Ok(Picture {
+            texture,
+            size: d.size,
+            full: !smaller,
+            turn: d.turn,
+            animated: d.animated,
+            hdr: d.hdr,
+            decode_time,
+        })
     });
-    Message::Loaded { path, result }
+    Some(Message::Loaded { path, result })
 }
 
 fn list(folder: &Path) -> Vec<Entry> {

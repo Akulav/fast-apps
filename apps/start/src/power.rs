@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn commands() {
-        assert!(runs("cmd") && runs("notepad.exe") && runs("C:\\Windows"));
+        assert!(runs("cmd") && runs("explorer.exe") && runs("C:\\Windows"));
         assert!(!runs("no such program") && !runs("C:\\no such folder") && !runs("a"));
     }
 
