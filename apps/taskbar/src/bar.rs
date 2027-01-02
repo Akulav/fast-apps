@@ -1,6 +1,6 @@
 //! The bar itself: Start, the apps, and on the right what one wants to know at a glance.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::process::Command as Run;
 use std::sync::Arc;
@@ -91,8 +91,6 @@ pub enum Do {
     Open(String, bool),
     Pin(Arc<Program>),
     Unpin(String),
-    /// From one place to another.
-    Move(usize, usize),
     Close(Vec<isize>),
     /// The program is ended without being asked.
     End(Vec<isize>, String),
@@ -177,6 +175,8 @@ struct Bar {
     /// Is an icon behind the arrow? There is no arrow otherwise.
     behind: bool,
     usage: Option<Usage>,
+    /// What it was before, for the graphs.
+    past: VecDeque<Usage>,
     /// An icon is held over the bar here.
     coming: Option<f32>,
     /// Where those icons end on the right.
@@ -316,6 +316,7 @@ impl Bar {
             running: HashSet::new(),
             behind: false,
             usage: None,
+            past: VecDeque::new(),
             coming: None,
             beside_end: 0.0,
             small: HashMap::new(),
@@ -499,7 +500,17 @@ impl Bar {
                 (self.beside, self.behind) = (beside, behind);
             }
             Message::Usage(usage) => {
-                if usage == self.usage {
+                match usage {
+                    Some(usage) => {
+                        self.past.push_back(usage);
+                        if self.past.len() > usage::PAST {
+                            self.past.pop_front();
+                        }
+                    }
+                    None => self.past.clear(),
+                }
+                // a graph moves on even when nothing changed
+                if usage == self.usage && (usage.is_none() || settings::TASKBAR_USAGE_LOOK.value() != 2) {
                     return;
                 }
                 self.usage = usage;
@@ -665,7 +676,6 @@ impl Bar {
                 pins.retain(|p| p.place != place);
                 self.change_pins(move || pins::save(&pins));
             }
-            Do::Move(from, to) => self.move_app(from, to),
             Do::Close(windows) => {
                 for window in windows {
                     let _ = unsafe { PostMessageW(Some(hwnd(window)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
@@ -757,9 +767,6 @@ impl Bar {
             items.push(administrator.symbol("\u{EA18}").when(!place.is_empty()));
         }
         items.push(Item::line());
-        let last = self.shown.len() - 1;
-        items.push(Item::new("Move left", Do::Move(at, at.saturating_sub(1))).symbol("\u{E76B}").when(at > 0));
-        items.push(Item::new("Move right", Do::Move(at, at + 1)).symbol("\u{E76C}").when(at < last));
         match &app.pin {
             Some(pin) => items.push(Item::new("Unpin", Do::Unpin(pin.place.clone())).symbol("\u{E77A}")),
             None => {
@@ -988,19 +995,74 @@ impl Bar {
         Ok(right)
     }
 
-    /// Small and pale: there to be looked at, not to be seen.
+    /// Small: there to be looked at, not to be seen. Only what is nearly full is red.
     fn usage_cells(&mut self, c: &Canvas, right: f32, usage: Usage) -> Result<f32> {
-        const CELL: f32 = 34.0;
         let (d, t) = (c.dpi, c.theme);
         let cells = usage.cells();
-        let (area, next) = self.item(c, right - 4.0 * d, cells.len() as f32 * CELL + 6.0, Hit::Usage);
-        let middle = (area.top + area.bottom) / 2.0;
-        for (at, (name, part)) in cells.into_iter().enumerate() {
-            let left = area.left + (3.0 + at as f32 * CELL) * d;
-            let line = |top: f32, high: f32| rect(left, middle + top * d, left + CELL * d, middle + (top + high) * d);
-            let ink = if part >= 90 { t.bad } else { t.dim };
-            c.line_in(name, line(-14.0, 12.0), 8.5, false, Align::Centre, t.dim)?;
-            c.line_in(&format!("{part}%"), line(-3.0, 16.0), 11.0, false, Align::Centre, ink)?;
+        let count = cells.len() as f32;
+        let look = settings::TASKBAR_USAGE_LOOK.value();
+        let width = match look {
+            1 => 104.0,
+            2 => count * 50.0 + 6.0,
+            _ => count * 36.0 + 6.0,
+        };
+        let (area, next) = self.item(c, right - 4.0 * d, width, Hit::Usage);
+        let middle = ((area.top + area.bottom) / 2.0).round();
+        // a box, by how far it is from the left and from the middle
+        let place = |x: f32, y: f32, wide: f32, high: f32| {
+            let (left, top) = (area.left + x * d, middle + y * d);
+            rect(left, top, left + wide * d, top + high * d)
+        };
+        for (at, cell) in cells.iter().enumerate() {
+            let (line, part) = (at as f32, cell.part as f32 / 100.0);
+            let full = cell.part >= 90;
+            let ink = if full {
+                t.bad
+            } else if t.dark {
+                cell.inks.0
+            } else {
+                cell.inks.1
+            };
+            let words = if full { t.bad } else { t.text };
+            match look {
+                1 => {
+                    let high = 12.0;
+                    let top = (line - count / 2.0) * high;
+                    let (from, long) = (36.0, 36.0);
+                    c.line_in(cell.name, place(8.0, top, 28.0, high), 9.0, false, Align::Left, t.dim)?;
+                    c.round_box(place(from, top + 4.0, long, 4.0), 2.0, t.text, 0.14);
+                    // at least its round end, or a little would look like nothing
+                    let filled = if cell.part == 0 { 0.0 } else { (long * part).max(4.0) };
+                    c.round_box(place(from, top + 4.0, filled, 4.0), 2.0, ink, 1.0);
+                    let number = place(from + long, top, 24.0, high);
+                    c.line_in(&format!("{}", cell.part), number, 9.5, full, Align::Right, words)?;
+                }
+                2 => {
+                    let left = 3.0 + line * 50.0;
+                    let frame = place(left + 2.0, -17.0, 46.0, 34.0);
+                    c.round_box(frame, 5.0, t.text, 0.06);
+                    let past: Vec<u32> = self.past.iter().filter_map(|u| Some(u.cells().get(at)?.part)).collect();
+                    let first = usage::PAST - past.len().min(usage::PAST);
+                    let along = |i: usize| (first + i) as f32 / (usage::PAST - 1) as f32;
+                    let line: Vec<(f32, f32)> =
+                        past.iter().enumerate().map(|(i, v)| (along(i), *v as f32 / 100.0)).collect();
+                    c.graph(place(left + 3.0, 0.0, 44.0, 16.0), &line, ink, 1.25, 0.4)?;
+                    c.line_in(cell.name, place(left + 6.0, -16.0, 24.0, 14.0), 8.5, false, Align::Left, t.dim)?;
+                    let number = place(left + 20.0, -16.0, 24.0, 14.0);
+                    c.line_in(&format!("{}", cell.part), number, 10.0, true, Align::Right, words)?;
+                }
+                _ => {
+                    let left = 3.0 + line * 36.0;
+                    let (ring, radius) = ((area.left + (left + 18.0) * d, middle - 5.0 * d), 12.5 * d);
+                    c.arc(ring, radius, 1.0, 2.75, t.text, 0.13)?;
+                    if cell.part > 0 {
+                        c.arc(ring, radius, part, 2.75, ink, 1.0)?;
+                    }
+                    let number = place(left, -13.0, 36.0, 16.0);
+                    c.line_in(&format!("{}", cell.part), number, 10.0, true, Align::Centre, words)?;
+                    c.line_in(cell.name, place(left, 9.0, 36.0, 10.0), 7.5, false, Align::Centre, t.dim)?;
+                }
+            }
         }
         Ok(next)
     }

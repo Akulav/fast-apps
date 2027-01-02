@@ -6,7 +6,7 @@ use windows::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, Regi
 use windows::core::w;
 
 use crate::apps::{self, App};
-use crate::registry;
+use crate::{registry, window};
 
 pub struct Setting {
     key: &'static str,
@@ -20,8 +20,16 @@ pub struct Setting {
 
 impl Setting {
     pub fn value(&self) -> u32 {
-        let now = registry::read_number(self.key, self.name);
+        let now = self.for_a_test().or_else(|| registry::read_number(self.key, self.name));
         now.filter(|n| self.choices.is_empty() || self.choices.iter().any(|c| c.1 == *n)).unwrap_or(self.default)
+    }
+
+    /// A window that is only looked at (`window::aside`) can be given other settings than the user's:
+    /// `FAST_APPS_SETTINGS=Usage=1,UsageLook=2`.
+    fn for_a_test(&self) -> Option<u32> {
+        window::aside()?;
+        let all = std::env::var("FAST_APPS_SETTINGS").ok()?;
+        all.split(',').find_map(|one| one.split_once('=').filter(|o| o.0 == self.name)?.1.parse().ok())
     }
 
     pub fn on(&self) -> bool {
@@ -206,8 +214,18 @@ pub const TASKBAR_USAGE: Setting = switch(
     "Usage",
     false,
     "How busy the PC is",
-    "Small numbers on the right: processor, graphics card and memory. A click opens Fast Task Manager.",
+    "On the right: processor, graphics card and memory. A click opens Fast Task Manager.",
 );
+pub const TASKBAR_USAGE_LOOK: Setting = Setting {
+    choices: &[("Rings", 0), ("Bars", 1), ("Graphs", 2)],
+    ..switch(
+        TASKBAR,
+        "UsageLook",
+        false,
+        "How it shows that",
+        "A ring for each, bars one above the other, or what it was in the last minute.",
+    )
+};
 
 const NOTEPAD: &str = "Software\\Akulav\\Fast Notepad";
 pub const WRAP: Setting =
@@ -226,6 +244,15 @@ pub const KEEP: Setting = switch(
     "Closed without a question, and everything is there again the next time. Otherwise it asks.",
 );
 
+pub const SETTINGS_INSTEAD: Setting = switch(
+    "Software\\Akulav\\Fast Settings",
+    "Instead",
+    false,
+    "Use it in place of Windows’ settings",
+    "Win+I, the entries of the desktop’s menu and Fast Start open Fast Settings. Pages that are only in Windows still open \
+     there. Nothing is removed: turn this off and everything is as before.",
+);
+
 /// The apps that have settings of this kind, each with a short name for its tab.
 pub const ALL: &[(App, &str, &[Setting])] = &[
     (apps::FILES, "Files", &[VIEW, HIDDEN, FOLDER_SIZES, PREVIEW, REOPEN, DIALOGS]),
@@ -237,8 +264,18 @@ pub const ALL: &[(App, &str, &[Setting])] = &[
     (
         apps::TASKBAR,
         "Taskbar",
-        &[TASKBAR_ON, TASKBAR_PLACE, TASKBAR_SCREENS, TASKBAR_APART, TASKBAR_NAMES, TASKBAR_SECONDS, TASKBAR_USAGE],
+        &[
+            TASKBAR_ON,
+            TASKBAR_PLACE,
+            TASKBAR_SCREENS,
+            TASKBAR_APART,
+            TASKBAR_NAMES,
+            TASKBAR_SECONDS,
+            TASKBAR_USAGE,
+            TASKBAR_USAGE_LOOK,
+        ],
     ),
+    (apps::SETTINGS, "Settings", &[SETTINGS_INSTEAD]),
 ];
 
 #[cfg(test)]

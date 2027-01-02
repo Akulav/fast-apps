@@ -19,6 +19,7 @@ pub const ROOTS: [(&str, &str, HKEY); 5] = [
     ("HKEY_USERS", "HKU", HKEY_USERS),
     ("HKEY_CURRENT_CONFIG", "HKCC", HKEY_CURRENT_CONFIG),
 ];
+pub const CLASSES: usize = 0;
 pub const USER: usize = 1;
 pub const MACHINE: usize = 2;
 /// More than this is not kept in memory: something as large isn't deleted by accident either.

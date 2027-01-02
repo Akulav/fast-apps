@@ -4,6 +4,27 @@ All notable changes to Fast Apps are documented here. Up to 1.2.0 it was Fast Ph
 
 ## [Unreleased]
 
+## [2.14.0] - 2027-01-02
+
+### Added
+
+- **Fast Settings in place of Windows' settings**, if you like: one switch, and `Win+I`, the two entries of the desktop's right-click menu and Fast Start open it. Pages that only Windows has still open there. Turn it off and everything is as before.
+- **Fast Debloat asks step by step:** do you print, do you use Wi-Fi, Bluetooth, a VPN, Xbox, Copilot? It asks only about what is there and still on. What you don't use is turned off, after a page that says all of what will happen, and all of it can be put back.
+- **It asks about the Fast Apps too:** Fast Notepad, Fast Photo Viewer and Fast Video Viewer become the default, and Windows' own ones are removed if you want that, the classic Notepad and Media Player included. Where Windows lets only you choose, its page opens.
+- **Installing winget** where it is missing, and **updating all programs** with it, in a window where you see what happens.
+- Fast Settings: about 75 more settings, where a second screen stands, the brightness of screens, and the volume of each program.
+- Fast Taskbar: how busy the PC is, as **rings, bars or graphs**, in the colours of Fast Task Manager.
+
+### Changed
+
+- **Fast Settings is tidier:** everything has its place on one of 13 pages and an icon of its own, the Control Panel and Windows' tools too. It opens one window, not several.
+- Fast Taskbar: no more "Move left" and "Move right" in the menu of an app. Drag it where you want it.
+
+### Fixed
+
+- **Fast Settings: the main screen could not be switched back.** It said that it was done while Windows kept the other one. Screens are changed in another way now, and for every setting it waits until Windows really has it, tries once more, and otherwise says that it didn't work. If Windows takes something back soon afterwards, it says that too.
+- Fast Settings notices when something is changed elsewhere, and shows it at once.
+
 ## [2.13.0] - 2027-01-01
 
 ### Added

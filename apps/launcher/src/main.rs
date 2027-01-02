@@ -14,7 +14,7 @@ use fast_common::page::{self, Page, Spot, TabItem};
 use fast_common::theme::Choice;
 use fast_common::update::{self, State};
 use fast_common::window::{self, App, Button, Cx, Event, Item, Key, Options, TITLE};
-use fast_common::{VERSION, apps, explorer, menu, service, settings, shell, text};
+use fast_common::{VERSION, apps, defaults, explorer, menu, service, settings, shell, text};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::core::Result;
 
@@ -254,7 +254,7 @@ impl Launcher {
                 if all[which].title == settings::DIALOGS.title {
                     app.start(["--dialogs-changed"]); // it stays in the background, too
                 }
-                if [apps::START.exe, apps::TASKBAR.exe].contains(&app.exe) {
+                if [apps::START.exe, apps::TASKBAR.exe, apps::SETTINGS.exe].contains(&app.exe) {
                     app.start(["--follow"]); // what stays in the background has no window that listens
                 }
             }
@@ -800,6 +800,12 @@ fn main() {
         }
         Some("--quit-tray") => return tray::quit(),
         Some("--remove") => return remove::from_command_line(&std::env::args().nth(2).unwrap_or_default()),
+        // called by the setup: files open with what opened them before, for one app or for all
+        Some("--give-defaults") => {
+            let which = std::env::args().nth(2);
+            let of = |app: &&apps::App| which.as_ref().is_none_or(|w| *w == app.name);
+            return [apps::PHOTOS, apps::VIDEOS, apps::NOTEPAD].iter().filter(of).for_each(defaults::give);
+        }
         Some("--updates") => Tab::Updates,
         Some("--search") => Tab::Search,
         _ => Tab::Apps,

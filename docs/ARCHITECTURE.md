@@ -129,7 +129,7 @@ System, Light or Dark, one choice for all apps (`Theme` in the registry). A chan
 
 In `HKEY_CURRENT_USER\Software\Akulav`, a key per app: `Fast Apps` (theme, updates), `Fast Photo Viewer`, `Fast Video Viewer`, `Fast Files`, `Fast Notepad`, `Fast Disk Space`, `Fast File Recovery`, `Fast Disk Eraser`, `Fast Task Manager`, `Fast Start`, `Fast Taskbar`, `Fast Debloat` (also what was there before each change), `Fast Registry`, `Fast Documents`, `Fast Settings`. The uninstaller removes them, and what is kept in `%LOCALAPPDATA%\Akulav`: Fast Notepad's list of tabs (texts that were never saved go to the recycle bin), what Fast Documents read, searches of Fast File Recovery, and copies of keys that Fast Debloat and Fast Registry deleted, and the names of Windows' settings. Two apps had other names until 2.8 (Fast System Info, Fast Leftovers): `apps::renamed` takes over what they kept, and the setup still calls their components `systeminfo` and `leftovers`, so that an update gives the new ones to whoever had the old.
 
-The simple ones stand in `settings.rs`, once: the app's own settings page and the launcher's show the same entry. A change made in the launcher is announced to all windows (`Event::Settings`); what has no window is started with `--follow`. The launcher needs no app to be open for it, and no app needs the launcher. This saves no memory, as a settings page isn't there before it is opened; it saves looking for it.
+The simple ones stand in `settings.rs`, once: the app's own settings page and the launcher's show the same entry. A change made in the launcher is announced to all windows (`Event::Settings`); what has no window is started with `--follow`. `FAST_APPS_SETTINGS=Usage=1,UsageLook=2` gives a window that is only looked at (`FAST_APPS_ASIDE`) other ones than the user has. The launcher needs no app to be open for it, and no app needs the launcher. This saves no memory, as a settings page isn't there before it is opened; it saves looking for it.
 
 ### Updates
 
@@ -149,7 +149,7 @@ The simple ones stand in `settings.rs`, once: the app's own settings page and th
 | `remove.rs` | Taking one app off the PC |
 
 - **The tray icon** is `fast-apps.exe --tray`, started with Windows if you like. It opens no graphics device, asks the service how it is only every few seconds, and takes 2 to 3 MB.
-- **Remove** closes the app, deletes its program, its shortcut, its settings and what it told Windows about itself, and notes in the setup's own list that it is not wanted, so that an update doesn't bring it back. Fast Files stops sharing folders and gives Explorer its place back first, and other programs their Open and Save windows; Fast Start ends; Fast Taskbar shows Windows' own again; Fast Search takes the service along. **Get** brings an app back.
+- **Remove** closes the app, deletes its program, its shortcut, its settings and what it told Windows about itself, and notes in the setup's own list that it is not wanted, so that an update doesn't bring it back. Fast Files stops sharing folders and gives Explorer its place back first, and other programs their Open and Save windows; Fast Settings gives `Win+I` back; Fast Start ends; Fast Taskbar shows Windows' own again; Fast Search takes the service along. **Get** brings an app back.
 
 ## Fast Files
 
@@ -319,6 +319,7 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 | --- | --- |
 | `own.rs` | Settings that are the same on every PC: a list, and how Windows is asked and told |
 | `live/` | Settings that depend on what this PC has: screens, sound, network, time, apps, the PC itself |
+| `instead.rs` | Taking the place of Windows' settings app, and giving it back |
 | `catalog.rs` | Where all the others are, and opening them |
 | `find.rs` | The search in all of it |
 | `smbios.rs` | The table in which the firmware describes the PC. No `unsafe` |
@@ -332,6 +333,9 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 - **A setting is opened where it is** (`page=…&target=…`), the way Windows' own search does it. That is not documented: if it fails, the window says so.
 - **What is changed here is never guessed.** The list reads from Windows whenever it is drawn, and after a change it is read again: if it is not as wanted, the window says so. Only documented functions and values that Windows' own settings write. What is for the whole PC goes through a second process (`--set`) that takes only names and values from the list.
 - **The live ones** (`live/mod.rs`) are made anew when the window comes to the front, each part on a thread of its own; all of them take about half a second. `set` finds the setting in a fresh list, takes only what that allows, changes it and looks again. For the whole PC a second process (`--live`) does the same with an administrator's rights. `set` also says what takes it back.
+- **One change after the other.** What is clicked waits in a queue (`System::changes`), and until Windows has it the line shows what is on its way. `live::holds` waits until the value is there *and* stays, because Windows sometimes takes one back a moment later. Answers to older questions are thrown away (`asked`).
+- **Screens go through one plan** (`Plan` in `screens.rs`, `SetDisplayConfig`): all of them at once, checked by Windows first and then kept in its own database. The older way, one screen after the other, could say that it worked and leave the main screen where it was.
+- **In Windows' place** (`instead.rs`, off at first): a small part that stays (`--keys`) hears `Win+I` like Fast Start hears the Windows key, and two commands of the desktop's menu are overridden for this user. Addresses such as `ms-settings:display` are translated to the pages here, and one that has nothing here goes on to Windows. The address itself (`HKCU\Software\Classes\ms-settings`) is never taken: programs that want an administrator's rights without asking do that, and security software is right to stop it.
 - **A picture that can't be seen** can't be changed back: size, speed and orientation are only tried (nothing is written down) until **Keep it** is pressed. 15 seconds, closing the window or a restart bring the old one back.
 - Three things in there are not documented, but what Windows' own windows use for years: the scale of a screen (`DisplayConfig` types -3 and -4), choosing what plays sound (`IPolicyConfig`), and the list of what apps may do (`ConsentStore`).
 - Services that protect the PC, or without which it doesn't start, are left out (`LEFT_ALONE` in `pc.rs`).
@@ -366,7 +370,7 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 | `own.rs` | Hiding Windows' own taskbars and showing them again |
 | `tray.rs`, `flyout.rs` | The icons of other programs next to the clock; the small window that shows them |
 | `panels.rs` | Brings Windows' own panels to the screen whose bar was clicked |
-| `usage.rs` | How busy the PC is, every two seconds while that is shown, and never otherwise |
+| `usage.rs` | How busy the PC is, for the rings, bars or graphs, every two seconds while that is shown, and never otherwise |
 | `kept.rs`, `drag.rs` | Icons the user dragged onto the bar; what hangs on the mouse meanwhile |
 | `end.rs` | Ending a program that hangs |
 | `pins.rs`, `status.rs`, `tip.rs` | Pinned apps; volume, network, battery, language; the names above the icons |
@@ -396,8 +400,15 @@ Pages in the window of Fast Files (`--network` and `--share <folder>` open it th
 | `whole.rs` | Microsoft Edge and OneDrive, removed with everything they leave |
 | `scan.rs` | Finds what uninstalled apps left. It only looks |
 | `clean.rs` | Takes away what was ticked there, and puts it back |
+| `wizard.rs` | The questions, step by step, and what follows from the answers |
+| `classic.rs` | The classic Notepad and Media Player: parts of Windows that can be removed and come back |
+| `winget.rs` | Getting winget and updating programs with it |
 | `main.rs` | The window |
 
+- **The wizard has no switches of its own.** Each question names some of `tweaks.rs`, and its answers go the same way as ticks in the list. It asks only about what the list says is there, still on and not in use. An open question changes nothing, and a test looks that every device is asked about.
+- **Defaults** (`crates/common/src/defaults.rs`): `UserChoice` is signed by Windows and never written. Only types that nothing opens are taken, which is the case once Windows' own app is gone; for the others its page opens. What was there is kept in `Before` in the app's key and comes back when the app is removed.
+- **The classic ones** go with Windows' own `Dism.exe`, in a process with an administrator's rights (`--classic`) that knows two names and nothing else. If it worked is read from the disk, not from what the tool says.
+- **winget has no network code here.** It runs in a console of its own, where the user answers what it asks. Where it is missing, App Installer is registered if it is on the PC, and otherwise fetched the way Microsoft describes.
 - **Written down first.** What was there before is saved (`Before` in the app's key) and read again before anything changes; if that fails, nothing changes. Turning something off twice keeps the first state.
 - **Putting back looks first.** What something else has changed meanwhile is not ours any more and stays.
 - **An administrator's process does only what the list has** (`--change`): names from `tweaks.rs`, numbers, and "was not there". A whole run asks for permission once. Everything for this user stays in the process without those rights, as an administrator's may belong to somebody else.

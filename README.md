@@ -220,6 +220,7 @@ SSDs and USB sticks decide themselves where they write, so an old copy can stay 
 
 - **Type what you want to change:** *dark mode*, *mouse speed*, *proxy*, *environment variables*. Around 1,400 settings are searched with every letter, in about a millisecond: those of Windows' settings app, of the old Control Panel, and of tools that neither of them mentions. A letter wrong is fine.
 - **What people change is changed right here**, whether Windows has it in its settings, in the old Control Panel or nowhere: screens, sound, network and DNS, the look, Explorer, mouse and keyboard, programs that start with Windows, notifications, what apps may see and hear, time and formats, larger text and colour filters, power, printers, environment variables and services. What is shown is always what Windows says at that moment.
+- **In place of Windows' settings**, if you like: one switch, off at first. `Win+I`, the entries of the desktop's menu and Fast Start open it then. Pages that are only in Windows still open there, and so does what other programs open.
 - **A screen that stays black** is no problem: a new resolution goes back after 15 seconds unless you say that you can see it.
 - **`Ctrl+Z`** takes back what you changed there.
 - **The others open exactly where they are** in Windows: accounts and passwords, updates, Defender, the firewall, default apps, and pairing new devices. Windows lets no other program change these safely.
@@ -251,11 +252,14 @@ Start, your pinned apps, the open windows, and on the right the network, the vol
 - **The arrow** shows the icons that other programs have next to the clock, and the name of the one under the mouse. A click or a right click on one does what it does in Windows' own taskbar. Drag one onto the bar and it stays there. With nothing behind it, there is no arrow. An icon goes when its app is closed, and comes back to its place with it.
 - **Your order:** drag the apps to where you want them. Windows of the same app share a button or have one each, as you like.
 - **Several screens:** a bar on each, and what you click opens on that screen. Choose if the bars show all apps or only those of their screen.
-- **How busy the PC is**, if you like: three small numbers for the processor, the graphics card and memory. A right click on the bar turns them on, a click on them opens Fast Task Manager.
+- **How busy the PC is**, if you like: rings, bars or graphs for the processor, the graphics card and memory. A right click on the bar turns them on, a click on them opens Fast Task Manager.
 - What it doesn't have: numbers and progress on the icons, previews of windows, and the lists of recent files behind them. It doesn't save memory either, as Explorer keeps its own taskbar loaded.
 
 ## Fast Debloat
 
+- **Step by step:** it asks what you do with the PC: print, use Bluetooth, play Xbox games, want tips and offers? What you don't use is turned off. It leaves out what is off already, and shows everything that will happen before it does.
+- **Fast Apps instead of Windows' own**, in the same way: make Fast Notepad, Fast Photo Viewer and Fast Video Viewer the default, and remove Windows' ones if you like. Windows lets only you choose what opens some kinds of files; its page opens for those. A program that starts `notepad.exe` by its full address no longer finds it once the classic Notepad is removed.
+- **Your programs:** installs winget, Microsoft's own tool for that, where it is missing, and updates everything with it.
 - **Windows:** about 90 things in nine groups: ads, what Windows sends and remembers, Copilot and AI, devices such as printers, the network, games, the desktop, speed, and what companies add. It looks at the PC first: without a printer it recommends turning off printing, and what is in use it says so. Each says in plain words what you lose, and what is off already is shown as such.
 - **Microsoft Edge and OneDrive, completely:** uninstalled, and then what they leave in folders and in the registry. With Edge go its bookmarks and passwords. Edge outside of Europe has to be told that it may go, which Microsoft does not support, and an update of Windows can bring it back. Your files in OneDrive stay where they are, and WebView2, which other apps show web pages with, stays too.
 - **Apps** from the store that you didn't ask for. One that was used in the last month is never recommended.

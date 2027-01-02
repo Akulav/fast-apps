@@ -260,6 +260,18 @@ fn take_away(full: &str) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Gives this user an app that Windows still has. False if it doesn't.
+pub fn register(family: &str) -> bool {
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let options = windows::Management::Deployment::DeploymentOptions::None;
+    let name = HSTRING::from(family);
+    PackageManager::new()
+        .and_then(|m| m.RegisterPackageByFamilyNameAndOptionalPackagesAsync(&name, None, options, None, None))
+        .and_then(|o| o.join())
+        .and_then(|r| r.ExtendedErrorCode())
+        .is_ok_and(|code| code.is_ok())
+}
+
 /// Brings one back: Windows often still has it, otherwise its page in the store is opened. True if it is here already.
 pub fn bring_back(family: &str) -> bool {
     if let Some(program) = crate::whole::Program::find(family) {
@@ -267,14 +279,7 @@ pub fn bring_back(family: &str) -> bool {
         forget(family);
         return false;
     }
-    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    let options = windows::Management::Deployment::DeploymentOptions::None;
-    let name = HSTRING::from(family);
-    let here = PackageManager::new()
-        .and_then(|m| m.RegisterPackageByFamilyNameAndOptionalPackagesAsync(&name, None, options, None, None))
-        .and_then(|o| o.join())
-        .and_then(|r| r.ExtendedErrorCode())
-        .is_ok_and(|code| code.is_ok());
+    let here = register(family);
     if !here {
         shell::open(&format!("ms-windows-store://pdp/?PFN={family}"));
     }

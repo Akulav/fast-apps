@@ -20,6 +20,9 @@ pub const DIALOGS: Resident =
 /// Fast Start's menu.
 pub const MENU: Resident =
     Resident { app: apps::START, argument: "--menu", class: "FastStartMenu", name: "Fast Start" };
+/// Hears Win+I for Fast Settings.
+pub const SETTINGS: Resident =
+    Resident { app: apps::SETTINGS, argument: "--keys", class: "FastSettingsKeys", name: "Fast Settings" };
 /// Fast Taskbar's bar.
 pub const TASKBAR: Resident =
     Resident { app: apps::TASKBAR, argument: "--bar", class: "FastTaskbarBar", name: "Fast Taskbar" };

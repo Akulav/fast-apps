@@ -75,7 +75,7 @@ enum Hit {
     Launcher,
 }
 
-const ALL: [settings::Setting; 7] = [
+const ALL: [settings::Setting; 8] = [
     settings::TASKBAR_ON,
     settings::TASKBAR_PLACE,
     settings::TASKBAR_SCREENS,
@@ -83,6 +83,7 @@ const ALL: [settings::Setting; 7] = [
     settings::TASKBAR_NAMES,
     settings::TASKBAR_SECONDS,
     settings::TASKBAR_USAGE,
+    settings::TASKBAR_USAGE_LOOK,
 ];
 
 struct Settings {

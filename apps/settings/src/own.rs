@@ -45,17 +45,33 @@ use How::{Code, Machine, Text, User};
 use Kind::{Pick, Switch};
 
 pub const LOOK: &str = "Look";
+const EFFECTS: &str = "Effects";
+const DESKTOP: &str = "Desktop";
 const TASKBAR: &str = "Windows’ taskbar";
-const EXPLORER: &str = "Explorer";
+const START: &str = "Windows’ Start menu";
+const WINDOWS: &str = "Windows on the screen";
+const DESKTOPS: &str = "Several desktops";
+const SCREENS: &str = "When a screen comes or goes";
+const SOUND: &str = "Sound";
+const FILES: &str = "Files and folders";
+const FOLDER: &str = "The window of a folder";
+const LAST: &str = "What was used last";
 const MOUSE: &str = "Mouse";
 const KEYBOARD: &str = "Keyboard";
-const WINDOWS: &str = "Windows on the screen";
-const POWER: &str = "Power";
-const GAMES: &str = "Games";
-const SYSTEM: &str = "System";
-const PRIVACY: &str = "Privacy";
+const WRITING: &str = "Writing and copying";
+const TELLS: &str = "What Windows remembers and tells";
+const ADS: &str = "Advertising and tips";
+const TIME: &str = "Date and time";
 const SEE: &str = "Easier to see";
 const HEAR: &str = "Easier to hear and to press";
+const POWER: &str = "Screen and sleep";
+const BUTTONS_LID: &str = "Buttons and lid";
+const SAVING: &str = "Saving power";
+const GAMES: &str = "Games";
+const SIGN: &str = "Starting and signing in";
+const STORAGE: &str = "Files and storage";
+const WRONG: &str = "When something goes wrong";
+const PRINTERS: &str = "Printers";
 
 const THEME: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
@@ -63,6 +79,16 @@ const RECENT: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer";
 const CONTENT: &str = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
 const OLD_MENU: &str = r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}";
 
+const ICONS: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel";
+const DESK: &str = r"Control Panel\Desktop";
+const SEARCH: &str = r"Software\Microsoft\Windows\CurrentVersion\SearchSettings";
+const BEGIN: &str = r"Software\Microsoft\Windows\CurrentVersion\Start";
+const INPUT: &str = r"Software\Microsoft\Input\Settings";
+const TABLET: &str = r"Software\Microsoft\TabletTip\1.7";
+const SENSE: &str = r"Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy";
+const CRASH: &str = r"SYSTEM\CurrentControlSet\Control\CrashControl";
+
+const PICTURE: &str = "for the next picture";
 const AGAIN: &str = "after signing in again";
 const NEW: &str = "in windows opened from now on";
 const ASKS: &str = "Windows asks for permission";
@@ -91,6 +117,18 @@ const SLEEP: GUID = GUID::from_u128(0x238c9fa8_0aad_41ed_83f4_97be242c8f20);
 const SLEEP_AFTER: GUID = GUID::from_u128(0x29f6c1db_86da_48c5_9fdb_f2b67b1f44da);
 const BUTTONS: GUID = GUID::from_u128(0x4f971e89_eebd_4455_a8de_9e59040e7347);
 const POWER_BUTTON: GUID = GUID::from_u128(0x7648efa3_dd9c_4e3e_b566_50f929386280);
+const SLEEP_BUTTON: GUID = GUID::from_u128(0x96996bc0_ad50_47ec_923b_6f41874dd9eb);
+const HIBERNATE_AFTER: GUID = GUID::from_u128(0x9d7815a6_7ee4_497e_8888_515a05f02364);
+const WAKE: GUID = GUID::from_u128(0xbd3b718a_0680_4d9d_8ab2_e1d2b4ac806d);
+const DISK: GUID = GUID::from_u128(0x0012ee47_9041_4b5d_9b77_535fba8b1442);
+const DISK_OFF: GUID = GUID::from_u128(0x6738e2c4_e8a5_4a42_b16a_e040e769756e);
+const USB: GUID = GUID::from_u128(0x2a737441_1930_4402_8d77_b2bebba308a3);
+const USB_REST: GUID = GUID::from_u128(0x48e6b7a6_50f5_4782_a5d4_53bb8f07e226);
+const PCIE: GUID = GUID::from_u128(0x501a4d13_42af_4429_9fd1_a8218c268e20);
+const PCIE_REST: GUID = GUID::from_u128(0xee12f906_d277_404b_b6da_e5fa1a576df5);
+const PROCESSOR: GUID = GUID::from_u128(0x54533251_82be_4824_96c1_47b60b740d00);
+const PROCESSOR_LEAST: GUID = GUID::from_u128(0x893dee8e_2bef_41e0_89c6_b55d0929964c);
+const PROCESSOR_MOST: GUID = GUID::from_u128(0xbc5038f7_23e0_4960_96da_33abaf5935ec);
 const LID: GUID = GUID::from_u128(0x5ca83367_6e45_459f_a27b_476b1d01c936);
 
 const fn own(
@@ -132,14 +170,6 @@ pub static ALL: &[Own] = &[
     ),
     own(
         LOOK,
-        "transparency",
-        "Transparency",
-        "transparent glass blur acrylic mica effects",
-        ON,
-        User(THEME, "EnableTransparency", 1),
-    ),
-    own(
-        LOOK,
         "accent-bar",
         "Accent colour on title bars",
         "color window borders",
@@ -148,6 +178,22 @@ pub static ALL: &[Own] = &[
     ),
     own(
         LOOK,
+        "accent-start",
+        "Accent colour on Start and the taskbar",
+        "color theme",
+        ON,
+        User(THEME, "ColorPrevalence", 0),
+    ),
+    own(
+        EFFECTS,
+        "transparency",
+        "Transparency",
+        "transparent glass blur acrylic mica effects",
+        ON,
+        User(THEME, "EnableTransparency", 1),
+    ),
+    own(
+        EFFECTS,
         "animations",
         "Animations",
         "effects motion animate controls",
@@ -155,7 +201,7 @@ pub static ALL: &[Own] = &[
         Code(|| spi(SPI_GETCLIENTAREAANIMATION), |v| spi_pointer(SPI_SETCLIENTAREAANIMATION, v)),
     ),
     own(
-        LOOK,
+        EFFECTS,
         "drag-full",
         "Show windows while moving them",
         "contents dragging outline performance",
@@ -163,12 +209,97 @@ pub static ALL: &[Own] = &[
         Code(|| spi(SPI_GETDRAGFULLWINDOWS), |v| spi_number(SPI_SETDRAGFULLWINDOWS, v)),
     ),
     own(
-        LOOK,
+        EFFECTS,
         "shadows",
         "Shadows under windows",
         "drop shadow effects performance",
         ON,
         Code(|| spi(SPI_GETDROPSHADOW), |v| spi_pointer(SPI_SETDROPSHADOW, v)),
+    ),
+    own(
+        EFFECTS,
+        "smooth-letters",
+        "Smooth edges of letters",
+        "cleartype font smoothing antialiasing",
+        ON,
+        Code(|| spi(SPI_GETFONTSMOOTHING), |v| spi_number(SPI_SETFONTSMOOTHING, v)),
+    ),
+    noted(
+        AGAIN,
+        own(
+            EFFECTS,
+            "taskbar-animations",
+            "Animations on the taskbar",
+            "effects motion",
+            ON,
+            User(ADVANCED, "TaskbarAnimations", 1),
+        ),
+    ),
+    own(
+        EFFECTS,
+        "menu-wait",
+        "Menus open",
+        "menu show delay faster wait",
+        Pick(&[(0, "At once"), (100, "Quickly"), (200, "A little faster"), (400, "As usual")]),
+        Code(|| spi(SPI_GETMENUSHOWDELAY), |v| spi_number(SPI_SETMENUSHOWDELAY, v)),
+    ),
+    own(
+        DESKTOP,
+        "icon-pc",
+        "This PC on the desktop",
+        "my computer icon show",
+        NOT,
+        User(ICONS, "{20D04FE0-3AEA-1069-A2D8-08002B30309D}", 1),
+    ),
+    own(
+        DESKTOP,
+        "icon-bin",
+        "The recycle bin on the desktop",
+        "trash icon show hide",
+        NOT,
+        User(ICONS, "{645FF040-5081-101B-9F08-00AA002F954E}", 0),
+    ),
+    own(
+        DESKTOP,
+        "icon-user",
+        "Your own folder on the desktop",
+        "user files profile icon show",
+        NOT,
+        User(ICONS, "{59031a47-3f72-44a7-89c5-5595fe6b30ee}", 1),
+    ),
+    own(
+        DESKTOP,
+        "icon-network",
+        "The network on the desktop",
+        "icon show",
+        NOT,
+        User(ICONS, "{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", 1),
+    ),
+    noted(
+        AGAIN,
+        own(DESKTOP, "icons", "Icons on the desktop", "hide show all files", NOT, User(ADVANCED, "HideIcons", 0)),
+    ),
+    noted(
+        AGAIN,
+        own(
+            DESKTOP,
+            "icon-shadows",
+            "Shadows under the names on the desktop",
+            "labels icons drop shadow",
+            ON,
+            User(ADVANCED, "ListviewShadow", 1),
+        ),
+    ),
+    noted(
+        PICTURE,
+        own(
+            DESKTOP,
+            "picture-quality",
+            "Pictures on the desktop are kept",
+            "wallpaper background quality jpeg compression",
+            Pick(&[(85, "A little smaller"), (100, "As good as they are")]),
+            User(DESK, "JPEGImportQuality", 85),
+        ),
     ),
     own(
         TASKBAR,
@@ -216,10 +347,220 @@ pub static ALL: &[Own] = &[
             0,
         ),
     ),
+    own(
+        TASKBAR,
+        "badges",
+        "Numbers on the icons",
+        "badges unread messages counter",
+        ON,
+        User(ADVANCED, "TaskbarBadges", 1),
+    ),
+    own(
+        TASKBAR,
+        "flashing",
+        "Icons flash when a program wants something",
+        "flashing blink orange attention",
+        ON,
+        User(ADVANCED, "TaskbarFlashing", 1),
+    ),
+    own(
+        TASKBAR,
+        "corner",
+        "The far corner shows the desktop",
+        "show desktop peek button",
+        ON,
+        User(ADVANCED, "TaskbarSd", 1),
+    ),
+    own(
+        TASKBAR,
+        "share-window",
+        "Share a window from its icon",
+        "share any window teams call",
+        ON,
+        User(ADVANCED, "TaskbarSn", 1),
+    ),
+    own(
+        TASKBAR,
+        "which-bar",
+        "With several screens, icons are on",
+        "taskbar monitors multiple displays buttons",
+        Pick(&[(0, "All taskbars"), (1, "The main one and where the window is"), (2, "The one where the window is")]),
+        User(ADVANCED, "MMTaskbarMode", 0),
+    ),
+    own(
+        TASKBAR,
+        "combine-others",
+        "Put them together on the other screens",
+        "combine grouping labels never monitors",
+        Pick(&[(0, "Always"), (1, "When it is full"), (2, "Never")]),
+        User(ADVANCED, "MMTaskbarGlomLevel", 0),
+    ),
+    own(
+        TASKBAR,
+        "search-pictures",
+        "Pictures of the day in the search box",
+        "search highlights doodle",
+        ON,
+        User(SEARCH, "IsDynamicSearchBoxEnabled", 1),
+    ),
+    own(
+        START,
+        "start-layout",
+        "What Start has more room for",
+        "layout pins recommendations",
+        Pick(&[(0, "Both the same"), (1, "Pinned programs"), (2, "Recommendations")]),
+        User(ADVANCED, "Start_Layout", 0),
+    ),
+    own(START, "start-new", "New programs", "recently added apps", ON, User(BEGIN, "ShowRecentList", 1)),
+    own(START, "start-most", "Most used programs", "frequent apps", ON, User(BEGIN, "ShowFrequentList", 0)),
+    own(
+        START,
+        "start-files",
+        "Files opened last, here and in the taskbar’s lists",
+        "recent documents jump lists recommended history",
+        ON,
+        User(ADVANCED, "Start_TrackDocs", 1),
+    ),
+    own(
+        START,
+        "start-tips",
+        "Tips, shortcuts and new apps",
+        "recommendations ads iris suggestions",
+        ON,
+        User(ADVANCED, "Start_IrisRecommendations", 1),
+    ),
+    own(
+        START,
+        "start-account",
+        "Messages about your account",
+        "microsoft account notifications ads",
+        ON,
+        User(ADVANCED, "Start_AccountNotifications", 1),
+    ),
+    own(
+        WINDOWS,
+        "snap",
+        "Windows snap to the edges",
+        "snapping arrange half screen drag side",
+        ON,
+        Code(|| spi(SPI_GETWINARRANGING), |v| spi_number(SPI_SETWINARRANGING, v)),
+    ),
+    own(
+        WINDOWS,
+        "snap-layouts",
+        "Layouts over the maximize button",
+        "snap hover flyout",
+        ON,
+        User(ADVANCED, "EnableSnapAssistFlyout", 1),
+    ),
+    own(
+        WINDOWS,
+        "snap-assist",
+        "Suggest a window for the other half",
+        "snap assist fill next to",
+        ON,
+        User(ADVANCED, "SnapAssist", 1),
+    ),
+    own(
+        WINDOWS,
+        "shake",
+        "Shake a window to minimize the others",
+        "aero title bar",
+        NOT,
+        User(ADVANCED, "DisallowShaking", 1),
+    ),
+    own(
+        WINDOWS,
+        "alt-tab",
+        "Edge’s tabs in Alt+Tab",
+        "multitasking browser switch",
+        Pick(&[(0, "All"), (1, "The last 5"), (2, "The last 3"), (3, "None")]),
+        User(ADVANCED, "MultiTaskingAltTabFilter", 3),
+    ),
+    own(
+        WINDOWS,
+        "snap-top",
+        "Layouts when a window is dragged to the top",
+        "snap bar drag",
+        ON,
+        User(ADVANCED, "EnableSnapBar", 1),
+    ),
+    own(
+        WINDOWS,
+        "snap-groups",
+        "Snapped windows stay together in the taskbar",
+        "snap groups task view alt tab",
+        ON,
+        User(ADVANCED, "EnableTaskGroups", 1),
+    ),
+    own(
+        WINDOWS,
+        "snap-resize",
+        "Resize the one next to it as well",
+        "snap joint resize adjacent",
+        ON,
+        User(ADVANCED, "JointResize", 1),
+    ),
+    own(
+        WINDOWS,
+        "snap-fill",
+        "A snapped window fills the room that is left",
+        "snap size automatically",
+        ON,
+        User(ADVANCED, "SnapFill", 1),
+    ),
+    own(
+        DESKTOPS,
+        "desktops-taskbar",
+        "Windows in the taskbar with several desktops",
+        "virtual desktops filter",
+        Pick(&[(0, "From all desktops"), (1, "Only from the one in use")]),
+        User(ADVANCED, "VirtualDesktopTaskbarFilter", 1),
+    ),
+    own(
+        DESKTOPS,
+        "desktops-alt-tab",
+        "Windows in Alt+Tab with several desktops",
+        "virtual desktops filter switch",
+        Pick(&[(0, "From all desktops"), (1, "Only from the one in use")]),
+        User(ADVANCED, "VirtualDesktopAltTabFilter", 1),
+    ),
+    own(
+        SCREENS,
+        "screen-back",
+        "Windows return to the screen they were on",
+        "remember window locations monitor connection dock",
+        NOT,
+        User(DESK, "RestorePreviousStateRecalcBehavior", 0),
+    ),
+    own(
+        SCREENS,
+        "screen-gone",
+        "Minimize the windows of a screen that is gone",
+        "monitor disconnected unplugged undock",
+        NOT,
+        User(DESK, "MonitorRemovalRecalcBehavior", 0),
+    ),
+    own(
+        SOUND,
+        "ducking",
+        "During a call, other sounds are",
+        "communications ducking mute reduce volume skype teams",
+        Pick(&[(0, "Silent"), (1, "Much quieter"), (2, "A little quieter"), (3, "As loud as before")]),
+        User(r"Software\Microsoft\Multimedia\Audio", "UserDuckingPreference", 1),
+    ),
+    own(
+        SOUND,
+        "beep",
+        "Windows may beep",
+        "beep system speaker error sound",
+        ON,
+        Code(|| spi(SPI_GETBEEP), |v| spi_number(SPI_SETBEEP, v)),
+    ),
     noted(
         NEW,
         own(
-            EXPLORER,
+            FILES,
             "extensions",
             "Show file extensions",
             "endings names known types hide .txt .exe",
@@ -229,19 +570,12 @@ pub static ALL: &[Own] = &[
     ),
     noted(
         NEW,
-        own(
-            EXPLORER,
-            "hidden",
-            "Show hidden files",
-            "folders items invisible",
-            Switch(1, 2),
-            User(ADVANCED, "Hidden", 2),
-        ),
+        own(FILES, "hidden", "Show hidden files", "folders items invisible", Switch(1, 2), User(ADVANCED, "Hidden", 2)),
     ),
     noted(
         NEW,
         own(
-            EXPLORER,
+            FILES,
             "system-files",
             "Show Windows’ protected files",
             "hide operating system files superhidden",
@@ -252,29 +586,7 @@ pub static ALL: &[Own] = &[
     noted(
         NEW,
         own(
-            EXPLORER,
-            "opens",
-            "Explorer begins with",
-            "launch open to home quick access this pc",
-            Pick(&[(1, "This PC"), (2, "Home"), (3, "Downloads")]),
-            User(ADVANCED, "LaunchTo", 2),
-        ),
-    ),
-    noted(
-        NEW,
-        own(
-            EXPLORER,
-            "compact",
-            "Less room between files",
-            "compact view spacing",
-            ON,
-            User(ADVANCED, "UseCompactMode", 0),
-        ),
-    ),
-    noted(
-        NEW,
-        own(
-            EXPLORER,
+            FILES,
             "check-boxes",
             "Boxes to tick files",
             "check boxes select items",
@@ -285,7 +597,95 @@ pub static ALL: &[Own] = &[
     noted(
         NEW,
         own(
-            EXPLORER,
+            FILES,
+            "previews",
+            "Small pictures of what is in files",
+            "thumbnails icons only",
+            NOT,
+            User(ADVANCED, "IconsOnly", 0),
+        ),
+    ),
+    noted(
+        NEW,
+        own(
+            FILES,
+            "empty-drives",
+            "Show drives with nothing in them",
+            "card reader empty drives media hide",
+            NOT,
+            User(ADVANCED, "HideDrivesWithNoMedia", 1),
+        ),
+    ),
+    noted(
+        NEW,
+        own(
+            FILES,
+            "merge",
+            "Ask when a folder of the same name is there",
+            "merge conflicts hide copy",
+            NOT,
+            User(ADVANCED, "HideMergeConflicts", 1),
+        ),
+    ),
+    noted(
+        NEW,
+        own(
+            FILES,
+            "encrypted-colour",
+            "Encrypted and compressed files in colour",
+            "ntfs color blue green",
+            ON,
+            User(ADVANCED, "ShowEncryptCompressedColor", 0),
+        ),
+    ),
+    noted(
+        NEW,
+        own(
+            FILES,
+            "info-tips",
+            "Tell more about a file under the pointer",
+            "info tip popup description tooltip",
+            ON,
+            User(ADVANCED, "ShowInfoTip", 1),
+        ),
+    ),
+    noted(
+        NEW,
+        own(
+            FILES,
+            "folder-size-tips",
+            "And how large a folder is",
+            "size information folder tips tooltip",
+            ON,
+            User(ADVANCED, "FolderContentsInfoTip", 1),
+        ),
+    ),
+    noted(
+        NEW,
+        own(
+            FOLDER,
+            "opens",
+            "Explorer begins with",
+            "launch open to home quick access this pc",
+            Pick(&[(1, "This PC"), (2, "Home"), (3, "Downloads")]),
+            User(ADVANCED, "LaunchTo", 2),
+        ),
+    ),
+    noted(
+        NEW,
+        own(
+            FOLDER,
+            "compact",
+            "Less room between files",
+            "compact view spacing",
+            ON,
+            User(ADVANCED, "UseCompactMode", 0),
+        ),
+    ),
+    noted(
+        NEW,
+        own(
+            FOLDER,
             "full-path",
             "Whole path in the title",
             "address folder title bar",
@@ -296,29 +696,7 @@ pub static ALL: &[Own] = &[
     noted(
         NEW,
         own(
-            EXPLORER,
-            "recent-files",
-            "Show files used last",
-            "recent history quick access home privacy",
-            ON,
-            User(RECENT, "ShowRecent", 1),
-        ),
-    ),
-    noted(
-        NEW,
-        own(
-            EXPLORER,
-            "frequent",
-            "Show folders used often",
-            "frequent history quick access home privacy",
-            ON,
-            User(RECENT, "ShowFrequent", 1),
-        ),
-    ),
-    noted(
-        NEW,
-        own(
-            EXPLORER,
+            FOLDER,
             "processes",
             "Each folder window by itself",
             "separate process launch folder windows crash",
@@ -329,7 +707,7 @@ pub static ALL: &[Own] = &[
     noted(
         AGAIN,
         own(
-            EXPLORER,
+            FOLDER,
             "old-menu",
             "The old right-click menu",
             "classic context menu windows 10 show more options",
@@ -348,6 +726,102 @@ pub static ALL: &[Own] = &[
                     true
                 },
             ),
+        ),
+    ),
+    noted(
+        NEW,
+        own(
+            FOLDER,
+            "tree-opens",
+            "The side list opens the folder you are in",
+            "navigation pane expand current folder tree",
+            ON,
+            User(ADVANCED, "NavPaneExpandToCurrentFolder", 0),
+        ),
+    ),
+    noted(
+        NEW,
+        own(
+            FOLDER,
+            "tree-all",
+            "The side list shows all folders",
+            "navigation pane control panel recycle bin",
+            ON,
+            User(ADVANCED, "NavPaneShowAllFolders", 0),
+        ),
+    ),
+    noted(
+        NEW,
+        own(
+            FOLDER,
+            "status-bar",
+            "Status bar at the bottom",
+            "items selected count size",
+            ON,
+            User(ADVANCED, "ShowStatusBar", 1),
+        ),
+    ),
+    noted(
+        NEW,
+        own(
+            FOLDER,
+            "preview-pane",
+            "Show what is in a file at the side",
+            "preview handlers pane",
+            ON,
+            User(ADVANCED, "ShowPreviewHandlers", 1),
+        ),
+    ),
+    noted(
+        NEW,
+        own(
+            FOLDER,
+            "sharing-help",
+            "Windows helps with sharing folders",
+            "sharing wizard simple permissions",
+            ON,
+            User(ADVANCED, "SharingWizardOn", 1),
+        ),
+    ),
+    own(
+        FOLDER,
+        "folders-back",
+        "Open folders again after signing in",
+        "restore previous folder windows logon",
+        ON,
+        User(ADVANCED, "PersistBrowsers", 0),
+    ),
+    noted(
+        NEW,
+        own(
+            LAST,
+            "recent-files",
+            "Show files used last",
+            "recent history quick access home privacy",
+            ON,
+            User(RECENT, "ShowRecent", 1),
+        ),
+    ),
+    noted(
+        NEW,
+        own(
+            LAST,
+            "frequent",
+            "Show folders used often",
+            "frequent history quick access home privacy",
+            ON,
+            User(RECENT, "ShowFrequent", 1),
+        ),
+    ),
+    noted(
+        NEW,
+        own(
+            LAST,
+            "cloud-files",
+            "Show files from the cloud",
+            "office.com onedrive quick access home",
+            ON,
+            User(RECENT, "ShowCloudFilesInQuickAccess", 1),
         ),
     ),
     own(
@@ -454,6 +928,41 @@ pub static ALL: &[Own] = &[
         Code(|| spi(SPI_GETSNAPTODEFBUTTON), |v| spi_number(SPI_SETSNAPTODEFBUTTON, v)),
     ),
     own(
+        MOUSE,
+        "pointer-shadow",
+        "Shadow under the pointer",
+        "mouse cursor",
+        ON,
+        Code(|| spi(SPI_GETCURSORSHADOW), |v| spi_pointer(SPI_SETCURSORSHADOW, v)),
+    ),
+    own(
+        MOUSE,
+        "letters",
+        "Letters the wheel scrolls to the side",
+        "horizontal tilt wheel scrolling characters",
+        Pick(&[(1, "1"), (2, "2"), (3, "3 (Windows’ own)"), (5, "5"), (10, "10")]),
+        Code(|| spi(SPI_GETWHEELSCROLLCHARS), |v| spi_number(SPI_SETWHEELSCROLLCHARS, v)),
+    ),
+    own(
+        MOUSE,
+        "point-active",
+        "Pointing at a window makes it active",
+        "x-mouse focus follows mouse hover activate",
+        ON,
+        Code(|| spi(SPI_GETACTIVEWINDOWTRACKING), |v| spi_pointer(SPI_SETACTIVEWINDOWTRACKING, v)),
+    ),
+    noted(
+        AGAIN,
+        own(
+            MOUSE,
+            "between-screens",
+            "The pointer passes easily between screens",
+            "ease cursor movement displays monitors edge",
+            ON,
+            User(r"Control Panel\Cursors", "CursorDeadzoneJumpingSetting", 1),
+        ),
+    ),
+    own(
         KEYBOARD,
         "repeat",
         "How fast a held key repeats",
@@ -501,145 +1010,30 @@ pub static ALL: &[Own] = &[
         Code(|| spi(SPI_GETKEYBOARDCUES), |v| spi_pointer(SPI_SETKEYBOARDCUES, v)),
     ),
     own(
-        WINDOWS,
-        "snap",
-        "Windows snap to the edges",
-        "snapping arrange half screen drag side",
+        KEYBOARD,
+        "filter",
+        "Filter keys after holding Shift for long",
+        "filterkeys shortcut popup games accessibility slow",
         ON,
-        Code(|| spi(SPI_GETWINARRANGING), |v| spi_number(SPI_SETWINARRANGING, v)),
-    ),
-    own(
-        WINDOWS,
-        "snap-layouts",
-        "Layouts over the maximize button",
-        "snap hover flyout",
-        ON,
-        User(ADVANCED, "EnableSnapAssistFlyout", 1),
-    ),
-    own(
-        WINDOWS,
-        "snap-assist",
-        "Suggest a window for the other half",
-        "snap assist fill next to",
-        ON,
-        User(ADVANCED, "SnapAssist", 1),
-    ),
-    own(
-        WINDOWS,
-        "shake",
-        "Shake a window to minimize the others",
-        "aero title bar",
-        NOT,
-        User(ADVANCED, "DisallowShaking", 1),
-    ),
-    own(
-        WINDOWS,
-        "alt-tab",
-        "Edge’s tabs in Alt+Tab",
-        "multitasking browser switch",
-        Pick(&[(0, "All"), (1, "The last 5"), (2, "The last 3"), (3, "None")]),
-        User(ADVANCED, "MultiTaskingAltTabFilter", 3),
-    ),
-    own(
-        POWER,
-        "screen-off",
-        "Turn the screen off after",
-        "display monitor timeout idle plugged in",
-        Pick(MINUTES),
-        Code(|| power(&VIDEO, &VIDEO_OFF, false), |v| set_power(&VIDEO, &VIDEO_OFF, false, v)),
-    ),
-    own(
-        POWER,
-        "sleep",
-        "Sleep after",
-        "standby timeout idle plugged in",
-        Pick(MINUTES),
-        Code(|| power(&SLEEP, &SLEEP_AFTER, false), |v| set_power(&SLEEP, &SLEEP_AFTER, false, v)),
-    ),
-    own(
-        POWER,
-        "power-button",
-        "The power button",
-        "press shut down sleep hibernate",
-        Pick(BUTTON),
-        Code(|| power(&BUTTONS, &POWER_BUTTON, false), |v| set_power(&BUTTONS, &POWER_BUTTON, false, v)),
-    ),
-    own(
-        POWER,
-        "screen-off-battery",
-        "On battery: turn the screen off after",
-        "display monitor timeout idle laptop",
-        Pick(MINUTES),
-        Code(|| power(&VIDEO, &VIDEO_OFF, true), |v| set_power(&VIDEO, &VIDEO_OFF, true, v)),
-    ),
-    own(
-        POWER,
-        "sleep-battery",
-        "On battery: sleep after",
-        "standby timeout idle laptop",
-        Pick(MINUTES),
-        Code(|| power(&SLEEP, &SLEEP_AFTER, true), |v| set_power(&SLEEP, &SLEEP_AFTER, true, v)),
-    ),
-    own(
-        POWER,
-        "lid-battery",
-        "On battery: closing the lid",
-        "laptop close sleep nothing",
-        Pick(BUTTON),
-        Code(|| power(&BUTTONS, &LID, true), |v| set_power(&BUTTONS, &LID, true, v)),
-    ),
-    noted(
-        ASKS,
-        own(
-            POWER,
-            "fast-startup",
-            "Fast startup",
-            "hiberboot shut down boot hybrid",
-            ON,
-            Machine(r"SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled", 1),
+        Code(
+            || filter().map(|f| (f.dwFlags & FKF_HOTKEYACTIVE != 0) as u32),
+            |on| {
+                let Some(mut keys) = filter() else { return false };
+                keys.dwFlags = keys.dwFlags & !FKF_HOTKEYACTIVE | if on == 1 { FKF_HOTKEYACTIVE } else { 0 };
+                set(SPI_SETFILTERKEYS, size_of::<FILTERKEYS>() as u32, (&raw mut keys).cast())
+            },
         ),
     ),
     own(
-        GAMES,
-        "game-mode",
-        "Game mode",
-        "gaming performance priority",
+        KEYBOARD,
+        "language-each",
+        "Each window keeps its own language",
+        "input method keyboard layout per app",
         ON,
-        User(r"Software\Microsoft\GameBar", "AutoGameModeEnabled", 1),
+        Code(|| spi(SPI_GETTHREADLOCALINPUTSETTINGS), |v| spi_pointer(SPI_SETTHREADLOCALINPUTSETTINGS, v)),
     ),
     own(
-        GAMES,
-        "game-bar-button",
-        "Game Bar with the controller’s button",
-        "xbox guide gamepad",
-        ON,
-        User(r"Software\Microsoft\GameBar", "UseNexusForGameBarEnabled", 1),
-    ),
-    own(
-        GAMES,
-        "recording",
-        "Record games in the background",
-        "game dvr capture clips",
-        ON,
-        User(r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "HistoricalCaptureEnabled", 0),
-    ),
-    noted(
-        RESTART,
-        own(
-            GAMES,
-            "gpu-scheduling",
-            "Graphics card plans its own work",
-            "hardware accelerated gpu scheduling hags",
-            Switch(2, 1),
-            Code(
-                // without the value this PC can't do it, or leaves it to the driver
-                || registry::number_of(HKEY_LOCAL_MACHINE, GRAPHICS, "HwSchMode"),
-                |v| set_machine(GRAPHICS, "HwSchMode", v),
-            ),
-        ),
-    ),
-    own(
-        SYSTEM,
+        WRITING,
         "clipboard",
         "Clipboard history",
         "win v copy paste",
@@ -647,83 +1041,39 @@ pub static ALL: &[Own] = &[
         User(r"Software\Microsoft\Clipboard", "EnableClipboardHistory", 0),
     ),
     own(
-        SYSTEM,
-        "autoplay",
-        "Ask what to do with a stick or card",
-        "autoplay autorun usb media",
-        NOT,
-        User(r"Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers", "DisableAutoplay", 0),
-    ),
-    own(
-        SYSTEM,
-        "storage-sense",
-        "Windows clears temporary files by itself",
-        "storage sense clean disk space recycle bin",
+        WRITING,
+        "suggest-words",
+        "Suggest words while typing",
+        "text suggestions prediction hardware keyboard",
         ON,
-        User(r"Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy", "01", 0),
+        User(INPUT, "EnableHwkbTextPrediction", 0),
     ),
     own(
-        SYSTEM,
-        "printer",
-        "Windows chooses the default printer",
-        "manage my default printer last used",
-        NOT,
-        User(r"Software\Microsoft\Windows NT\CurrentVersion\Windows", "LegacyDefaultPrinterMode", 0),
-    ),
-    noted(
-        AGAIN,
-        own(
-            SYSTEM,
-            "num-lock",
-            "Num Lock on after signing in",
-            "numlock keypad numbers startup",
-            Switch(2, 0),
-            Text(r"Control Panel\Keyboard", "InitialKeyboardIndicators", 0),
-        ),
-    ),
-    noted(
-        AGAIN,
-        own(
-            SYSTEM,
-            "reopen",
-            "Open programs again after a restart",
-            "restart apps sign in automatically",
-            ON,
-            User(r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon", "RestartApps", 0),
-        ),
-    ),
-    noted(
-        ASKS,
-        own(
-            SYSTEM,
-            "long-paths",
-            "Paths longer than 260 letters",
-            "long path limit max_path developer",
-            ON,
-            Machine(r"SYSTEM\CurrentControlSet\Control\FileSystem", "LongPathsEnabled", 0),
-        ),
-    ),
-    noted(
-        RESTART,
-        own(
-            SYSTEM,
-            "utc",
-            "The PC’s own clock runs on UTC",
-            "dual boot linux time wrong bios hardware clock",
-            ON,
-            Machine(r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation", "RealTimeIsUniversal", 0),
-        ),
-    ),
-    own(
-        PRIVACY,
-        "ad-number",
-        "A number for advertisements",
-        "advertising id personalised ads tracking",
+        WRITING,
+        "suggest-languages",
+        "Suggest words in all your languages",
+        "multilingual text suggestions prediction",
         ON,
-        User(r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 1),
+        User(INPUT, "MultilingualEnabled", 0),
     ),
     own(
-        PRIVACY,
+        WRITING,
+        "correct",
+        "Correct mistakes while typing",
+        "autocorrect misspelled words spelling",
+        ON,
+        User(TABLET, "EnableAutocorrection", 1),
+    ),
+    own(
+        WRITING,
+        "spelling",
+        "Mark mistakes",
+        "highlight misspelled words spell check",
+        ON,
+        User(TABLET, "EnableSpellchecking", 1),
+    ),
+    own(
+        TELLS,
         "language-list",
         "Websites see your languages",
         "language list accept locally relevant content",
@@ -731,7 +1081,7 @@ pub static ALL: &[Own] = &[
         User(r"Control Panel\International\User Profile", "HttpAcceptLanguageOptOut", 0),
     ),
     own(
-        PRIVACY,
+        TELLS,
         "start-tracking",
         "Windows remembers which programs you start",
         "track app launches most used search",
@@ -739,23 +1089,7 @@ pub static ALL: &[Own] = &[
         User(ADVANCED, "Start_TrackProgs", 1),
     ),
     own(
-        PRIVACY,
-        "settings-suggestions",
-        "Suggestions in Windows’ settings",
-        "ads suggested content tips",
-        ON,
-        User(CONTENT, "SubscribedContent-338393Enabled", 1),
-    ),
-    own(
-        PRIVACY,
-        "tailored",
-        "Tips that use your diagnostic data",
-        "tailored experiences personalised offers",
-        ON,
-        User(r"Software\Microsoft\Windows\CurrentVersion\Privacy", "TailoredExperiencesWithDiagnosticDataEnabled", 1),
-    ),
-    own(
-        PRIVACY,
+        TELLS,
         "typing-data",
         "Microsoft learns how you write",
         "inking typing personalization diagnostics",
@@ -763,7 +1097,7 @@ pub static ALL: &[Own] = &[
         User(r"Software\Microsoft\Input\TIPC", "Enabled", 0),
     ),
     own(
-        PRIVACY,
+        TELLS,
         "speech-online",
         "Speech is understood online",
         "voice speech recognition microphone cloud",
@@ -771,12 +1105,119 @@ pub static ALL: &[Own] = &[
         User(r"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", "HasAccepted", 0),
     ),
     own(
-        PRIVACY,
+        TELLS,
         "web-search",
         "Results from the internet in Windows’ search",
         "bing web search start menu",
         ON,
         User(r"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled", 1),
+    ),
+    own(
+        TELLS,
+        "search-history",
+        "Remember what you looked for",
+        "search history device windows search",
+        ON,
+        User(SEARCH, "IsDeviceSearchHistoryEnabled", 1),
+    ),
+    own(
+        TELLS,
+        "search-cloud",
+        "Search in your Microsoft account too",
+        "cloud content search onedrive outlook",
+        ON,
+        User(SEARCH, "IsMSACloudSearchEnabled", 1),
+    ),
+    own(
+        TELLS,
+        "search-work",
+        "Search in your work or school account too",
+        "cloud content search azure sharepoint",
+        ON,
+        User(SEARCH, "IsAADCloudSearchEnabled", 1),
+    ),
+    own(
+        ADS,
+        "ad-number",
+        "A number for advertisements",
+        "advertising id personalised ads tracking",
+        ON,
+        User(r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 1),
+    ),
+    own(
+        ADS,
+        "settings-suggestions",
+        "Suggestions in Windows’ settings",
+        "ads suggested content tips",
+        ON,
+        User(CONTENT, "SubscribedContent-338393Enabled", 1),
+    ),
+    own(
+        ADS,
+        "tailored",
+        "Tips that use your diagnostic data",
+        "tailored experiences personalised offers",
+        ON,
+        User(r"Software\Microsoft\Windows\CurrentVersion\Privacy", "TailoredExperiencesWithDiagnosticDataEnabled", 1),
+    ),
+    own(
+        ADS,
+        "explorer-ads",
+        "Advertising in Explorer",
+        "sync provider notifications onedrive ads",
+        ON,
+        User(ADVANCED, "ShowSyncProviderNotifications", 1),
+    ),
+    own(
+        ADS,
+        "lock-tips",
+        "Tips on the lock screen",
+        "fun facts spotlight ads",
+        ON,
+        User(CONTENT, "SubscribedContent-338387Enabled", 1),
+    ),
+    own(
+        ADS,
+        "windows-tips",
+        "Tips while you use Windows",
+        "suggestions tricks soft landing",
+        ON,
+        User(CONTENT, "SubscribedContent-338389Enabled", 1),
+    ),
+    own(
+        ADS,
+        "welcome",
+        "Show what is new after an update",
+        "welcome experience windows highlights",
+        ON,
+        User(CONTENT, "SubscribedContent-310093Enabled", 1),
+    ),
+    own(
+        ADS,
+        "finish",
+        "Suggest to finish setting up this PC",
+        "scoobe microsoft account reminder nag",
+        ON,
+        User(r"Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement", "ScoobeSystemSettingEnabled", 1),
+    ),
+    own(
+        ADS,
+        "silent-apps",
+        "Windows installs suggested apps by itself",
+        "bloat candy crush silent installed apps",
+        ON,
+        User(CONTENT, "SilentInstalledAppsEnabled", 1),
+    ),
+    noted(
+        RESTART,
+        own(
+            TIME,
+            "utc",
+            "The PC’s own clock runs on UTC",
+            "dual boot linux time wrong bios hardware clock",
+            ON,
+            Machine(r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation", "RealTimeIsUniversal", 0),
+        ),
     ),
     noted(
         AGAIN,
@@ -905,6 +1346,282 @@ pub static ALL: &[Own] = &[
             },
         ),
     ),
+    own(
+        POWER,
+        "screen-off",
+        "Turn the screen off after",
+        "display monitor timeout idle plugged in",
+        Pick(MINUTES),
+        Code(|| power(&VIDEO, &VIDEO_OFF, false), |v| set_power(&VIDEO, &VIDEO_OFF, false, v)),
+    ),
+    own(
+        POWER,
+        "sleep",
+        "Sleep after",
+        "standby timeout idle plugged in",
+        Pick(MINUTES),
+        Code(|| power(&SLEEP, &SLEEP_AFTER, false), |v| set_power(&SLEEP, &SLEEP_AFTER, false, v)),
+    ),
+    own(
+        POWER,
+        "screen-off-battery",
+        "On battery: turn the screen off after",
+        "display monitor timeout idle laptop",
+        Pick(MINUTES),
+        Code(|| power(&VIDEO, &VIDEO_OFF, true), |v| set_power(&VIDEO, &VIDEO_OFF, true, v)),
+    ),
+    own(
+        POWER,
+        "sleep-battery",
+        "On battery: sleep after",
+        "standby timeout idle laptop",
+        Pick(MINUTES),
+        Code(|| power(&SLEEP, &SLEEP_AFTER, true), |v| set_power(&SLEEP, &SLEEP_AFTER, true, v)),
+    ),
+    own(
+        POWER,
+        "hibernate-after",
+        "Hibernate after",
+        "hibernation timeout idle plugged in",
+        Pick(MINUTES),
+        Code(|| power(&SLEEP, &HIBERNATE_AFTER, false), |v| set_power(&SLEEP, &HIBERNATE_AFTER, false, v)),
+    ),
+    own(
+        POWER,
+        "wake",
+        "Programs may wake the PC",
+        "wake timers alarm scheduled tasks sleep",
+        Pick(&[(0, "No"), (1, "Yes"), (2, "Only for what is important")]),
+        Code(|| power(&SLEEP, &WAKE, false), |v| set_power(&SLEEP, &WAKE, false, v)),
+    ),
+    own(
+        BUTTONS_LID,
+        "power-button",
+        "The power button",
+        "press shut down sleep hibernate",
+        Pick(BUTTON),
+        Code(|| power(&BUTTONS, &POWER_BUTTON, false), |v| set_power(&BUTTONS, &POWER_BUTTON, false, v)),
+    ),
+    own(
+        BUTTONS_LID,
+        "lid-battery",
+        "On battery: closing the lid",
+        "laptop close sleep nothing",
+        Pick(BUTTON),
+        Code(|| power(&BUTTONS, &LID, true), |v| set_power(&BUTTONS, &LID, true, v)),
+    ),
+    own(
+        BUTTONS_LID,
+        "sleep-button",
+        "The sleep button",
+        "keyboard press sleep hibernate",
+        Pick(BUTTON),
+        Code(|| power(&BUTTONS, &SLEEP_BUTTON, false), |v| set_power(&BUTTONS, &SLEEP_BUTTON, false, v)),
+    ),
+    own(
+        BUTTONS_LID,
+        "lid",
+        "Closing the lid",
+        "laptop close sleep nothing plugged in",
+        Pick(BUTTON),
+        Code(|| has_battery().then(|| power(&BUTTONS, &LID, false))?, |v| set_power(&BUTTONS, &LID, false, v)),
+    ),
+    noted(
+        ASKS,
+        own(
+            SAVING,
+            "fast-startup",
+            "Fast startup",
+            "hiberboot shut down boot hybrid",
+            ON,
+            Machine(r"SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled", 1),
+        ),
+    ),
+    own(
+        SAVING,
+        "disk-off",
+        "Turn hard disks off after",
+        "hdd spin down idle",
+        Pick(MINUTES),
+        Code(|| power(&DISK, &DISK_OFF, false), |v| set_power(&DISK, &DISK_OFF, false, v)),
+    ),
+    own(
+        SAVING,
+        "usb",
+        "USB devices may rest",
+        "usb selective suspend power saving mouse disconnect",
+        ON,
+        Code(|| power(&USB, &USB_REST, false), |v| set_power(&USB, &USB_REST, false, v)),
+    ),
+    own(
+        SAVING,
+        "pcie",
+        "Cards and SSDs save power",
+        "pci express link state aspm power management",
+        Pick(&[(0, "Never"), (1, "A little"), (2, "As much as they can")]),
+        Code(|| power(&PCIE, &PCIE_REST, false), |v| set_power(&PCIE, &PCIE_REST, false, v)),
+    ),
+    own(
+        SAVING,
+        "processor-least",
+        "The processor runs at least at",
+        "minimum processor state cpu speed",
+        Pick(&[(0, "As slow as it can"), (5, "5 %"), (20, "20 %"), (50, "50 %"), (100, "100 %")]),
+        Code(|| power(&PROCESSOR, &PROCESSOR_LEAST, false), |v| set_power(&PROCESSOR, &PROCESSOR_LEAST, false, v)),
+    ),
+    own(
+        SAVING,
+        "processor-most",
+        "The processor runs at most at",
+        "maximum processor state cpu speed turbo boost heat quiet",
+        Pick(&[(100, "100 %, with turbo"), (99, "99 %, without turbo"), (80, "80 %"), (60, "60 %"), (40, "40 %")]),
+        Code(|| power(&PROCESSOR, &PROCESSOR_MOST, false), |v| set_power(&PROCESSOR, &PROCESSOR_MOST, false, v)),
+    ),
+    own(
+        GAMES,
+        "game-mode",
+        "Game mode",
+        "gaming performance priority",
+        ON,
+        User(r"Software\Microsoft\GameBar", "AutoGameModeEnabled", 1),
+    ),
+    own(
+        GAMES,
+        "game-bar-button",
+        "Game Bar with the controller’s button",
+        "xbox guide gamepad",
+        ON,
+        User(r"Software\Microsoft\GameBar", "UseNexusForGameBarEnabled", 1),
+    ),
+    own(
+        GAMES,
+        "recording",
+        "Record games in the background",
+        "game dvr capture clips",
+        ON,
+        User(r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "HistoricalCaptureEnabled", 0),
+    ),
+    noted(
+        RESTART,
+        own(
+            GAMES,
+            "gpu-scheduling",
+            "Graphics card plans its own work",
+            "hardware accelerated gpu scheduling hags",
+            Switch(2, 1),
+            Code(
+                // without the value this PC can't do it, or leaves it to the driver
+                || registry::number_of(HKEY_LOCAL_MACHINE, GRAPHICS, "HwSchMode"),
+                |v| set_machine(GRAPHICS, "HwSchMode", v),
+            ),
+        ),
+    ),
+    noted(
+        AGAIN,
+        own(
+            SIGN,
+            "num-lock",
+            "Num Lock on after signing in",
+            "numlock keypad numbers startup",
+            Switch(2, 0),
+            Text(r"Control Panel\Keyboard", "InitialKeyboardIndicators", 0),
+        ),
+    ),
+    noted(
+        AGAIN,
+        own(
+            SIGN,
+            "reopen",
+            "Open programs again after a restart",
+            "restart apps sign in automatically",
+            ON,
+            User(r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon", "RestartApps", 0),
+        ),
+    ),
+    noted(
+        ASKS,
+        own(
+            SIGN,
+            "say-more",
+            "Say more while starting and shutting down",
+            "verbose status messages boot logon",
+            ON,
+            Machine(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "verbosestatus", 0),
+        ),
+    ),
+    own(
+        STORAGE,
+        "autoplay",
+        "Ask what to do with a stick or card",
+        "autoplay autorun usb media",
+        NOT,
+        User(r"Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers", "DisableAutoplay", 0),
+    ),
+    own(
+        STORAGE,
+        "storage-sense",
+        "Windows clears temporary files by itself",
+        "storage sense clean disk space recycle bin",
+        ON,
+        User(r"Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy", "01", 0),
+    ),
+    own(
+        STORAGE,
+        "storage-often",
+        "How often it clears them",
+        "storage sense frequency schedule temporary files",
+        Pick(&[(0, "When there is little room"), (1, "Every day"), (7, "Every week"), (30, "Every month")]),
+        User(SENSE, "2048", 0),
+    ),
+    own(
+        STORAGE,
+        "storage-bin",
+        "Empty the recycle bin of what is older than",
+        "storage sense trash days",
+        Pick(&[(0, "Never"), (1, "1 day"), (14, "14 days"), (30, "30 days"), (60, "60 days")]),
+        User(SENSE, "256", 30),
+    ),
+    noted(
+        ASKS,
+        own(
+            STORAGE,
+            "long-paths",
+            "Paths longer than 260 letters",
+            "long path limit max_path developer",
+            ON,
+            Machine(r"SYSTEM\CurrentControlSet\Control\FileSystem", "LongPathsEnabled", 0),
+        ),
+    ),
+    noted(
+        ASKS,
+        own(
+            WRONG,
+            "crash-restart",
+            "Restart by itself after a blue screen",
+            "bsod crash automatically reboot",
+            ON,
+            Machine(CRASH, "AutoReboot", 1),
+        ),
+    ),
+    noted(
+        ASKS,
+        own(
+            WRONG,
+            "crash-details",
+            "Details on a blue screen",
+            "bsod crash parameters stop code",
+            ON,
+            Machine(CRASH, "DisplayParameters", 0),
+        ),
+    ),
+    own(
+        PRINTERS,
+        "printer",
+        "Windows chooses the default printer",
+        "manage my default printer last used",
+        NOT,
+        User(r"Software\Microsoft\Windows NT\CurrentVersion\Windows", "LegacyDefaultPrinterMode", 0),
+    ),
 ];
 
 const GRAPHICS: &str = r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers";
@@ -954,7 +1671,9 @@ impl Own {
         if let User(key, ..) = self.how {
             tell_windows(key == THEME || key.ends_with("DWM"));
         }
-        self.read() == Some(value)
+        // some are taken back a moment later: it only counts when it is still there
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(120));
+        crate::live::holds(|| self.read() == Some(value), 5, 2, wait).is_ok()
     }
 
     /// The words for a value.
@@ -963,7 +1682,8 @@ impl Own {
             Switch(on, _) => if value == on { "On" } else { "Off" }.into(),
             Pick(all) => match all.iter().find(|c| c.0 == value) {
                 Some((_, words)) => words.to_string(),
-                None if self.group == POWER => format!("{} minutes", value.div_ceil(60)),
+                None if std::ptr::eq(all, MINUTES) => format!("{} minutes", value.div_ceil(60)),
+                None if all.iter().any(|c| c.1.contains(" %")) => format!("{value} %"),
                 None => value.to_string(),
             },
         }
@@ -1024,6 +1744,14 @@ fn sticky() -> Option<STICKYKEYS> {
     let mut keys = STICKYKEYS { cbSize: size, ..Default::default() };
     let none = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
     unsafe { SystemParametersInfoW(SPI_GETSTICKYKEYS, size, Some((&raw mut keys).cast()), none) }.ok()?;
+    Some(keys)
+}
+
+fn filter() -> Option<FILTERKEYS> {
+    let size = size_of::<FILTERKEYS>() as u32;
+    let mut keys = FILTERKEYS { cbSize: size, ..Default::default() };
+    let none = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
+    unsafe { SystemParametersInfoW(SPI_GETFILTERKEYS, size, Some((&raw mut keys).cast()), none) }.ok()?;
     Some(keys)
 }
 
@@ -1115,11 +1843,17 @@ mod tests {
     /// Only looks: most of them are on any PC.
     #[test]
     fn they_can_be_read() {
-        let missing: Vec<&str> = ALL.iter().filter(|o| o.read().is_none()).map(|o| o.id).collect();
-        assert!(
-            missing.iter().all(|m| m.ends_with("battery") || ["old-menu", "gpu-scheduling"].contains(m)),
-            "{missing:?}"
-        );
+        // a PC without a lid has no such setting, and not every power plan has all of them
+        let may =
+            |o: &Own| [POWER, BUTTONS_LID, SAVING].contains(&o.group) || ["old-menu", "gpu-scheduling"].contains(&o.id);
+        let missing: Vec<&str> = ALL.iter().filter(|o| o.read().is_none() && !may(o)).map(|o| o.id).collect();
+        assert!(missing.is_empty(), "{missing:?}");
+        // what Windows is set to now has words
+        for own in ALL {
+            if let Some(now) = own.read() {
+                println!("{} › {}: {}", own.group, own.name, own.words_for(now));
+            }
+        }
     }
 
     #[test]

@@ -298,12 +298,13 @@ mod tests {
     fn a_variable_there_and_back() {
         let name = format!("FAST_APPS_TEST_{}", std::process::id());
         let now = || hive::value(&variables(false), &name).and_then(|v| hive::text_in(&v.data));
-        let gone = change("pc:variable-new", &format!("{name}=a=b")).unwrap();
+        let gone = change("pc:variable-new", &format!("{name}=a=b")).unwrap().unwrap();
         assert_eq!(now().as_deref(), Some("a=b"));
         assert!(change("pc:variable-new", &format!("{name}=c")).is_err(), "it is there");
         let id = format!("pc:variable {name}");
-        assert_eq!(change(&id, "%TEMP%"), Ok((id.clone(), "a=b".into())));
-        let again = change(&gone.0, &gone.1).unwrap();
+        assert_eq!(change(&id, "%TEMP%"), Ok(Some((id.clone(), "a=b".into()))));
+        assert_eq!(change(&id, "%TEMP%"), Ok(None), "it is like that already");
+        let again = change(&gone.0, &gone.1).unwrap().unwrap();
         assert_eq!(now(), None);
         change(&again.0, &again.1).unwrap();
         assert_eq!(now().as_deref(), Some("%TEMP%"));

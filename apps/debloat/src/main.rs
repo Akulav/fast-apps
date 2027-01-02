@@ -1,10 +1,12 @@
 //! Fast Debloat: turns off what Windows does for others, removes apps nobody asked for, and what uninstalled ones left
 //! behind. `tweaks.rs` is the list of switches, `engine.rs` turns them, and `facts.rs` knows what this PC has and uses.
 //! `store.rs` knows the apps from the store, `programs.rs` has the others removed by their own uninstallers,
-//! `whole.rs` removes Edge and OneDrive, `scan.rs` finds leftovers and `clean.rs` takes them away. This file is the window. Nothing is ticked before the user
+//! `whole.rs` removes Edge and OneDrive, `scan.rs` finds leftovers and `clean.rs` takes them away.
+//! `wizard.rs` asks step by step what of all this is needed, `classic.rs` and `winget.rs` belong to it. This file is the window. Nothing is ticked before the user
 //! does it, and all of it can be put back.
 #![windows_subsystem = "windows"]
 
+mod classic;
 mod clean;
 mod engine;
 mod facts;
@@ -13,6 +15,8 @@ mod scan;
 mod store;
 mod tweaks;
 mod whole;
+mod winget;
+mod wizard;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -30,6 +34,7 @@ use windows::core::Result;
 
 use scan::{Item, What};
 use tweaks::Tweak;
+use wizard::Wizard;
 
 pub const KEY: &str = "Software\\Akulav\\Fast Debloat";
 /// What the user doesn't want to see again.
@@ -45,6 +50,7 @@ enum Tab {
     Kept,
     Settings,
     About,
+    Steps,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +72,13 @@ enum Hit {
     UndoAll,
     BringBack(String),
     ForgetApp(String),
+    /// One page of the questions further, or back, or right to a topic.
+    Next,
+    Back,
+    Topic(usize),
+    /// The number of a question, and that of the answer.
+    Answer(usize, usize),
+    Carry,
     PutBack(PathBuf),
     Forget(PathBuf),
     ShowIgnored,
@@ -89,6 +102,8 @@ enum Message {
     /// What became of it, in words.
     Done(usize, String),
     Kept(Kept),
+    Facts(wizard::Facts),
+    Carried(wizard::Told),
     PutBack(std::result::Result<(), String>),
     Chose(Command, Box<Item>),
     Update(update::State),
@@ -173,6 +188,7 @@ struct Debloat {
     lists: [List; 3],
     /// Shows only what fits, in all groups.
     search: Field,
+    wizard: Wizard,
     busy: bool,
     asking: bool,
     kept: Kept,
@@ -289,8 +305,8 @@ fn find_leftovers() -> Vec<Row> {
     found.into_iter().map(row).collect()
 }
 
-/// Does what was ticked, and says how it went.
-fn carry_out(window: isize, subjects: Vec<Subject>) -> String {
+/// Does what was ticked, and says how it went: if all of it worked, and in words.
+fn carry_out(window: isize, subjects: Vec<Subject>) -> (bool, String) {
     let (mut tweaks, mut apps, mut items) = (Vec::new(), Vec::new(), Vec::new());
     let (mut programs, mut installed) = (Vec::new(), Vec::new());
     for subject in subjects {
@@ -303,7 +319,8 @@ fn carry_out(window: isize, subjects: Vec<Subject>) -> String {
         }
     }
     if !tweaks.is_empty() {
-        return told(&engine::change(&tweaks, true), "turned off");
+        let done = engine::change(&tweaks, true);
+        return (done.stayed.is_empty(), told(&done, "turned off"));
     }
     let mut failed = Vec::new();
     let of_apps = !apps.is_empty() || !programs.is_empty() || !installed.is_empty();
@@ -335,12 +352,13 @@ fn carry_out(window: isize, subjects: Vec<Subject>) -> String {
         0 => "Nothing was removed.".to_string(),
         n => format!("{} removed.", text::plural(n as u64, what)),
     };
+    let fine = failed.is_empty();
     let failed = match &failed[..] {
         [] => String::new(),
         [(name, why)] => format!(" {name}: {why}"),
         [(name, why), rest @ ..] => format!(" {name}: {why} And {} more stayed.", rest.len()),
     };
-    gone + &failed
+    (fine, gone + &failed)
 }
 
 fn told(done: &engine::Done, what: &str) -> String {
@@ -365,11 +383,13 @@ impl Debloat {
             cx.poster.run(move || find(list));
         }
         cx.poster.run(kept);
+        cx.poster.run(|| Message::Facts(wizard::look()));
         cx.poster.run(|| Message::Update(update::soon()));
         Debloat {
-            tab: Tab::Tweaks,
+            tab: Tab::Steps,
             lists: [List { closed: tweaks::GROUPS.into(), ..List::default() }, List::default(), List::default()],
             search: Field::default(),
+            wizard: Wizard::default(),
             busy: false,
             asking: false,
             kept: Kept::default(),
@@ -486,7 +506,7 @@ impl Debloat {
                 let (list, window) = (self.list(), cx.hwnd.0 as isize);
                 if std::mem::take(&mut self.asking) && !subjects.is_empty() {
                     self.busy = true;
-                    cx.poster.run(move || Message::Done(list, carry_out(window, subjects)));
+                    cx.poster.run(move || Message::Done(list, carry_out(window, subjects).1));
                 }
             }
             Hit::Undo(id) => self.undo(cx, tweaks::find(id).into_iter().collect()),
@@ -494,6 +514,9 @@ impl Debloat {
             Hit::BringBack(family) => {
                 self.busy = true;
                 cx.poster.run(move || {
+                    if let Some(done) = wizard::bring_back(&family) {
+                        return Message::Done(1, done.err().unwrap_or("It is here again.".into()));
+                    }
                     let words = if store::bring_back(&family) {
                         "It is here again."
                     } else {
@@ -506,6 +529,16 @@ impl Debloat {
                 store::forget(&family);
                 kept()
             }),
+            Hit::Next => self.wizard.next(),
+            Hit::Back => self.wizard.back(),
+            Hit::Topic(topic) => self.wizard.open(topic),
+            Hit::Answer(question, answer) => self.wizard.say(question, answer),
+            Hit::Carry => {
+                if let Some(work) = self.wizard.work(cx.hwnd.0 as isize) {
+                    self.busy = true;
+                    cx.poster.run(move || Message::Carried(work()));
+                }
+            }
             Hit::Administrator => {
                 cx.later(|hwnd| {
                     if shell::restart_elevated(hwnd, "") {
@@ -532,6 +565,16 @@ impl Debloat {
             Hit::Launcher => apps::open_launcher(),
         }
         cx.redraw();
+    }
+
+    fn prepare(&mut self) {
+        let [windows, apps, _] = &self.lists;
+        self.wizard.prepare(windows.rows.as_deref(), apps.rows.as_deref());
+    }
+
+    /// Can the page be left with the arrow?
+    fn is_inside(&self) -> bool {
+        self.tab == Tab::Steps && !self.busy && self.wizard.can_go_back()
     }
 
     fn undo(&mut self, cx: Context, tweaks: Vec<&'static Tweak>) {
@@ -599,7 +642,25 @@ impl Debloat {
                     self.typed(cx);
                 }
             }
-            Message::Rows(list, rows) => self.lists[list].rows = Some(rows),
+            Message::Rows(list, rows) => {
+                self.lists[list].rows = Some(rows);
+                self.prepare();
+            }
+            Message::Facts(facts) => {
+                self.wizard.learn(facts);
+                self.prepare();
+            }
+            Message::Carried(told) => {
+                self.busy = false;
+                self.wizard.finished(told);
+                // what is asked next is about what is there then
+                for (list, shown) in self.lists.iter_mut().enumerate() {
+                    shown.rows = None;
+                    cx.poster.run(move || find(list));
+                }
+                cx.poster.run(kept);
+                cx.poster.run(|| Message::Facts(wizard::look()));
+            }
             Message::Done(list, words) => {
                 self.busy = false;
                 self.notify(cx, words);
@@ -640,10 +701,14 @@ impl Debloat {
             }
             VK_TAB => self.hot = page::next_spot(&self.spots, self.hot.as_ref(), key.shift),
             VK_ESCAPE if self.asking => self.asking = false,
+            VK_ESCAPE if self.is_inside() => self.press(cx, Hit::Back),
             VK_ESCAPE if self.has_list() && !self.search.is_empty() => {
                 self.search = Field::default();
                 self.typed(cx);
             }
+            VK_RIGHT if self.tab == Tab::Steps && !self.busy => self.press(cx, Hit::Next),
+            VK_LEFT if self.is_inside() => self.press(cx, Hit::Back),
+            VK_RETURN if self.tab == Tab::Steps && self.hot.is_none() => self.press(cx, Hit::Next),
             VK_F5 if self.has_list() => self.press(cx, Hit::Again),
             VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END if self.has_list() && !key.shift => {
                 let last = self.shown().len().saturating_sub(self.fit);
@@ -1041,8 +1106,10 @@ impl App for Debloat {
         self.notice_area = c.notice_box();
         let tabs =
             TABS.map(|(tab, symbol, name)| TabItem { symbol, name, open: tab == self.tab, action: Hit::Tab(tab) });
-        let mut p = Page::new(c, "Fast Debloat", &tabs, self.hot.clone(), TITLE * c.dpi, None, Hit::Author)?;
+        let back = self.is_inside().then_some(Hit::Back);
+        let mut p = Page::new(c, "Fast Debloat", &tabs, self.hot.clone(), TITLE * c.dpi, back, Hit::Author)?;
         match self.tab {
+            Tab::Steps => self.wizard.paint(c, &mut p, self.busy)?,
             Tab::Tweaks | Tab::Apps | Tab::Found => self.paint_list(c, &mut p)?,
             Tab::Kept => p.scrolled("kept", |p| self.paint_kept(p))?,
             Tab::Settings => p.scrolled("settings", |p| self.paint_settings(p))?,
@@ -1118,6 +1185,7 @@ impl App for Debloat {
                     self.press(cx, hit);
                 }
             }
+            Event::Down { button: Button::Back, .. } if self.is_inside() => self.press(cx, Hit::Back),
             Event::Up { button: Button::Right, x, y } => {
                 self.hot = page::hit(&self.spots, x, y);
                 self.menu(cx);
@@ -1142,7 +1210,8 @@ impl App for Debloat {
     }
 }
 
-const TABS: [(Tab, &str, &str); 6] = [
+const TABS: [(Tab, &str, &str); 7] = [
+    (Tab::Steps, "\u{E9D5}", "Step by step"),
     (Tab::Tweaks, "\u{E770}", "Windows"),
     (Tab::Apps, "\u{E71D}", "Apps"),
     (Tab::Found, "\u{E74D}", "Leftovers"),
@@ -1155,6 +1224,10 @@ fn main() {
     let mut arguments = std::env::args().skip(1);
     match arguments.next().as_deref() {
         Some("--change") => std::process::exit(engine::obey_all(arguments)),
+        Some("--classic") => {
+            let [what, id] = [(); 2].map(|_| arguments.next().unwrap_or_default());
+            std::process::exit(classic::obey(&what, &id));
+        }
         Some("--remove") => std::process::exit(whole::obey(&arguments.next().unwrap_or_default())),
         _ => {}
     }

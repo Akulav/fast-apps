@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use fast_common::{query, registry, shell};
+use fast_common::{apps, query, registry, settings, shell};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::Common::IObjectArray;
 use windows::Win32::UI::Shell::*;
@@ -116,8 +116,20 @@ pub fn list() -> Vec<Program> {
     found
 }
 
+/// Is it a page of Windows' settings, or that app itself?
+fn settings_address(place: &str) -> Option<&str> {
+    let app = place.to_ascii_lowercase().contains("\\windows.immersivecontrolpanel_");
+    if app { Some("ms-settings:") } else { place.starts_with("ms-settings:").then_some(place) }
+}
+
 /// Opens an app, a file or a page. Needs COM, and may show Windows' own message if it can't.
 pub fn open(place: &str, arguments: &str, administrator: bool) {
+    if let Some(address) = settings_address(place)
+        && settings::SETTINGS_INSTEAD.on()
+        && apps::SETTINGS.start([address])
+    {
+        return; // it hands on what it doesn't have itself
+    }
     let (file, arguments) = (HSTRING::from(place), HSTRING::from(arguments));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,

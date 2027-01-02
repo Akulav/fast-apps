@@ -93,6 +93,8 @@ pub enum Event<M> {
     Settings,
     /// The window is in front again, or no longer.
     Active(bool),
+    /// Something of Windows' changed: a setting, the screens, or what is plugged in. It can come many times at once.
+    Changed,
     /// Files were dropped on a window that asked for them with `Cx::accept_files`.
     Dropped(Vec<PathBuf>),
     /// The same program was started once more, with these files: `hand_over`.
@@ -512,6 +514,7 @@ impl<A: App> Running for Window<A> {
             Event::Timer(id) => Event::Timer(id),
             Event::Active(a) => Event::Active(a),
             Event::Settings => Event::Settings,
+            Event::Changed => Event::Changed,
             Event::Dropped(files) => Event::Dropped(files),
             Event::Handed(files) => Event::Handed(files),
             Event::Message(()) => return Vec::new(),
@@ -720,6 +723,7 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
         if message == WM_SETTINGCHANGE && (wparam.0 == SPI_SETDESKWALLPAPER.0 as usize || wparam.0 == 0) {
             crate::frost::look(hwnd);
         }
+        dispatch(hwnd, Event::Changed);
         return other();
     }
     if message == crate::settings::changed_message() {
@@ -737,6 +741,10 @@ extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam:
             }
         }
         WM_BROKEN => start_over(hwnd),
+        WM_DISPLAYCHANGE | WM_DEVICECHANGE => {
+            dispatch(hwnd, Event::Changed);
+            return other();
+        }
         WM_NCCALCSIZE if wparam.0 != 0 => unsafe {
             // everything Windows would take at the top belongs to us; the invisible borders at the sides stay
             let area = lparam.0 as *mut RECT;

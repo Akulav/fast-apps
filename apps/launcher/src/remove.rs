@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fast_common::service::{self, Job, State};
-use fast_common::{apps, explorer, registry, resident, shell, update};
+use fast_common::{apps, defaults, explorer, registry, resident, shell, update};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::*;
@@ -39,6 +39,10 @@ pub fn remove(component: &str) -> Result<(), String> {
     // what stays in the background has no window to close
     for part in [resident::DIALOGS, resident::MENU, resident::TASKBAR].iter().filter(|r| r.app.exe == app.exe) {
         part.quit();
+    }
+    if app.exe == apps::SETTINGS.exe {
+        // Win+I and the desktop's menu open Windows' own settings again
+        let _ = std::process::Command::new(&program).arg("--give-back").status();
     }
     close(&program, app.name)?;
     if app.exe == apps::ERASER.exe {
@@ -124,6 +128,7 @@ fn delete_index(app: &str) {
 /// What the app and Windows wrote down about it.
 fn forget(app: &apps::App, program: &Path) {
     let key = format!("Software\\Akulav\\{}", app.name);
+    defaults::give(app); // while it is still written down what it opened
     let types = format!("{key}\\Capabilities\\FileAssociations");
     for extension in registry::names(&types) {
         let Some(kind) = registry::read_text(&types, &extension) else { continue };

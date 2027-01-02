@@ -3,6 +3,7 @@
 //! when it is asked again.
 
 mod apps;
+mod light;
 mod network;
 mod pc;
 mod screens;
@@ -10,6 +11,8 @@ mod sound;
 mod time;
 
 pub use screens::{is_risky, keep as keep_screens, undo as undo_screens};
+
+use std::time::Duration;
 
 use fast_common::shell;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
@@ -91,6 +94,17 @@ impl Live {
         }
     }
 
+    /// How it looks once it is changed to this.
+    pub fn with(&self, value: &str) -> Self {
+        let kind = match &self.kind {
+            Kind::Switch(_) => Kind::Switch(value == "1"),
+            Kind::Pick(all, _) => Kind::Pick(all.clone(), value.into()),
+            Kind::Words(_) => Kind::Words(value.into()),
+            Kind::Picture(_) => Kind::Picture(value.into()),
+        };
+        Live { kind, ..self.clone() }
+    }
+
     fn allows(&self, value: &str) -> bool {
         match &self.kind {
             Kind::Switch(_) => matches!(value, "0" | "1"),
@@ -112,10 +126,13 @@ pub enum Part {
     Time,
     Apps,
     Pc,
+    /// Last: the screens themselves are asked, over their cables.
+    Light,
 }
 
 impl Part {
-    pub const ALL: [Part; 6] = [Part::Screens, Part::Sound, Part::Network, Part::Time, Part::Apps, Part::Pc];
+    pub const ALL: [Part; 7] =
+        [Part::Screens, Part::Sound, Part::Network, Part::Time, Part::Apps, Part::Pc, Part::Light];
 
     fn name(self) -> &'static str {
         match self {
@@ -125,6 +142,7 @@ impl Part {
             Part::Time => "time",
             Part::Apps => "apps",
             Part::Pc => "pc",
+            Part::Light => "light",
         }
     }
 
@@ -143,6 +161,7 @@ impl Part {
             Part::Time => time::list(),
             Part::Apps => apps::list(),
             Part::Pc => pc::list(),
+            Part::Light => light::list(),
         };
         for one in &mut all {
             one.id = format!("{}:{}", self.name(), one.id);
@@ -161,14 +180,14 @@ fn is_ok(done: bool) -> Done {
     if done { Ok(()) } else { Err("Windows did not change it.".into()) }
 }
 
-/// Changes one of them. Returns what takes it back: an id and a value.
-pub fn set(id: &str, value: &str) -> Result<(String, String), String> {
+/// Changes one of them. Returns what takes it back: an id and a value. None if it was like that already.
+pub fn set(id: &str, value: &str) -> Result<Option<(String, String)>, String> {
     let was = change_to(id, value)?;
-    Ok(pc::back(id, value, &was).unwrap_or_else(|| (id.into(), was)))
+    Ok(was.map(|was| pc::back(id, value, &was).unwrap_or_else(|| (id.into(), was))))
 }
 
 /// Returns what it was before. Only what is in the list, and only to what it can be.
-fn change_to(id: &str, value: &str) -> Result<String, String> {
+fn change_to(id: &str, value: &str) -> Result<Option<String>, String> {
     let part = Part::of(id).ok_or("There is no such setting.")?;
     let find = || part.list().into_iter().find(|l| l.id == id);
     let before = find().ok_or("It is no longer there.")?;
@@ -177,33 +196,79 @@ fn change_to(id: &str, value: &str) -> Result<String, String> {
     }
     let was = before.value();
     if was == value {
-        return Ok(was);
+        return Ok(None);
     }
     if before.machine && !shell::elevated() {
         let program = std::env::current_exe().map_err(|e| e.to_string())?;
         // as numbers: nothing in it can be taken for something else on the way
         let told = format!("--live {} {}", to_hex(id), to_hex(value));
         return match shell::run_elevated(&program, &told) {
-            Some(0) if is_now(part, id, value) => Ok(was),
-            Some(_) => is_ok(false).map(|()| was),
+            Some(0) => stays(part, id, value).map(|()| Some(was)),
+            Some(_) => is_ok(false).map(|()| None),
             None => Err("Windows got no permission.".into()),
         };
     }
-    change(part, id.split_once(':').map_or("", |i| i.1), value)?;
-    is_ok(is_now(part, id, value)).map(|()| was)
+    let name = id.split_once(':').map_or("", |i| i.1);
+    change(part, name, value)?;
+    let mut done = stays(part, id, value);
+    // once more: what was still on its way when it was changed can have taken it back
+    if done.is_err() && !is_risky(id) && matches!(before.kind, Kind::Switch(_) | Kind::Pick(..)) {
+        change(part, name, value)?;
+        done = stays(part, id, value);
+    }
+    done.map(|()| Some(was))
 }
 
-/// Asked again. Some need a moment until they say so.
-fn is_now(part: Part, id: &str, value: &str) -> bool {
-    (0..8).any(|time| {
-        std::thread::sleep(std::time::Duration::from_millis(if time == 0 { 0 } else { 200 }));
-        match part.list().into_iter().find(|l| l.id == id) {
-            // what somebody writes, Windows may write in another way
-            Some(Live { kind: Kind::Words(_), .. }) => true,
-            Some(now) => now.value() == value,
-            None => value.is_empty(),
+/// What Windows says when it is asked again. Some need a moment until they say so, and with some it is taken back a moment
+/// later: it only counts when it is still there after a while.
+fn stays(part: Part, id: &str, value: &str) -> Done {
+    // each time the whole part is asked, which takes some time by itself
+    let more = match part {
+        Part::Screens => 8,
+        Part::Light => 0, // a screen does what it is told, or doesn't answer
+        _ => 2,
+    };
+    let wait = Duration::from_millis(150);
+    holds(|| is_now(part, id, value), 12, more, || std::thread::sleep(wait))
+}
+
+/// True at some time, and then again each time it is asked.
+pub fn holds(is: impl Fn() -> bool, tries: usize, more: usize, wait: impl Fn()) -> Done {
+    let came = (0..tries).any(|time| {
+        if time > 0 {
+            wait();
         }
-    })
+        is()
+    });
+    is_ok(came)?;
+    for _ in 0..more {
+        wait();
+        if !is() {
+            return Err("Windows has put it back as it was.".into());
+        }
+    }
+    Ok(())
+}
+
+fn is_now(part: Part, id: &str, value: &str) -> bool {
+    match part.list().into_iter().find(|l| l.id == id) {
+        // where something new is written there is never anything
+        Some(Live { kind: Kind::Words(now), .. }) => {
+            let same = || id.starts_with("network:dns-hand") && network::same(&now, value);
+            id.starts_with("pc:variable-new") || alike(&now, value) || same()
+        }
+        Some(now) => now.value() == value || part == Part::Light && light::near(&now.value(), value),
+        None => value.is_empty(),
+    }
+}
+
+/// What somebody writes, Windows may write in another way: with other spaces, or in large letters.
+fn alike(now: &str, wanted: &str) -> bool {
+    let plain = |text: &str| -> String {
+        let text = text.replace([',', ';'], " ");
+        text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    };
+    plain(now) == plain(wanted)
 }
 
 fn change(part: Part, id: &str, value: &str) -> Done {
@@ -214,6 +279,7 @@ fn change(part: Part, id: &str, value: &str) -> Done {
         Part::Time => time::set(id, value),
         Part::Apps => apps::set(id, value),
         Part::Pc => pc::set(id, value),
+        Part::Light => light::set(id, value),
     }
 }
 
@@ -272,6 +338,19 @@ mod tests {
             assert_eq!(from_hex(&hex).as_deref(), Some(text));
         }
         assert!(from_hex("zz").is_none() && from_hex("123").is_none() && from_hex("ff").is_none());
+    }
+
+    #[test]
+    fn what_windows_takes_back() {
+        // comes late, and is gone again after some time
+        let asked = |from: usize, to: usize| {
+            let at = std::cell::Cell::new(0);
+            holds(move || (from..to).contains(&at.replace(at.get() + 1)), 5, 3, || ())
+        };
+        assert!(asked(0, 99).is_ok() && asked(4, 99).is_ok());
+        assert!(asked(5, 99).is_err_and(|e| e.contains("did not")));
+        assert!(asked(2, 5).is_err_and(|e| e.contains("put it back")));
+        assert!(alike("1.1.1.1,8.8.8.8", "1.1.1.1, 8.8.8.8") && alike("ABC", "abc") && !alike("a", "b"));
     }
 
     #[test]

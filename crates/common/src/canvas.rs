@@ -1241,6 +1241,42 @@ impl Canvas {
         self.smooth(|| unsafe { self.context.FillEllipse(&circle, self.paint(rgb, 1.0)) });
     }
 
+    /// A part of a circle's line, between 0 and 1, from the top on clockwise, with round ends.
+    pub fn arc(&self, (x, y): (f32, f32), radius: f32, part: f32, width: f32, rgb: u32, a: f32) -> Result<()> {
+        let part = if part.is_finite() { part.clamp(0.0, 1.0) } else { 0.0 };
+        let brush = self.paint(rgb, a);
+        if part >= 0.999 {
+            let circle = D2D1_ELLIPSE { point: Vector2 { x, y }, radiusX: radius, radiusY: radius };
+            self.smooth(|| unsafe { self.context.DrawEllipse(&circle, brush, width * self.dpi, None) });
+            return Ok(());
+        }
+        let (sin, cos) = (part * std::f32::consts::TAU).sin_cos();
+        let arc = D2D1_ARC_SEGMENT {
+            point: Vector2 { x: x + radius * sin, y: y - radius * cos },
+            size: D2D_SIZE_F { width: radius, height: radius },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            arcSize: if part > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+        };
+        let (path, style) = unsafe {
+            let factory = self.context.GetFactory()?;
+            let path = factory.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            sink.BeginFigure(Vector2 { x, y: y - radius }, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddArc(&arc);
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            let round = D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                ..Default::default()
+            };
+            (path, factory.CreateStrokeStyle(&round, None)?)
+        };
+        self.smooth(|| unsafe { self.context.DrawGeometry(&path, brush, width * self.dpi, Some(&style)) });
+        Ok(())
+    }
+
     pub fn line(&self, from: (f32, f32), to: (f32, f32), width: f32, rgb: u32) {
         let point = |p: (f32, f32)| Vector2 { x: p.0, y: p.1 };
         self.smooth(|| unsafe {

@@ -2,9 +2,9 @@
 
 use fast_common::canvas::{Align, CARD, CONTROL, Canvas, PANEL, Rect, inset, rect};
 use fast_common::page::{self, Page as Paper, TabItem};
-use fast_common::text;
 use fast_common::theme::Tint;
 use fast_common::window::{self, NAME, TITLE};
+use fast_common::{settings, text};
 use windows::core::Result;
 
 use crate::catalog::{Entry, Opens};
@@ -273,22 +273,17 @@ impl System {
             }
             Row::Entry(source, i) => {
                 let Some(entry) = self.list(source).get(i).cloned() else { return Ok(begin) };
-                let left = if searching {
-                    badge(match (&entry.opens, source) {
-                        (Opens::Page(id, _), _) => look::page(&entry.place, id).0,
-                        (_, Source::Panel) => look::page(&entry.place, &entry.name).0,
-                        (Opens::Live(live), _) => look::kind(live.group),
-                        _ => look::kind(&entry.place),
-                    })?
-                } else {
-                    begin
-                };
+                let left = badge(look::entry(&entry))?;
                 self.paint_entry(c, &entry, line, left)?;
                 Ok(left)
             }
             Row::Fact(i) => {
                 let fact = &self.facts[i];
-                let left = if searching { badge((fact.section.look().1, fact.section.tint()))? } else { begin };
+                let left = if searching || self.page == Page::Top {
+                    badge((fact.section.look().1, fact.section.tint()))?
+                } else {
+                    begin
+                };
                 let mut right = line.right - 14.0 * d;
                 if hot || self.marked == Some(at) {
                     let (y, half) = ((line.top + line.bottom) / 2.0, 15.0 * d);
@@ -330,10 +325,12 @@ impl System {
         let (d, t) = (c.dpi, c.theme);
         let mut right = line.right - 14.0 * d;
         let middle = (line.top + line.bottom) / 2.0;
-        let mut words = if self.searching() { look::short(&entry.place) } else { "" };
+        let whole = matches!(entry.opens, Opens::Panel(_)) && !entry.whole();
+        let mut words = if self.searching() || whole { look::short(&entry.place) } else { "" };
+        let wanted = self.changing(entry);
         if let Some(own) = entry.own() {
             // always what Windows says now
-            let now = own.read().unwrap_or_default();
+            let now = wanted.as_ref().and_then(|w| w.parse().ok()).or_else(|| own.read()).unwrap_or_default();
             match own.kind {
                 Kind::Switch(on, _) => {
                     let area = rect(right - 42.0 * d, middle - 12.0 * d, right, middle + 12.0 * d);
@@ -356,6 +353,8 @@ impl System {
                 words = own.note;
             }
         } else if let Some(live) = entry.live() {
+            // what was chosen is shown at once, and that it isn't there yet
+            let live = &wanted.as_ref().map_or_else(|| live.clone(), |to| live.with(to));
             match &live.kind {
                 live::Kind::Switch(on) => {
                     let area = rect(right - 42.0 * d, middle - 12.0 * d, right, middle + 12.0 * d);
@@ -382,13 +381,14 @@ impl System {
                 }
             }
             if words.is_empty() {
-                words = live.note;
+                words = entry.live().map_or("", |l| l.note);
             }
         } else {
             let end = rect(right - 20.0 * d, line.top, right, line.bottom);
             c.symbol("\u{E8A7}", end, 12.0, t.dim)?;
             right = end.left - 8.0 * d;
         }
+        let words = if wanted.is_some() { "One moment…" } else { words };
         self.two_lines(c, rect(left, line.top, right, line.bottom), &entry.name, words)
     }
 
@@ -505,6 +505,7 @@ impl System {
                 );
             }
             p.title("Settings of this app")?;
+            p.setting(&settings::SETTINGS_INSTEAD, crate::instead::is_on() as u32, |_| Hit::Instead)?;
             p.theme(Hit::Theme)?;
             p.card(
                 "How to search",

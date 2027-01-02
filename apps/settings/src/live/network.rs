@@ -76,6 +76,11 @@ fn sorted(text: &str) -> Option<(String, String)> {
     Some((list(old), list(new)))
 }
 
+/// The same addresses, however they are written.
+pub fn same(a: &str, b: &str) -> bool {
+    sorted(a).is_some_and(|a| Some(a) == sorted(b))
+}
+
 fn write_dns(card: GUID, servers: &str, new: bool) -> Done {
     let mut text: Vec<u16> = servers.encode_utf16().chain([0]).collect();
     let settings = DNS_INTERFACE_SETTINGS {
@@ -234,6 +239,7 @@ mod tests {
             assert_eq!(sorted(&format!("{new} {old}")), Some((old.to_string(), new.to_string())), "{servers}");
         }
         assert_eq!(sorted("1.1.1.1; 8.8.8.8"), Some(("1.1.1.1,8.8.8.8".into(), "".into())));
+        assert!(same("2606:4700:4700:0::1111 1.1.1.1", "1.1.1.1,2606:4700:4700::1111") && !same("x", "x"));
         assert_eq!(sorted(""), Some(Default::default()), "nothing: automatic");
         assert!(sorted("1.1.1").is_none() && sorted("dns.example").is_none() && sorted("1.1.1.1\" & x").is_none());
     }

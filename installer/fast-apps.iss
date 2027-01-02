@@ -11,7 +11,7 @@
 
 #ifndef AppVersion
   ; scripts\bump-version.ps1 keeps this in sync with Cargo.toml
-  #define AppVersion "2.13.0"
+  #define AppVersion "2.14.0"
 #endif
 #ifndef Built
   ; where cargo put the programs
@@ -275,6 +275,7 @@ Filename: "{app}\fast-apps.exe"; Parameters: "--tray"; Flags: nowait
 Filename: "{app}\fast-files.exe"; Parameters: "--dialogs"; Components: files; Flags: nowait
 Filename: "{app}\fast-start.exe"; Parameters: "--menu"; Components: start; Flags: nowait
 Filename: "{app}\fast-taskbar.exe"; Parameters: "--bar"; Components: taskbar; Flags: nowait
+Filename: "{app}\fast-settings.exe"; Parameters: "--keys"; Components: systeminfo; Flags: nowait
 ; an update started by the launcher: open it again
 Filename: "{app}\fast-apps.exe"; Flags: nowait; Check: LaunchAfterUpdate
 
@@ -345,6 +346,26 @@ begin
   Exec(ExpandConstant('{app}\fast-taskbar.exe'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+// Win+I and the desktop's menu open Windows' own settings again. Only if the switch was ever used: an older version doesn't
+// know this word.
+procedure GiveBackSettings();
+var
+  Code: Integer;
+begin
+  if RegValueExists(HKCU, 'Software\Akulav\Fast Settings', 'Instead') then
+    Exec(ExpandConstant('{app}\fast-settings.exe'), '--give-back', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+// Files open with what opened them before, where an app of ours had taken a type that nothing opened. Only if it did: an
+// older launcher doesn't know this word.
+procedure GiveDefaults(App: String);
+var
+  Code: Integer;
+begin
+  if RegKeyExists(HKCU, 'Software\Akulav\' + App + '\Before') then
+    Exec(ExpandConstant('{app}\fast-apps.exe'), '--give-defaults "' + App + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 // Notepad gets its place back, and what was never saved goes to the recycle bin.
 procedure RemoveNotepad();
 var
@@ -363,6 +384,10 @@ begin
     RemoveNotepad();
     QuitStart();
     QuitTaskbar();
+    GiveBackSettings();
+    GiveDefaults('{#Photo}');
+    GiveDefaults('{#Video}');
+    GiveDefaults('{#Text}');
   end;
 end;
 
@@ -376,4 +401,12 @@ begin
     QuitStart();
   if (Step = ssInstall) and not WizardIsComponentSelected('taskbar') then
     QuitTaskbar();
+  if (Step = ssInstall) and not WizardIsComponentSelected('systeminfo') then
+    GiveBackSettings();
+  if (Step = ssInstall) and not WizardIsComponentSelected('photos') then
+    GiveDefaults('{#Photo}');
+  if (Step = ssInstall) and not WizardIsComponentSelected('videos') then
+    GiveDefaults('{#Video}');
+  if (Step = ssInstall) and not WizardIsComponentSelected('notepad') then
+    GiveDefaults('{#Text}');
 end;

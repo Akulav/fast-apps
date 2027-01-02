@@ -19,47 +19,108 @@ struct Screen {
     target: u32,
 }
 
-/// All that show something now.
-fn screens() -> Vec<Screen> {
-    let (mut paths, mut modes) = (0, 0);
-    unsafe {
-        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes) != ERROR_SUCCESS {
-            return Vec::new();
+/// How the screens stand now, as Windows' own settings see it: a list of connections, and the sizes and places for them.
+struct Plan {
+    paths: Vec<DISPLAYCONFIG_PATH_INFO>,
+    modes: Vec<DISPLAYCONFIG_MODE_INFO>,
+    /// What `SetDisplayConfig` has to know about how it was asked for.
+    way: SET_DISPLAY_CONFIG_FLAGS,
+}
+
+impl Plan {
+    /// With everything newer versions of Windows know about a screen, so that nothing of it is lost when it is set again.
+    fn now() -> Option<Plan> {
+        let both = (
+            QDC_VIRTUAL_MODE_AWARE | QDC_VIRTUAL_REFRESH_RATE_AWARE,
+            SDC_VIRTUAL_MODE_AWARE | SDC_VIRTUAL_REFRESH_RATE_AWARE,
+        );
+        let one = (QDC_VIRTUAL_MODE_AWARE, SDC_VIRTUAL_MODE_AWARE);
+        [both, one].into_iter().find_map(|(ask, way)| {
+            let (paths, modes) = query(QDC_ONLY_ACTIVE_PATHS | ask)?;
+            Some(Plan { paths, modes, way })
+        })
+    }
+
+    /// Where each picture is, by the card and the number of its source.
+    fn places(&mut self) -> impl Iterator<Item = (LUID, u32, &mut DISPLAYCONFIG_SOURCE_MODE)> {
+        // only what Windows calls a source has a place
+        self.modes.iter_mut().filter(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE).map(|m| {
+            let (adapter, id) = (m.adapterId, m.id);
+            (adapter, id, unsafe { &mut m.Anonymous.sourceMode })
+        })
+    }
+
+    fn give(&self, what: SET_DISPLAY_CONFIG_FLAGS) -> i32 {
+        let flags = SDC_USE_SUPPLIED_DISPLAY_CONFIG | self.way | what;
+        unsafe { SetDisplayConfig(Some(&self.paths), Some(&self.modes), flags) }
+    }
+
+    /// Takes effect at once for all screens together, and is what Windows comes back to when they are switched off and on.
+    fn set(&self) -> Done {
+        // first exactly like this, then as near as Windows can get
+        for how in [SDC_VALIDATE, SDC_VALIDATE | SDC_ALLOW_CHANGES] {
+            if self.give(how) == 0 {
+                let change = how & SDC_ALLOW_CHANGES;
+                return match self.give(SDC_APPLY | SDC_SAVE_TO_DATABASE | change) {
+                    0 => Ok(()),
+                    code => Err(format!("Windows did not change it (number {code}).")),
+                };
+            }
         }
+        Err("The screens can’t be like that.".into())
+    }
+}
+
+fn query(what: QUERY_DISPLAY_CONFIG_FLAGS) -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>)> {
+    // a screen can come between the two questions: then once more
+    (0..3).find_map(|_| unsafe {
+        let (mut paths, mut modes) = (0, 0);
+        (GetDisplayConfigBufferSizes(what, &mut paths, &mut modes) == ERROR_SUCCESS).then_some(())?;
         let mut all = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
         let mut rest = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
-        let (paths, modes) = (&mut paths, &mut modes);
-        let done = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, paths, all.as_mut_ptr(), modes, rest.as_mut_ptr(), None);
-        if done != ERROR_SUCCESS {
-            return Vec::new();
-        }
-        all.truncate(*paths as usize);
-        let mut found: Vec<Screen> = Vec::new();
-        for path in all {
-            let (adapter, source, target) = (path.sourceInfo.adapterId, path.sourceInfo.id, path.targetInfo.id);
-            let mut of = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
-            of.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size_of_val(&of), adapter, source);
-            let mut it = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
-            it.header =
-                header(DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, size_of_val(&it), path.targetInfo.adapterId, target);
+        let done = QueryDisplayConfig(what, &mut paths, all.as_mut_ptr(), &mut modes, rest.as_mut_ptr(), None);
+        (done == ERROR_SUCCESS).then_some(())?;
+        all.truncate(paths as usize);
+        rest.truncate(modes as usize);
+        Some((all, rest))
+    })
+}
+
+/// All that show something now.
+fn screens() -> Vec<Screen> {
+    let (all, _) = query(QDC_ONLY_ACTIVE_PATHS).unwrap_or_default();
+    let mut found: Vec<Screen> = Vec::new();
+    for path in all {
+        let (adapter, source, target) = (path.sourceInfo.adapterId, path.sourceInfo.id, path.targetInfo.id);
+        let mut of = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+        of.header = header(DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size_of_val(&of), adapter, source);
+        let mut it = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+        it.header =
+            header(DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, size_of_val(&it), path.targetInfo.adapterId, target);
+        unsafe {
             if DisplayConfigGetDeviceInfo(&mut of.header) != 0 {
                 continue;
             }
             let _ = DisplayConfigGetDeviceInfo(&mut it.header);
-            let (device, name) = (wide(&of.viewGdiDeviceName), wide(&it.monitorFriendlyDeviceName));
-            // two that show the same are one here
-            if !found.iter().any(|f| f.device == device) {
-                found.push(Screen { device, name, adapter, source, target });
-            }
         }
-        // by their number: the order of the connections says nothing
-        found.sort_by(|a, b| a.device.cmp(&b.device));
-        for (at, screen) in found.iter_mut().enumerate() {
-            let name = if screen.name.is_empty() { "Screen" } else { &screen.name };
-            screen.name = format!("{}: {name}", at + 1);
+        let (device, name) = (wide(&of.viewGdiDeviceName), wide(&it.monitorFriendlyDeviceName));
+        // two that show the same are one here
+        if !found.iter().any(|f| f.device == device) {
+            found.push(Screen { device, name, adapter, source, target });
         }
-        found
     }
+    // by their number: the order of the connections says nothing
+    found.sort_by(|a, b| a.device.cmp(&b.device));
+    for (at, screen) in found.iter_mut().enumerate() {
+        let name = if screen.name.is_empty() { "Screen" } else { &screen.name };
+        screen.name = format!("{}: {name}", at + 1);
+    }
+    found
+}
+
+/// The device of each screen and its name, for other parts.
+pub fn names() -> Vec<(String, String)> {
+    screens().into_iter().map(|s| (s.device, s.name)).collect()
 }
 
 fn header(
@@ -147,6 +208,39 @@ fn together() -> Option<i32> {
     Some(now.0)
 }
 
+/// Left, top, width and height.
+type Area = (i32, i32, i32, i32);
+
+fn area(screen: &Screen) -> Option<Area> {
+    let mode = mode(&screen.device, ENUM_CURRENT_SETTINGS)?;
+    let at = place(&mode);
+    Some((at.x, at.y, mode.dmPelsWidth as i32, mode.dmPelsHeight as i32))
+}
+
+/// On which side of the main screen another one is.
+fn side(main: Area, other: Area) -> &'static str {
+    match () {
+        _ if other.0 + other.2 <= main.0 => "left",
+        _ if other.0 >= main.0 + main.2 => "right",
+        _ if other.1 + other.3 <= main.1 => "above",
+        _ if other.1 >= main.1 + main.3 => "below",
+        _ => "",
+    }
+}
+
+/// Where the corner of the other one goes. They stay as high or as far to the side as they were if they still touch.
+fn beside(main: Area, other: Area, side: &str) -> Option<(i32, i32)> {
+    let keep = |at: i32, long: i32, from: i32, to: i32| if at < to && at + long > from { at } else { from };
+    let (x, y) = (keep(other.0, other.2, main.0, main.0 + main.2), keep(other.1, other.3, main.1, main.1 + main.3));
+    Some(match side {
+        "left" => (main.0 - other.2, y),
+        "right" => (main.0 + main.2, y),
+        "above" => (x, main.1 - other.3),
+        "below" => (x, main.1 + main.3),
+        _ => return None,
+    })
+}
+
 pub fn list() -> Vec<Live> {
     let (mut all, screens) = (Vec::new(), screens());
     if let (Some(now), true) = (together(), screens.len() > 1) {
@@ -172,6 +266,18 @@ pub fn list() -> Vec<Live> {
             let kind = Kind::Pick(which, main.device.clone());
             all.push(Live::new("main", GROUP, "The main screen", "primary display monitor", kind));
         }
+    }
+    // where the other one of two is, seen from the main one; more than two are easier to move in Windows' own picture
+    if let [a, b] = &screens[..]
+        && let (Some(one), Some(two)) = (area(a), area(b))
+        && one != two
+    {
+        let (other, main, name) = if (one.0, one.1) == (0, 0) { (two, one, &b.name) } else { (one, two, &a.name) };
+        let ways =
+            choices([("left", "On the left"), ("right", "On the right"), ("above", "Above"), ("below", "Below")]);
+        let kind = with_now(ways, side(main, other), || "Somewhere else".into());
+        let words = "arrange position order monitors displays left right";
+        all.push(Live::new("beside", GROUP, format!("Where {name} stands"), words, kind));
     }
     for screen in &screens {
         let Some(now) = mode(&screen.device, ENUM_CURRENT_SETTINGS) else { continue };
@@ -229,8 +335,11 @@ fn try_out(device: &str, mode: &DEVMODEW) -> Done {
     }
 }
 
-/// The user can see it: it stays.
+/// The user can see it: it stays, also when a screen was off in between.
 pub fn keep() {
+    if Plan::now().is_some_and(|now| now.set().is_ok()) {
+        return;
+    }
     for screen in screens() {
         if let Some(mode) = mode(&screen.device, ENUM_CURRENT_SETTINGS) {
             let device = HSTRING::from(screen.device);
@@ -244,23 +353,38 @@ pub fn undo() {
     unsafe { ChangeDisplaySettingsExW(PCWSTR::null(), None, None, CDS_TYPE(0), None) };
 }
 
-/// The main one is where the corner of everything is: all others move with it.
-fn make_main(device: &str) -> Done {
-    let all: Vec<(String, DEVMODEW)> = screens()
-        .into_iter()
-        .filter_map(|s| Some((s.device.clone(), mode(&s.device, ENUM_CURRENT_SETTINGS)?)))
-        .collect();
-    let corner = all.iter().find(|a| a.0 == device).map(|a| place(&a.1)).ok_or("The screen is gone.")?;
-    for (name, mut mode) in all {
-        let (at, main) = (place(&mode), name == device);
-        mode.Anonymous1.Anonymous2.dmPosition = POINTL { x: at.x - corner.x, y: at.y - corner.y };
-        mode.dmFields = DM_POSITION;
-        let flags = CDS_UPDATEREGISTRY | CDS_NORESET | if main { CDS_SET_PRIMARY } else { CDS_TYPE(0) };
-        let done = unsafe { ChangeDisplaySettingsExW(&HSTRING::from(name), Some(&mode), None, flags, None) };
-        is_ok(done == DISP_CHANGE_SUCCESSFUL)?;
+const GONE: &str = "The screen is gone.";
+
+/// The main one is where the corner of everything is: all others move with it, in one step. The older way, one screen after
+/// the other, is not what Windows remembers the screens by, and it was sometimes taken back a moment later.
+fn with_main(plan: &mut Plan, screen: &Screen) -> Done {
+    let same = |adapter: LUID, id: u32| (adapter, id) == (screen.adapter, screen.source);
+    let corner = plan.places().find(|p| same(p.0, p.1)).map(|p| p.2.position).ok_or(GONE)?;
+    for (.., mode) in plan.places() {
+        mode.position = POINTL { x: mode.position.x - corner.x, y: mode.position.y - corner.y };
     }
-    undo(); // takes what was written down just now
     Ok(())
+}
+
+fn make_main(device: &str) -> Done {
+    let screen = screens().into_iter().find(|s| s.device == device).ok_or(GONE)?;
+    let mut plan = Plan::now().ok_or(GONE)?;
+    with_main(&mut plan, &screen)?;
+    plan.set()
+}
+
+/// Puts the other one of two screens on a side of the main one.
+fn put_beside(to: &str) -> Done {
+    let (all, mut plan) = (screens(), Plan::now().ok_or(GONE)?);
+    let areas: Vec<(&Screen, Area)> = all.iter().filter_map(|s| Some((s, area(s)?))).collect();
+    let [a, b] = &areas[..] else { return Err("It only works with two screens.".into()) };
+    let (main, other) = if (a.1.0, a.1.1) == (0, 0) { (a, b) } else { (b, a) };
+    let (x, y) = beside(main.1, other.1, to).ok_or("It can’t be set to this.")?;
+    let mut places = plan.places();
+    let it = places.find(|p| (p.0, p.1) == (other.0.adapter, other.0.source)).ok_or(GONE)?;
+    it.2.position = POINTL { x, y };
+    drop(places);
+    plan.set()
 }
 
 pub fn set(id: &str, value: &str) -> Done {
@@ -277,10 +401,11 @@ pub fn set(id: &str, value: &str) -> Done {
             return is_ok(unsafe { SetDisplayConfig(None, None, way | SDC_APPLY) } == 0);
         }
         "main" => return make_main(value),
+        "beside" => return put_beside(value),
         _ => {}
     }
-    let screen = screens().into_iter().find(|s| s.device == device).ok_or("The screen is gone.")?;
-    let mut now = mode(device, ENUM_CURRENT_SETTINGS).ok_or("The screen is gone.")?;
+    let screen = screens().into_iter().find(|s| s.device == device).ok_or(GONE)?;
+    let mut now = mode(device, ENUM_CURRENT_SETTINGS).ok_or(GONE)?;
     match what {
         "size" => {
             let known = modes(device);
@@ -328,4 +453,33 @@ pub fn set(id: &str, value: &str) -> Done {
 /// Could the picture be gone after that?
 pub fn is_risky(id: &str) -> bool {
     ["size ", "speed ", "turn "].iter().any(|r| id.strip_prefix("screens:").is_some_and(|i| i.starts_with(r)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_to_each_other() {
+        let (main, other) = ((0, 0, 2560, 1440), (-1920, 200, 1920, 1080));
+        assert_eq!(side(main, other), "left");
+        for (to, at) in [("left", (-1920, 200)), ("right", (2560, 200)), ("above", (0, -1080)), ("below", (0, 1440))] {
+            let (x, y) = beside(main, other, to).unwrap();
+            assert_eq!((x, y), at, "{to}");
+            assert_eq!(side(main, (x, y, other.2, other.3)), to);
+        }
+        assert_eq!((beside(main, other, "behind"), side(main, main)), (None, ""));
+    }
+
+    /// Asks Windows if each of the screens could be the main one, and changes nothing.
+    #[test]
+    fn each_could_be_the_main_one() {
+        for screen in screens() {
+            let Some(mut plan) = Plan::now() else { continue };
+            with_main(&mut plan, &screen).unwrap();
+            let main = plan.places().filter(|p| (p.2.position.x, p.2.position.y) == (0, 0)).count();
+            assert_eq!(main, 1, "{}", screen.name);
+            assert_eq!(plan.give(SDC_VALIDATE), 0, "{}", screen.name);
+        }
+    }
 }

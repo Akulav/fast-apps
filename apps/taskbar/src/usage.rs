@@ -1,4 +1,4 @@
-//! How busy the processor, the graphics card and the memory are, for the small numbers on the right. Nothing is asked
+//! How busy the processor, the graphics card and the memory are, for the small rings, bars or graphs on the right. Nothing is asked
 //! while they are turned off or while no bar can be seen.
 
 use std::sync::Mutex;
@@ -22,10 +22,24 @@ pub struct Usage {
     total: u64,
 }
 
+/// One of the three.
+pub struct Cell {
+    pub name: &'static str,
+    pub part: u32,
+    /// Its colour in dark and in light, as in Fast Task Manager.
+    pub inks: (u32, u32),
+}
+
+/// So many looks a graph goes back: about a minute.
+pub const PAST: usize = 30;
+
 impl Usage {
-    pub fn cells(self) -> Vec<(&'static str, u32)> {
-        let graphics = self.graphics.map(|g| ("GPU", g));
-        [Some(("CPU", self.processor)), graphics, Some(("RAM", self.memory))].into_iter().flatten().collect()
+    pub fn cells(self) -> Vec<Cell> {
+        let cell = |name, part, inks| Cell { name, part, inks };
+        let graphics = self.graphics.map(|g| cell("GPU", g, (0xe5609a, 0xbf2f74)));
+        let processor = cell("CPU", self.processor, (0x3d8bff, 0x1f6fe0));
+        let memory = cell("RAM", self.memory, (0x9a7bff, 0x7a45d6));
+        [Some(processor), graphics, Some(memory)].into_iter().flatten().collect()
     }
 
     pub fn words(self) -> String {
